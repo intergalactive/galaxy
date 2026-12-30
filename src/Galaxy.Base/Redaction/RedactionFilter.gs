@@ -192,8 +192,8 @@ public class RedactionFilter {
         return StreamingRedactor(this, writer)
     }
 
-    internal func CreateRegisteredShellStream(writer TextWriter) StreamingRedactor ->
-        StreamingRedactor(this, writer, registeredOnly: true, normalizeShellLines: true)
+    internal func CreateShellStream(writer TextWriter) StreamingRedactor ->
+        StreamingRedactor(this, writer, normalizeShellLines: true)
 
     shared {
         internal func NormalizeShellLineEndings(value string) string -> value.Replace("\r\n", "\n").Replace('\r', '\n')

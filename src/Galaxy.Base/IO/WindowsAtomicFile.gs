@@ -135,10 +135,7 @@ internal shared class WindowsAtomicFile {
         var committed = false
         try {
             let initial = GetDacl(handle, temporary, true)
-            let owner = initial.Owner
-            let flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected
-            if owner == nil || !owner.Equals(privateAcl.Owner) || (initial.ControlFlags & flags) != flags ||
-                !SameAces(initial.DiscretionaryAcl, privateAcl.DiscretionaryAcl) {
+            if !IsPrivateOwnerAcl(initial, privateAcl) {
                 throw IOException("Staged file '$temporary' was not created with its protected current-user DACL.")
             }
             inspectStage?.Invoke(handle)
@@ -323,7 +320,7 @@ internal shared class WindowsAtomicFile {
     }
 
     private func CreateStage(parent SafeFileHandle, path string, access uint32, durable bool,
-                             privateAcl RawSecurityDescriptor, directory bool = false) SafeFileHandle {
+                             privateAcl RawSecurityDescriptor, directory bool = false, allowPathFallback bool = true) SafeFileHandle {
         let name = Path.GetFileName(path)
         let characters = Marshal.StringToHGlobalUni(name)
         let text = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsUnicodeName]())
@@ -344,7 +341,7 @@ internal shared class WindowsAtomicFile {
             if status < 0 {
                 let error = NtError(status)
                 // Some redirectors cannot open relative to a directory handle.
-                if !directory && (error == 1 || error == 50 || error == 87) {
+                if allowPathFallback && !directory && (error == 1 || error == 50 || error == 87) {
                     let absolute = Marshal.StringToHGlobalUni(ExtendedPath(path))
                     try {
                         let flags = OpenReparsePoint | 0x80 | (if durable { 0x80000000u } else { 0u })
@@ -394,11 +391,44 @@ internal shared class WindowsAtomicFile {
         }
     }
 
-    internal func PinLogDirectory(path string) SafeFileHandle {
-        let handle = PinDirectory(path, true)
+    internal func EnsurePrivateLogDirectory(path string) {
+        using let parent = PinDirectory(Path.GetDirectoryName(path)!!, true, addSubdirectory: true)
+        if (Attributes(parent, path) & 0x410) != 0x10 || !SupportsAcls(parent, path) {
+            throw UnauthorizedAccessException()
+        }
+        try {
+            using let child = CreateStage(parent, path, 0x120080u, false, PrivateStageDescriptor(), directory: true)
+        } catch (error IOException) when ((error.HResult & 0xffff) is 80 or 183) {
+            // A concurrent creator won; the pinned open still validates its ACL.
+        }
+    }
+
+    internal func CreatePrivateLogEntry(parent SafeFileHandle, name string) SafeFileHandle {
+        let expected = PrivateStageDescriptor()
+        // GENERIC_WRITE | READ_CONTROL | FILE_READ_ATTRIBUTES.
+        let entry = CreateStage(parent, name, 0x40020080u, false, expected, allowPathFallback: false)
+        try {
+            CheckLogEntry(entry, name)
+            if !IsPrivateOwnerAcl(GetDacl(entry, name, true), expected) { throw UnauthorizedAccessException() }
+            return entry
+        } catch (Exception) {
+            entry.Dispose()
+            rethrow
+        }
+    }
+
+    internal func PinLogDirectory(path string, privateOnly bool = false) SafeFileHandle {
+        let handle = PinDirectory(path, true, readDacl: privateOnly)
         try {
             if (Attributes(handle, path) & 0x410) != 0x10 {
                 throw IOException("The log directory must be a directory and must not be a link.")
+            }
+            if privateOnly {
+                let expected = PrivateStageDescriptor()
+                let actual = GetDacl(handle, path, true)
+                if !IsPrivateOwnerAcl(actual, expected) {
+                    throw UnauthorizedAccessException()
+                }
             }
             return handle
         } catch (Exception) {
@@ -784,6 +814,12 @@ internal shared class WindowsAtomicFile {
     private func SameDacl(actual RawSecurityDescriptor, expected RawSecurityDescriptor) bool {
         if (expected.ControlFlags & DaclFlags) != (actual.ControlFlags & DaclFlags) { return false }
         return SameAces(actual.DiscretionaryAcl, expected.DiscretionaryAcl)
+    }
+
+    private func IsPrivateOwnerAcl(actual RawSecurityDescriptor, expected RawSecurityDescriptor) bool {
+        let flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected
+        return expected.Owner!!.Equals(actual.Owner) && (actual.ControlFlags & flags) == flags &&
+            SameAces(actual.DiscretionaryAcl, expected.DiscretionaryAcl)
     }
 
     private func SameAces(left RawAcl?, right RawAcl?) bool {

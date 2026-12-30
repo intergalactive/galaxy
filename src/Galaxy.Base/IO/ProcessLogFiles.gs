@@ -136,8 +136,12 @@ internal class ProcessLogFiles {
     }
 
     shared {
-        internal func EnsureDirectory(directory string) {
+        internal func EnsureDirectory(directory string, privateOnly bool = false) {
             if ValidateDirectory(directory) { return }
+            if privateOnly && OperatingSystem.IsWindows() {
+                WindowsAtomicFile.EnsurePrivateLogDirectory(directory)
+                return
+            }
             let created = if OperatingSystem.IsWindows() {
                 CreateDirectoryWindows(directory, IntPtr.Zero) != 0
             } else { CreateDirectoryUnix(directory, 0x1C0) == 0 } // 0700

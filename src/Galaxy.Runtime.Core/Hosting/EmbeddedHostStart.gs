@@ -179,6 +179,7 @@ internal shared class EmbeddedHostStart {
                 effectiveLaunch.ReplayIndex = launch.ReplayIndex
                 effectiveLaunch.IgnoredSessionIdleTimeout = launch.IgnoredSessionIdleTimeout
                 effectiveLaunch.ModelFamily = launch.ModelFamily
+                effectiveLaunch.BundledBinaryRoot = launch.BundledBinaryRoot
                 return effectiveLaunch
             })
         if fileFailure != nil {

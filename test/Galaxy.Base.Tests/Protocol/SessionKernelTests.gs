@@ -487,6 +487,33 @@ public class SessionKernelTests {
         Assert.Equal(durable, route.Events.DurableEventCount())
     }
 
+    @OsFact(TestOs.Unix, "Uses the native Bash executable.")
+    public async func InteractiveShellLogProvisionsFreshLocalSessionState() Task {
+        using let directory = TestTempDirectory("shell-fresh-log")
+        using let deadline = CancellationTokenSource(watchdog)
+        let token = deadline.Token
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine()))
+        await using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: directory.Path),
+            executionLaunchers: ExecutionTests.LocalLaunchers())
+        using let connection = engine.OpenConnection(authenticated: true)
+        connection.RecordClient(nil, false, true)
+        let cwd = JsonEncodedText.Encode(directory.Path).ToString()
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"shell-fresh-log\",\"availableTools\":[]," +
+            "\"workingDirectory\":\"$cwd\",\"logInteractiveShells\":true}")
+        let session = engine.FindSession("shell-fresh-log")!!
+        let state = session.LocalContext!!.StatePath
+        Assert.False(Directory.Exists(state))
+        let execution = await session.Route!!.Services.Shells.StartAsync("echo first", directory.Path,
+            ImmutableArray[KeyValuePair[string, string]].Empty, token)
+        await execution.Done.Task.WaitAsync(token)
+        let log = Assert.Single(Directory.GetFiles(Path.Combine(state, "shell-logs")))
+        Assert.Equal("first\n", File.ReadAllText(log))
+        if !OperatingSystem.IsWindows() {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(state))
+        }
+    }
+
     @Fact
     public async func McpConjunctionSurvivesLateDiscoveryRepeatedResumeAndChildCreate() Task {
         let tools = DiscoverableMcpTools()

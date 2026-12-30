@@ -53,11 +53,11 @@ The login overlay and askpass variables come later.
   before counting UTF-8 bytes. `\r\n` split across reads is one newline.
   A line commits before it would pass 65,536 UTF-8 bytes, at a complete
   scalar boundary. Each stream has a redactor for the whole execution.
-  The matcher recognizes registered values in both original and LF forms,
-  so a possible secret prefix is held back across reads, line ends and size
-  commits until it can be masked or ruled out. EOF flushes the redactor;
-  a drain cutoff discards any still-ambiguous suffix instead.
-  Each committed chunk is also scanned for the token patterns, then appended
+  The matcher recognizes registered values in both original and LF forms
+  and runs token-pattern matching in the same streaming pass. It holds
+  unresolved matches across reads and size commits, including registered
+  matches that span line endings. EOF flushes the redactor; a drain cutoff
+  discards any still-ambiguous suffix instead. Redacted chunks are appended
   to the in-memory buffer, the log file and the recent-line ring, and passed
   to the chunk sink. A chunk that redacts to nothing is not emitted. The
   sequence number is assigned under the capture lock, so it is
@@ -65,7 +65,9 @@ The login overlay and askpass variables come later.
   characters of the buffer.
 - **Drain.** After exit, alongside tree termination, the readers get a 500 ms
   inactivity grace period that each read resets, bounded by a 10 s ceiling.
-  Both timers use the injected clock. At either deadline, the readers are
+  Both timers use the injected clock. A queued grace callback rechecks
+  monotonic inactivity before cutting off the readers; the ceiling runs
+  independently. At either deadline, the readers are
   cancelled, late faults are observed, and one warning says the output may be
   incomplete. The execution then completes with its known exit code; the
   cutoff alone is not a failure, while supervision and cleanup failures still
@@ -77,15 +79,17 @@ The login overlay and askpass variables come later.
   Session shells publish through the session's event core. Chunks are queued
   in order under the capture lock and published one at a time, so a slow
   subscriber never blocks the readers. The execution completes only after
-  every queued chunk was published. A failed publication logs one warning and
+  every queued publication receipt has settled. A failed publication logs one warning and
   drops the remaining live chunks of that execution without stopping capture
   or changing the host's delivery rules.
 - **Log.** With `logInteractiveShells`, the capture writes redacted output to
   `<session state>/shell-logs/shell-<id>-<start ms>.log`. The shell ID is
-  reduced to `[A-Za-z0-9_-]`. The directory is created private (0700 on Unix)
-  and refused when it is a link or has nonprivate Unix permissions. The file
-  is created exclusively, without following links, and is 0600 on Unix.
-  Windows uses the state directory's inherited ACL. An open failure warns
+  reduced to `[A-Za-z0-9_-]`. The session lifecycle provisions local session
+  state before the first log is opened. The log directory and files are
+  private (0700 and 0600 on Unix; protected owner-only ACLs on Windows).
+  Existing log directories must be owned by the runtime user and pass the
+  platform's privacy check. Files are created exclusively, without following
+  links. An open failure warns
   without stopping capture; a write failure disables that log.
 - **Owner decisions (#771).** The first draft made these interim choices;
   they are now decided:
@@ -112,13 +116,15 @@ The login overlay and askpass variables come later.
      trimmed, never shortening a root such as `/` or `C:\`. A `TMPDIR` that
      `secretEnvVarNames` removed is never set again.
   8. The `rg` directory is `ripgrep/bin/<platform>-<arch>` under the bundle
-     root. No bundle-root override is exposed yet, so use the directory
-     containing the loaded runtime library; a library without a file
-     location has no bundle root. Append the directory only when it exists, when
+     root. Startup validates an explicit `--bundled-binary-root` and its
+     search binaries, and that root takes precedence. Without an explicit
+     root, use the directory containing the loaded runtime library; a
+     library without a file location has no bundle root. Append the directory only when it exists, when
      `USE_BUILTIN_RIPGREP` (a process knob) is not `false`, and when `PATH`
      does not already list it. Entries compare as the target's lookup does:
      case-insensitively and unquoted on Windows, exactly on Unix, ignoring
-     trailing separators. A `PATH`-only install adds no entry.
+     trailing directory separators. Appending preserves even a trailing
+     empty Unix `PATH` entry. A `PATH`-only install adds no entry.
   9. `GALAXY_AGENT_SESSION_ID` is the root session's ID, for subagents too.
   10. CRLF and lone `\r` become `\n` on every OS. A CRLF
       split across reads counts once.

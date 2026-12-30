@@ -32,7 +32,7 @@ internal data class ShellSessionContext(SessionId string = "", Redaction Redacti
                                         StateDirectory string? = nil,
                                         Source Func[IReadOnlyList[KeyValuePair[string, string]]]? = nil,
                                         RipgrepDirectory string? = nil, Warn Action[string]? = nil, Windows bool? = nil,
-                                        Publish Func[EventEmission, Task]? = nil)
+                                        Publish Func[EventEmission, Task]? = nil, EnsureState Action? = nil)
 
 internal sealed class ShellExecution(shellId string, id int64, command string, description string?, mode ShellMode,
                                      started DateTimeOffset, redaction RedactionFilter? = nil,
@@ -394,13 +394,10 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
     private async func DrainAsync(readers Task, outputRead Task, errorRead Task, capture ShellOutputCapture,
                                   stop CancellationTokenSource, token CancellationToken) Task {
         if !readers.IsCompleted {
-            let expired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            let fire TimerCallback = _ -> { let _ = expired.TrySetResult() }
-            using let ceiling = clock.CreateTimer(fire, nil, DrainCeiling, Timeout.InfiniteTimeSpan)
-            using let grace = clock.CreateTimer(fire, nil, DrainGrace, Timeout.InfiniteTimeSpan)
-            capture.Activity = () -> { let _ = grace.Change(DrainGrace, Timeout.InfiniteTimeSpan) }
+            using let deadline = ShellDrainDeadline(clock)
+            capture.Activity = deadline.Read
             try {
-                let first = await Task.WhenAny(readers, expired.Task).WaitAsync(token).ConfigureAwait(false)
+                let first = await Task.WhenAny(readers, deadline.Expired).WaitAsync(token).ConfigureAwait(false)
                 if first != readers && !readers.IsCompleted {
                     // Cutoff is not a command failure. A reader or cleanup failure is still handled separately.
                     ShellProcessTasks.ObserveFault(stop.CancelAsync())
@@ -419,8 +416,9 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
     private func OpenLog(execution ShellExecution, stamp int64) {
         guard let root = session.StateDirectory else { return }
         try {
+            session.EnsureState?.Invoke()
             let directory = Path.Combine(root, "shell-logs")
-            ProcessLogFiles.EnsureDirectory(directory)
+            ProcessLogFiles.EnsureDirectory(directory, privateOnly: true)
             using let pinned = ProcessLogDirectory(directory, privateOnly: true)
             let name = "shell-${LogName(execution.ShellId)}-$stamp.log"
             let handle = pinned.Open(name, FileMode.CreateNew)
@@ -457,6 +455,48 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             }
             return name.ToString()
         }
+    }
+}
+
+internal sealed class ShellDrainDeadline : IDisposable {
+    private let gate object = Object()
+    private let clock TimeProvider
+    private let ceiling ITimer
+    private let grace ITimer
+    private let expired TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var lastRead int64
+    private var disposed bool
+    internal prop Expired Task -> expired.Task
+
+    internal init(clock TimeProvider) {
+        this.clock = clock
+        lastRead = clock.GetTimestamp()
+        ceiling = clock.CreateTimer(_ -> { let _ = expired.TrySetResult() }, nil,
+            ShellManager.DrainCeiling, Timeout.InfiniteTimeSpan)
+        grace = clock.CreateTimer(_ -> CheckGrace(), nil, ShellManager.DrainGrace, Timeout.InfiniteTimeSpan)
+    }
+
+    private func CheckGrace() {
+        lock gate {
+            if disposed { return }
+            let remaining = ShellManager.DrainGrace - clock.GetElapsedTime(lastRead)
+            if remaining <= TimeSpan.Zero { let _ = expired.TrySetResult() }
+            else { let _ = grace.Change(remaining, Timeout.InfiniteTimeSpan) }
+        }
+    }
+
+    internal func Read() {
+        lock gate {
+            if disposed { return }
+            lastRead = clock.GetTimestamp()
+            let _ = grace.Change(ShellManager.DrainGrace, Timeout.InfiniteTimeSpan)
+        }
+    }
+
+    public func Dispose() {
+        lock gate { disposed = true }
+        grace.Dispose()
+        ceiling.Dispose()
     }
 }
 

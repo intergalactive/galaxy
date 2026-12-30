@@ -771,6 +771,8 @@ internal sealed class ShellDrainClock : TimeProvider {
 
     internal func Advance(delta TimeSpan) -> inner.Advance(delta)
     public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+    public override func GetTimestamp() int64 -> inner.GetTimestamp()
+    public override prop TimestampFrequency int64 { get -> inner.TimestampFrequency }
 
     public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
         let timer = inner.CreateTimer(callback, state, dueTime, period)

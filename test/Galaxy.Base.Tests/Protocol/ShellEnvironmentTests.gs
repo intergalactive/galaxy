@@ -1,6 +1,8 @@
 package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Concurrency
+import Galaxy.Base.IO
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
@@ -13,6 +15,8 @@ import System.Collections.Immutable
 import System.IO
 import System.Linq
 import System.Runtime.InteropServices
+import System.Security.AccessControl
+import System.Security.Principal
 import System.Text
 import System.Text.Json
 import System.Text.RegularExpressions
@@ -87,6 +91,7 @@ public class ShellEnvironmentTests {
 
     @Theory
     @InlineData("", "/usr/bin", "/usr/bin:/opt/rg")
+    @InlineData("", "/usr/bin:", "/usr/bin::/opt/rg")
     @InlineData("true", "/usr/bin", "/usr/bin:/opt/rg")
     @InlineData("false", "/usr/bin", "/usr/bin")
     @InlineData("FALSE", "/usr/bin", "/usr/bin")
@@ -128,6 +133,33 @@ public class ShellEnvironmentTests {
         let _ = Directory.CreateDirectory(directory)
         Assert.Equal(directory, ShellEnvironment.RuntimeRipgrepDirectory(library))
         Assert.Null(ShellEnvironment.RuntimeRipgrepDirectory("runtime-library"))
+    }
+
+    @Fact
+    public async func ExplicitLaunchBundleWinsOverAnAvailableRuntimeBundle() Task {
+        if BundledSearchBinaries.ArchitectureName == "" { return }
+        using let data = TestTempDirectory("shell-bundle-data")
+        using let runtime = TestTempDirectory("shell-module-bundle")
+        using let selected = TestTempDirectory("shell-selected-bundle")
+        let runtimeSearch = BundledSearchBinaries.DirectoryPath(runtime.Path, "ripgrep")!!
+        let _ = Directory.CreateDirectory(runtimeSearch)
+        let library = runtime.ChildPath("runtime-library")
+        Assert.Equal(runtimeSearch, ShellEnvironment.RuntimeRipgrepDirectory(library))
+
+        for (directory, name) in [](string, string){("ripgrep", "rg"), ("tgrep", "tgrep")} {
+            let assets = BundledSearchBinaries.DirectoryPath(selected.Path, directory)!!
+            let _ = Directory.CreateDirectory(assets)
+            let path = Path.Combine(assets, if OperatingSystem.IsWindows() { "$name.exe" } else { name })
+            File.WriteAllText(path, "")
+            if !OperatingSystem.IsWindows() {
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserExecute)
+            }
+        }
+        let (launch, diagnostic, _) = LaunchArguments.Parse([]string{"--data-dir=${data.Path}", "--bundled-binary-root=${selected.Path}"})
+        Assert.Null(diagnostic)
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine()))
+        await using let engine = process.OpenEngine(launch!!, runtimeModulePath: library)
+        Assert.Equal(BundledSearchBinaries.DirectoryPath(selected.Path, "ripgrep"), engine.RipgrepDirectory)
     }
 
     @Theory
@@ -380,11 +412,43 @@ public class ShellEnvironmentTests {
             Assert.DoesNotContain(secret, chunks[i].Text, StringComparison.Ordinal)
             let _ = joined.Append(chunks[i].Text)
         }
+
         let expected = "".PadLeft(ShellOutputCapture.MaxLine - 5, 'x') + RedactionFilter.Marker + " end\n" +
             "".PadLeft(ShellOutputCapture.MaxLine - 3, 'y') + RedactionFilter.Marker
         Assert.Equal(expected, joined.ToString())
         Assert.Equal(expected, capture.Output)
         Assert.DoesNotContain(secret, log.ToString(), StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func UnregisteredTokenIsNotReleasedAcrossAForcedCommit(truncate bool) {
+        let chunks = List[ShellOutputChunk]()
+        using let log = StringWriter()
+        let capture = ShellOutputCapture("1", 1, RedactionFilter(TimeProvider.System),
+            (chunk ShellOutputChunk) -> chunks.Add(chunk), nil)
+        capture.AttachLog(log)
+        // Put a four-byte scalar across the redactor's first lookahead cut.
+        let text = "".PadLeft(7999, 'x') + "\uD83D\uDE00" + "".PadLeft(ShellOutputCapture.MaxLine - 8006, 'x')
+        let head = Encoding.UTF8.GetBytes(text + "ghp")
+        capture.Write(ShellStream.Stdout, head, head.Length)
+        if !truncate {
+            let tail = Encoding.UTF8.GetBytes("_" + "".PadLeft(36, 'X') + " end\r\n")
+            capture.Write(ShellStream.Stdout, tail, tail.Length)
+        }
+        capture.Close(truncated: truncate)
+        let output = capture.Output
+        if truncate {
+            Assert.StartsWith("xxxxxxxx", output, StringComparison.Ordinal)
+            Assert.DoesNotContain("ghp", output, StringComparison.Ordinal)
+        } else {
+            Assert.Equal(text + RedactionFilter.Marker + " end\n", output)
+        }
+        let strictUtf8 = UTF8Encoding(false, true)
+        for chunk in chunks { Assert.True(strictUtf8.GetByteCount(chunk.Text) <= ShellOutputCapture.MaxLine) }
+        Assert.Equal(output, string.Concat(Texts(chunks)))
+        Assert.Equal(output, log.ToString())
     }
 
     @OsFact(TestOs.Unix, "Uses the native Bash executable.")
@@ -442,15 +506,24 @@ public class ShellEnvironmentTests {
     @OsFact(TestOs.Unix, "Uses the native Bash executable.")
     public async func FailedPublicationIsReportedOnceAndDoesNotBlockCompletion() Task {
         using let state = TestTempDirectory("shell-live-failure")
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let attempts = List[string]()
         let warnings = List[string]()
+        let clock = TimeProvider.System
+        let key = RegistryKey.Issue("session-live")
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true,
+            followUp: (record, token) -> {
+                if record.Snapshot().Data.GetProperty("toolCallId").GetString() != "failed" { return Task.CompletedTask }
+                let _ = entered.TrySetResult()
+                return release.Task.WaitAsync(token)
+            })
         let manager = ShellManager(_ -> ShellManagerTests.Local(), ShellResolver(), EnvironmentKnobRegistry.Process,
-            TimeProvider.System, ShellKind.Bash, ShellSessionContext("session-live", StateDirectory: state.Path,
+            clock, ShellKind.Bash, ShellSessionContext("session-live", StateDirectory: state.Path,
                 Warn: (warning string) -> warnings.Add(warning), Publish: (emission EventEmission) -> {
                     let id = emission.Data.GetProperty("toolCallId").GetString()!!
                     attempts.Add(id)
-                    return if id == "failed" { Task.FromException(InvalidOperationException("closed")) }
-                        else { Task.CompletedTask }
+                    return core.TryPublishAsync(key.Id, emission, CancellationToken.None)
                 }))
         manager.Configure(ShellOptions(LogShells: true))
         try {
@@ -458,6 +531,8 @@ public class ShellEnvironmentTests {
             let failed = await manager.StartAsync("printf 'first\\nsecond\\n'", state.Path, ShellManagerTests.Empty(),
                 launch.Token, toolCallId: "failed")
             using let run = CancellationTokenSource(TestWatchdog.Timeout)
+            await entered.Task.WaitAsync(run.Token)
+            let _ = release.TrySetException(InvalidOperationException("closed"))
             await failed.Done.Task.WaitAsync(run.Token)
             Assert.Equal(0, failed.State.ExitCode)
             Assert.Equal("first\nsecond\n", failed.Output.Output)
@@ -472,6 +547,7 @@ public class ShellEnvironmentTests {
             Assert.Equal([]string{"failed", "next"}, attempts)
             Assert.Equal(ShellDiagnosticStrings.PublicationFailed, Assert.Single(warnings))
         } finally {
+            let _ = release.TrySetResult()
             using let closing = CancellationTokenSource(TestWatchdog.Timeout)
             await manager.CloseAsync().WaitAsync(closing.Token)
         }
@@ -652,6 +728,37 @@ public class ShellEnvironmentTests {
         }
     }
 
+    @OsFact(TestOs.Windows, "Windows shell logs use protected owner-only ACLs.")
+    public func WindowsPrivateLogDirectoryAndFileDoNotInheritAccess() {
+        if !OperatingSystem.IsWindows() { return }
+        using let state = TestTempDirectory("shell-log-windows")
+        using let user = WindowsIdentity.GetCurrent()
+        let directory = state.ChildPath("shell-logs")
+        ProcessLogFiles.EnsureDirectory(directory, privateOnly: true)
+        let path = Path.Combine(directory, "shell-test.log")
+        {
+            using let pinned = ProcessLogDirectory(directory, privateOnly: true)
+            using let file = pinned.Open("shell-test.log", FileMode.CreateNew)
+        }
+        let sections = AccessControlSections.Owner | AccessControlSections.Access
+        let directoryAcl = FileSystemAclExtensions.GetAccessControl(DirectoryInfo(directory), sections)
+        let fileAcl = FileSystemAclExtensions.GetAccessControl(FileInfo(path), sections)
+        for acl in []FileSystemSecurity{directoryAcl, fileAcl} {
+            let security = RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0)
+            Assert.Equal(user.User, security.Owner)
+            Assert.True(acl.AreAccessRulesProtected)
+            let rule = Assert.IsType[CommonAce](security.DiscretionaryAcl!![0])
+            Assert.Equal(1, security.DiscretionaryAcl!!.Count)
+            Assert.Equal(user.User, rule.SecurityIdentifier)
+            Assert.Equal(AceQualifier.AccessAllowed, rule.AceQualifier)
+        }
+
+        directoryAcl.AddAccessRule(FileSystemAccessRule(
+            SecurityIdentifier(WellKnownSidType.WorldSid, nil), FileSystemRights.Read, AccessControlType.Allow))
+        FileSystemAclExtensions.SetAccessControl(DirectoryInfo(directory), directoryAcl)
+        let _ = Assert.Throws[UnauthorizedAccessException](() -> { using let _ = ProcessLogDirectory(directory, privateOnly: true) })
+    }
+
     // Linux and macOS use `sleep 100 &`; Windows starts a long `ping` that inherits the console handles.
     @Fact
     public async func BackgroundChildHoldingThePipeDoesNotBlockCompletion() Task {
@@ -711,6 +818,7 @@ public class ShellEnvironmentTests {
                 Assert.False(execution.Done.Task.IsCompleted)
                 clock.Advance(TimeSpan.FromMilliseconds(400))
             }
+
             await execution.Done.Task.WaitAsync(token)
             Assert.Equal(ShellStatus.Completed, execution.State.Status)
             Assert.Equal(0, execution.State.ExitCode)
@@ -722,6 +830,19 @@ public class ShellEnvironmentTests {
             using let closing = CancellationTokenSource(TestWatchdog.Timeout)
             await manager.CloseAsync().WaitAsync(closing.Token)
         }
+    }
+
+    @Fact
+    public func QueuedGraceCallbackCannotCutOffARecentRead() {
+        let clock = ShellTimerClock(holdGrace: true)
+        using let drain = ShellDrainDeadline(clock)
+        clock.Advance(ShellManager.DrainGrace)
+        drain.Read()
+        clock.ReleaseGrace()
+        Assert.False(drain.Expired.IsCompleted)
+        clock.Advance(ShellManager.DrainGrace)
+        clock.ReleaseGrace()
+        Assert.True(drain.Expired.IsCompletedSuccessfully)
     }
 
     // Required on Windows CI; the folding and matching rules are covered on every OS above.
@@ -870,15 +991,22 @@ public class ShellProcessEnvironmentTests {
     }
 }
 
-internal sealed class ShellTimerClock : TimeProvider {
+internal sealed class ShellTimerClock(holdGrace bool = false) : TimeProvider {
     private let inner ManualTimeProvider = ManualTimeProvider()
     internal let Grace TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var held Action? = nil
 
     internal func Advance(delta TimeSpan) -> inner.Advance(delta)
+    internal func ReleaseGrace() -> (Interlocked.Exchange(ref held, nil) ?? throw InvalidOperationException()).Invoke()
     public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+    public override func GetTimestamp() int64 -> inner.GetTimestamp()
+    public override prop TimestampFrequency int64 { get -> inner.TimestampFrequency }
 
     public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
-        let timer = inner.CreateTimer(callback, state, dueTime, period)
+        let effective TimerCallback = if holdGrace && dueTime == ShellManager.DrainGrace {
+            value -> { held = () -> callback(value) }
+        } else { callback }
+        let timer = inner.CreateTimer(effective, state, dueTime, period)
         if dueTime == ShellManager.DrainGrace { let _ = Grace.TrySetResult() }
         return timer
     }

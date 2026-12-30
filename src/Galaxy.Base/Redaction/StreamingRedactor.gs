@@ -73,9 +73,16 @@ public class StreamingRedactor : IDisposable {
         }
     }
 
-    private func Drain(count int32) {
-        let safe = pass.Run(nil, pending.ToString(), count, nil, hits, drained, preceding, scanTokens: !registeredOnly,
-            segment: if segment == nil { nil } else { OnSegment })
+    internal func DrainShellLine() {
+        let available = pending.Length - scan.Tail(accepted)
+        if available > 0 { Drain(available) }
+    }
+
+    private func Drain(count int32, finalInput bool = false) {
+        let boundary = if count > 0 && count < pending.Length &&
+            char.IsHighSurrogate(pending[count - 1]) && char.IsLowSurrogate(pending[count]) { count - 1 } else { count }
+        let safe = pass.Run(nil, pending.ToString(), boundary, nil, hits, drained, preceding, scanTokens: !registeredOnly,
+            segment: if segment == nil { nil } else { OnSegment }, finalInput: finalInput)
         if pass.Cut > 0 {
             preceding = pending[pass.Cut - 1]
         }
@@ -105,7 +112,7 @@ public class StreamingRedactor : IDisposable {
                     scan.Prepare(snapshot, accepted, pending)
                     hits.AddRange(scan.Finish(snapshot.Client))
                 }
-                Drain(pending.Length)
+                Drain(pending.Length, finalInput: true)
             }
             scan.Clear()
             writer.Flush()

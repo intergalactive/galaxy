@@ -10,7 +10,6 @@ import System.Collections.Immutable
 import System.Diagnostics.CodeAnalysis
 import System.Globalization
 import System.IO
-import System.Runtime.InteropServices
 import System.Text
 
 // The baked shell-session environment.
@@ -58,26 +57,15 @@ internal shared class ShellEnvironment {
         return result
     }
 
-    // <root>/ripgrep/bin/<platform>-<arch>, probed beside the runtime library.
-    internal func BundledRipgrepDirectory(root string) string? {
-        let platform = if OperatingSystem.IsWindows() { "win32" } else if OperatingSystem.IsMacOS() { "darwin" }
-            else if RuntimeInformation.RuntimeIdentifier.Contains("musl", StringComparison.OrdinalIgnoreCase) { "linuxmusl" }
-            else { "linux" }
-        let arch = switch RuntimeInformation.ProcessArchitecture {
-            case Architecture.X64: "x64"
-            case Architecture.Arm64: "arm64"
-            default: ""
-        }
-        if arch == "" { return nil }
-        let directory = Path.Combine(root, "ripgrep", "bin", "$platform-$arch")
-        return ExistingRipgrepDirectory(directory)
-    }
+    internal func BundledRipgrepDirectory(root string) string? ->
+        ExistingRipgrepDirectory(BundledSearchBinaries.DirectoryPath(root, "ripgrep"))
 
     internal func ExistingRipgrepDirectory(directory string?) string? ->
         if directory != nil && Directory.Exists(directory) { directory } else { nil }
 
     @UnconditionalSuppressMessage("SingleFile", "IL3000", Justification: "Native hosts supply the loaded module path; a PATH-only install has no bundle root.")
-    internal func RuntimeRipgrepDirectory(runtimeModulePath string?) string? {
+    internal func RuntimeRipgrepDirectory(runtimeModulePath string?, selectedRoot string? = nil) string? {
+        if let root = selectedRoot { return BundledRipgrepDirectory(root) }
         let module = runtimeModulePath ?? typeof(RuntimeCore).Assembly.Location
         if !Path.IsPathFullyQualified(module) { return nil }
         guard let root = Path.GetDirectoryName(module) else { return nil }
@@ -232,7 +220,7 @@ internal shared class ShellEnvironment {
             let trimmed = if windows { path.TrimEnd('\\', '/') } else { path.TrimEnd('/') }
             if string.Equals(trimmed, directory, comparison) { return }
         }
-        let joined = if current == "" { directory } else if current.EndsWith(separator) { current + directory }
+        let joined = if windows && (current == "" || current.EndsWith(separator)) { current + directory }
             else { current + separator.ToString() + directory }
         variables[index] = KeyValuePair[string, string](variables[index].Key, joined)
     }

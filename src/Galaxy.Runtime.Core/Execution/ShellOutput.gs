@@ -131,7 +131,7 @@ internal sealed class ShellOutputCapture {
         let held = heldLines[index]
         if max > 0 {
             let _ = held.Append(safe, 0, max)
-            Deliver(stream, filter.Redact(held.ToString()))
+            Deliver(stream, held.ToString())
             let _ = held.Clear()
         }
         let _ = held.Append(safe, max, safe.Length - max)
@@ -142,7 +142,7 @@ internal sealed class ShellOutputCapture {
             carries[int32(stream)] = nil
             let held = heldLines[int32(stream)]
             let _ = held.Append(carry.Finish(truncated))
-            Deliver(stream, redaction!!.Redact(held.ToString()))
+            Deliver(stream, held.ToString())
             let _ = held.Clear()
         }
         if recentBodies[int32(stream)].Length > 0 { RememberLine(recentBodies[int32(stream)]) }
@@ -205,17 +205,18 @@ internal sealed class ShellOutputCapture {
     }
 }
 
-// Holds back the suffix of a forced partial-line commit that could begin a registered secret.
+// Keeps the streaming matcher alive across size commits and line endings.
 internal sealed class ShellRedactionCarry {
     private let output StringWriter = StringWriter()
     private let redactor StreamingRedactor
 
     internal init(filter RedactionFilter) {
-        redactor = filter.CreateRegisteredShellStream(output)
+        redactor = filter.CreateShellStream(output)
     }
 
     internal func Write(text string) string {
         redactor.Write(text)
+        if text.EndsWith('\n') { redactor.DrainShellLine() }
         return Take()
     }
 

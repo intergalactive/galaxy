@@ -134,7 +134,7 @@ public class ProcessScope {
         }
         let router = NativeRouter(routes, registry)
         let runtimeKnobs = knobs ?? EnvironmentKnobRegistry.Process
-        let ripgrepDirectory = ShellEnvironment.RuntimeRipgrepDirectory(runtimeModulePath)
+        let ripgrepDirectory = ShellEnvironment.RuntimeRipgrepDirectory(runtimeModulePath, launch.BundledBinaryRoot)
         let fetchStartup = FetchStartupEnvironment(environment, runtimeKnobs)
         let execution = ExecutionRouter(FeatureHooks, executionLaunchers ?? ExecutionLaunchers())
         let replay = FeatureHooks.ModelReplay.Lookup()

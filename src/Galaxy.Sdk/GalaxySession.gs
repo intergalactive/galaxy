@@ -103,15 +103,17 @@ public class GalaxySession {
                                           cancellationToken CancellationToken = default(CancellationToken)) Task[TResult] {
         if options == nil { throw ArgumentNullException(nameof(options)) }
         let json = serializerOptions ?? AIJsonUtilities.DefaultOptions
-        let parameters = SdkMessageSend.Parameters(Id, options, SdkSendAndWait.ResponseSchema(typeof(TResult), json))
+        let schema = SdkSendAndWait.ResponseSchema(typeof(TResult), json)
+        let parameters = SdkMessageSend.Parameters(Id, options, schema)
         let milliseconds = SdkSendAndWait.Milliseconds(timeout)
-        return ReadStructuredAsync[TResult](RequireRpc(), parameters, milliseconds, json, cancellationToken)
+        return ReadStructuredAsync[TResult](RequireRpc(), parameters, milliseconds, schema, json, cancellationToken)
     }
 
     private async func ReadStructuredAsync[TResult](connection SdkRpcRequests, parameters JsonElement, milliseconds int32,
-                                                     json JsonSerializerOptions, token CancellationToken) Task[TResult] {
+                                                     schema JsonElement, json JsonSerializerOptions,
+                                                     token CancellationToken) Task[TResult] {
         let message = await SendAndWaitCoreAsync(connection, parameters, true, milliseconds, token).ConfigureAwait(false)
-        return SdkSendAndWait.ReadResult[TResult](message, json)
+        return SdkSendAndWait.ReadResult[TResult](message, schema, json)
     }
 
     private func RequireRpc() SdkRpcRequests {
@@ -175,6 +177,7 @@ public class GalaxySession {
     private async func CorrelateAsync(connection SdkRpcRequests, parameters JsonElement, structured bool,
                                       deadline SdkSendAndWaitDeadline) Task[AssistantMessageEvent?] {
         let wait = deadline.Own(RegisterWait(nil, structured))
+        // The deadline ends only the local wait on path B: the send itself is never cancelled on the wire.
         let send = connection.CallAsync("session.send", parameters, deadline.Token, Timeout.Infinite,
             wrappedResponseSchema: parameters.TryGetProperty("responseFormat", out _))
         await deadline.WaitAsync(send, wait).ConfigureAwait(false)

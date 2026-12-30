@@ -135,24 +135,47 @@ internal shared class SdkSendAndWait {
             AIJsonSchemaCreateOptions{TransformOptions: transform})
     }
 
-    internal func ReadResult[TResult](message AssistantMessageEvent?, options JsonSerializerOptions) TResult {
+    // A structured run that completes without a qualifying message is a structured-output failure (16 §9.2).
+    internal func ReadResult[TResult](message AssistantMessageEvent?, schema JsonElement, options JsonSerializerOptions) TResult {
         guard let final = message else {
-            // Interim: the run ended without a qualifying message; reported as a structured-output problem.
-            throw StructuredOutputException(nil, "the run completed without a qualifying assistant message")
+            throw StructuredOutputException(nil, NoQualifyingMessage)
         }
-        let content = final.Data.Content
+        return ReadContent[TResult](final.Data.Content, schema, options)
+    }
+
+    internal const NoQualifyingMessage string = "the run completed without a qualifying assistant message"
+
+    // Parses, validates against the generated schema, then converts with the same options; nothing is retried.
+    internal func ReadContent[TResult](content string?, schema JsonElement, options JsonSerializerOptions) TResult {
+        guard let text = content else { throw StructuredOutputException(nil, "the response has no content") }
         guard let info = options.GetTypeInfo(typeof(TResult)) as JsonTypeInfo[TResult] else {
             throw InvalidOperationException("The serializer options cannot describe the result type.")
         }
+        let parsing = JsonDocumentOptions{
+            AllowTrailingCommas: options.AllowTrailingCommas,
+            CommentHandling: options.ReadCommentHandling,
+            MaxDepth: options.MaxDepth
+        }
+        var document JsonDocument? = nil
+        try {
+            document = JsonDocument.Parse(text, parsing)
+        } catch (error JsonException) {
+            throw StructuredOutputException(text, error.Message, error)
+        }
+        using let parsed = document
+        let problems = SdkJsonSchemaValidator.Validate(schema, parsed.RootElement)
+        if problems.Count != 0 { throw StructuredOutputException(text, problems.ToArray()) }
         var value TResult = default(TResult)
         try {
-            value = JsonSerializer.Deserialize(content, info)
+            value = parsed.RootElement.Deserialize(info)
         } catch (error JsonException) {
-            throw StructuredOutputException(content, error.Message, error)
+            throw StructuredOutputException(text, error.Message, error)
         } catch (error NotSupportedException) {
-            throw StructuredOutputException(content, error.Message, error)
+            throw StructuredOutputException(text, error.Message, error)
+        } catch (error InvalidOperationException) {
+            throw StructuredOutputException(text, error.Message, error)
         }
-        if Object.ReferenceEquals(value, nil) { throw StructuredOutputException(content, "the response is null") }
+        if Object.ReferenceEquals(value, nil) { throw StructuredOutputException(text, "the response is null") }
         return value
     }
 }

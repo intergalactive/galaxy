@@ -1,0 +1,64 @@
+{
+  "id": "replay-002",
+  "title": "p03-a: offline streamed turn, model list, log and shutdown",
+  "tier": "runtime",
+  "covers": ["16 §12.5.2", "16 §12.6", "04a-U021"],
+  "tags": ["p03-a"],
+  "recording": "one-turn-anthropic.galaxy-replay.yaml",
+  "eventGolden": {
+    "file": "p03-a.events.golden.json",
+    "through": "session.shutdown",
+    "afterStep": "shutdown",
+    "sessionFrom": "create"
+  },
+  "steps": [
+    { "op": "client.new", "args": { "experimental": true } },
+    { "op": "client.start" },
+    {
+      "id": "create",
+      "op": "rpc",
+      "args": {
+        "method": "session.create",
+        "params": {
+          "sessionId": "fixture",
+          "provider": { "type": "anthropic", "baseUrl": "https://provider.invalid", "apiKey": "test-only" },
+          "model": "claude-sonnet-4.6",
+          "availableTools": [],
+          "streaming": true
+        }
+      },
+      "expect": { "result": { "sessionId": "fixture" } }
+    },
+    {
+      "id": "send",
+      "op": "rpc",
+      "args": {
+        "method": "session.send",
+        "params": { "sessionId": "fixture", "prompt": "Where should I run the example?", "wait": true }
+      },
+      "expect": { "result": { "messageId": "$any" } }
+    },
+    {
+      "id": "models",
+      "op": "rpc",
+      "args": { "method": "models.list", "params": {} },
+      "expect": { "result": { "models": "$any" } }
+    },
+    {
+      "id": "log",
+      "op": "rpc",
+      "args": {
+        "method": "session.log",
+        "params": { "sessionId": "fixture", "message": "Checkpoint reached." }
+      },
+      "expect": { "result": { "eventId": "$any" } }
+    },
+    {
+      "id": "shutdown",
+      "op": "rpc",
+      "args": { "method": "session.shutdown", "params": { "sessionId": "fixture" } },
+      "expect": { "result": null }
+    },
+    { "op": "client.stop", "expect": { "result": [] } }
+  ]
+}

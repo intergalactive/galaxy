@@ -8,6 +8,7 @@
     "sessions-003"
   ],
   "04a-U021": [
+    "replay-002",
     "sessions-003",
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.LastOwnerCloseDeliversShutdownBeforeUnroutingAndPreservesFiles"
   ],

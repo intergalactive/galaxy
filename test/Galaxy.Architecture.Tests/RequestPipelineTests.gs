@@ -1197,6 +1197,7 @@ public class RequestPipelineTests {
     }
 
     @Fact
+    @Trait("Scenario", "p03-a")
     public async func ScriptedCreatesAlwaysReplyBeforeAnnouncingTheirSession() Task {
         await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
         using let connection = engine.OpenConnection(authenticated: true)

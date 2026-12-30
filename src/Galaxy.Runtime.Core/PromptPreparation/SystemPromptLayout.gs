@@ -1,14 +1,17 @@
 package Galaxy.Runtime.Core.PromptPreparation
 
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.Text
 
 internal shared class SystemPromptLayout {
-    private const Boundary string = "</environment_limitations>"
-    private let identityTags []string = []string{"version_information", "model_information", "environment_context"}
+    private let Boundary string = ModelVisibleTags.Close(ModelVisibleTags.EnvironmentLimitations)
+    private let identityTags []string = []string{
+        ModelVisibleTags.VersionInformation, ModelVisibleTags.ModelInformation, ModelVisibleTags.EnvironmentContext
+    }
 
     internal func TwoBlocks(text string) SegmentedSystemContent? {
         let boundary = text.IndexOf(Boundary, StringComparison.Ordinal)
@@ -18,8 +21,8 @@ internal shared class SystemPromptLayout {
         let ranges = List[(int32, int32)]()
         let tail = List[string]()
         for tag in identityTags {
-            let openTag = "<$tag>"
-            let closeTag = "</$tag>"
+            let openTag = ModelVisibleTags.Open(tag)
+            let closeTag = ModelVisibleTags.Close(tag)
             let start = prefix.IndexOf(openTag, StringComparison.Ordinal)
             if start < 0 { continue }
             let stop = FindSectionEnd(prefix, openTag, closeTag, start)

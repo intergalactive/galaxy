@@ -561,7 +561,8 @@ internal class RequestPipeline {
         return SessionDispatch.InvokeAsync[JsonElement](session.Scope, method, session.Parameters, admission, () -> {
             let (bound, admitted) = ResolveActiveSession(connection, request, metadata, session.Scope, admission)
             // A revision wait ends when the service is destroyed; it cannot pin session teardown.
-            if method == FeatureFlagRpc.ReadMethod { admitted.Dispose() }
+            // A shutdown request waits for that teardown, so it must not hold a request lease either.
+            if method is FeatureFlagRpc.ReadMethod or SessionShutdownRpc.Method { admitted.Dispose() }
             else { dispatch.SessionLease = admitted }
             lifetime.EnterHandler(token)
             return InvokeResultAsync(bound.Invoke(connection, session.Scope, session.Parameters, token,

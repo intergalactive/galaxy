@@ -683,7 +683,7 @@ internal class ConnectionScope : IDisposable {
             session.TouchActivityLocked()
             lease = session.TryLeaseRequest(false) ?? throw StructuredRequestException(RequestAdmission.ShuttingDown())
         }
-        using let held = if method == FeatureFlagRpc.ReadMethod {
+        using let held = if method is FeatureFlagRpc.ReadMethod or SessionShutdownRpc.Method {
             lease.Dispose()
             default(IDisposable?)
         } else { lease }

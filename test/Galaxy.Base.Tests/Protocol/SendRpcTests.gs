@@ -38,6 +38,10 @@ public class SendRpcTests {
         Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "goldens", a0Window.GetProperty("file").GetString()!!)
     private prop A0Through string -> a0Window.GetProperty("through").GetString()!!
     private prop A0Occurrence int32 -> if a0Window.TryGetProperty("occurrence", out let count) { count.GetInt32() } else { 1 }
+    private let p03aWindow JsonElement = JsonElement.Parse(File.ReadAllBytes(Path.Combine(RepoPaths.FindRepoRoot(),
+        "conformance", "scenarios", "replay", "replay-002.json"))).GetProperty("eventGolden")
+    private prop P03aGolden string ->
+        Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "goldens", p03aWindow.GetProperty("file").GetString()!!)
     private const A0Send string = "{\"sessionId\":\"fixture\",\"prompt\":\"Where should I run the example?\",\"wait\":true}"
     private let oneTurn string = Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml")
 
@@ -481,6 +485,94 @@ public class SendRpcTests {
         Assert.Equal(0, fixture.Lookups)
     }
 
+    @Fact
+    @Trait("Scenario", "p03-a")
+    public async func P03aCanonicalSequenceEndsWithSessionShutdown() Task {
+        let through = p03aWindow.GetProperty("through").GetString()!!
+        await using let fixture = Fixture(oneTurn, captureThrough: through)
+        let session = await fixture.ConnectAsync(experimental: true)
+        let route = session.Route!!
+        await fixture.Capture.Requests.RunAsync(Path.Combine(directory, "streamed-send.requests.golden.json"), async () -> {
+            let reply = await fixture.SendAsync("session.send", A0Send)
+            Assert.True(reply.TryGetProperty("result", out _), reply.GetRawText())
+        })
+        let listed = await fixture.SendAsync("models.list", "{}")
+        Assert.True(listed.GetProperty("result").TryGetProperty("models", out _), listed.GetRawText())
+        let logged = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"Checkpoint reached.\"}")
+        let eventId = logged.GetProperty("result").GetProperty("eventId").GetString()
+        let info = Assert.Single(route.Events.Read(nil, 100), record -> record.Id == eventId)
+        Assert.Equal("session.info", info.Type)
+        let closed = await fixture.SendAsync("session.shutdown", "{\"sessionId\":\"fixture\"}")
+        Assert.Equal(JsonValueKind.Null, closed.GetProperty("result").ValueKind)
+        let actual = await fixture.CaptureWindowAsync()
+        if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(P03aGolden, actual, runtime: true) }
+        EventOrderGolden.MatchesFile(P03aGolden, actual, runtime: true)
+        Assert.Equal(0, fixture.Outbound)
+        Assert.Equal(0, fixture.Lookups)
+    }
+
+    @Fact
+    public async func SessionLogReturnsTheEventIdOfItsLevelEventAndHonorsEphemeral() Task {
+        await using let fixture = Fixture(oneTurn)
+        let session = await fixture.ConnectAsync(experimental: true)
+        let core = session.Route!!.Events
+        let warned = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"Disk is nearly full.\"," +
+            "\"level\":\"warning\",\"url\":\"https://example.invalid/disk\"}")
+        let warningId = warned.GetProperty("result").GetProperty("eventId").GetString()
+        let warning = Assert.Single(core.Read(nil, 100), record -> record.Type == "session.warning")
+        Assert.Equal(warningId, warning.Id)
+        Assert.False(warning.Ephemeral)
+        let data = warning.Snapshot().Data
+        Assert.Equal("notification", data.GetProperty("warningType").GetString())
+        Assert.Equal("Disk is nearly full.", data.GetProperty("message").GetString())
+        Assert.Equal("https://example.invalid/disk", data.GetProperty("url").GetString())
+        let noted = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"Indexing.\"," +
+            "\"type\":\"progress\",\"tip\":\"Wait for it.\",\"ephemeral\":true}")
+        let noteId = noted.GetProperty("result").GetProperty("eventId").GetString()
+        Assert.DoesNotContain(core.Read(nil, 100), record -> record.Id == noteId)
+        let note = Assert.Single(core.TailEphemeral(), record -> record.Id == noteId)
+        Assert.Equal("session.info", note.Type)
+        Assert.True(note.Ephemeral)
+        Assert.Equal("progress", note.Snapshot().Data.GetProperty("infoType").GetString())
+        Assert.Equal("Wait for it.", note.Snapshot().Data.GetProperty("tip").GetString())
+        let failed = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"Broken.\",\"level\":\"error\"}")
+        let errorId = failed.GetProperty("result").GetProperty("eventId").GetString()
+        Assert.Equal("session.error", Assert.Single(core.Read(nil, 100), record -> record.Id == errorId).Type)
+        let invalid = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"x\",\"level\":\"debug\"}")
+        Assert.Equal(-32602, invalid.GetProperty("error").GetProperty("code").GetInt32())
+    }
+
+    @Fact
+    public async func SessionShutdownReturnsNullAfterDeliveringShutdownThenRemovesRouting() Task {
+        await using let fixture = Fixture(oneTurn, captureThrough: "session.shutdown")
+        let _ = await fixture.ConnectAsync(experimental: true)
+        let invalid = await fixture.SendAsync("session.shutdown", "{\"sessionId\":\"fixture\",\"type\":\"fatal\"}")
+        Assert.Equal(-32602, invalid.GetProperty("error").GetProperty("code").GetInt32())
+        Assert.NotNull(fixture.FindSession())
+        let closed = await fixture.SendAsync("session.shutdown",
+            "{\"sessionId\":\"fixture\",\"type\":\"error\",\"reason\":\"Disk failure\",\"detachSessionEndHooks\":true}")
+        Assert.Equal(JsonValueKind.Null, closed.GetProperty("result").ValueKind)
+        let shutdown = (await fixture.CaptureWindowAsync()).Last()
+        Assert.Equal("session.shutdown", shutdown.GetProperty("type").GetString())
+        Assert.Equal("error", shutdown.GetProperty("data").GetProperty("shutdownType").GetString())
+        Assert.Equal("Disk failure", shutdown.GetProperty("data").GetProperty("errorReason").GetString())
+        Assert.Null(fixture.FindSession())
+        let after = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"late\"}")
+        Assert.True(after.TryGetProperty("error", out _), after.GetRawText())
+    }
+
+    @Fact
+    public async func DirectSessionShutdownReleasesItsOwnRequestLease() Task {
+        await using let fixture = Fixture(oneTurn)
+        let session = await fixture.ConnectAsync(experimental: true)
+        using let direct = session.Engine.OpenDirectConnection()
+        let dispatched = Assert.IsType[NativeResult](direct.Dispatch(
+            "session.shutdown", JsonElement.Parse("{\"sessionId\":\"fixture\"}"), session, CancellationToken.None))
+        let result = await dispatched.Response.WaitAsync(TimeSpan.FromSeconds(30))
+        Assert.Equal(JsonValueKind.Null, result.ValueKind)
+        Assert.Null(fixture.FindSession())
+    }
+
     private async func ServeA0Async(listener TcpListener, body []uint8, token CancellationToken) Task {
         using let client = await listener.AcceptTcpClientAsync(token)
         using let stream = client.GetStream()
@@ -914,6 +1006,8 @@ public class SendRpcTests {
         }
 
         internal func OpenPeer() RpcPeer -> RpcPeer(engine)
+
+        internal func FindSession() SessionScope? -> engine.FindSession("fixture")
 
         internal async func ConnectAsync(experimental bool = false, peer RpcPeer? = nil,
                                         options string = "", baseUrl string = "https://provider.invalid",

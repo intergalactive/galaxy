@@ -226,7 +226,7 @@ jobs:
           overwrite: true
           retention-days: 14
 
-      - name: Collect checkpoint-p02 and p03-a0 from existing test results
+      - name: Collect checkpoint-p02, p03-a0, and p03-a from existing test results
         shell: bash
         env:
           RID: ${{ fromJSON(inputs.target).rid }}

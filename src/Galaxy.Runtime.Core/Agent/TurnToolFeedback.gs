@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Contracts
 import Galaxy.Base.Tools
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -119,7 +120,7 @@ internal shared class TurnToolFeedback {
             guard let source = ProjectionField.Text(injected.Message, "source") else { continue }
             // Skill delivery owns its separate receipt.
             if source.StartsWith("skill-", StringComparison.Ordinal) &&
-                text.StartsWith("<skill-context ", StringComparison.Ordinal) { continue }
+                text.StartsWith(ModelVisibleTags.Start(ModelVisibleTags.SkillContext), StringComparison.Ordinal) { continue }
             let fields = Dictionary[string, JsonElement]{
                 ["kind"] = EventEmissionFields.StringValue("toolMessage"),
                 ["role"] = EventEmissionFields.StringValue("user"),

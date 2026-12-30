@@ -40,11 +40,12 @@ internal sealed class SessionShutdownMetrics {
         if data.TryGetProperty(field, out let raw) && raw.ValueKind == JsonValueKind.Number &&
            raw.TryGetInt64(out let value) { value } else { 0L }
 
-    internal func Build(startedAt DateTimeOffset, shutdownType string, runtimeInstanceId string) SessionShutdownEventBuilder ->
+    internal func Build(startedAt DateTimeOffset, shutdownType string, runtimeInstanceId string,
+                        errorReason string? = nil) SessionShutdownEventBuilder ->
         SessionShutdownEventBuilder(shutdownType,
             if elapsedMs >= float64(int64.MaxValue) { int64.MaxValue } else { int64(elapsedMs) },
             startedAt.ToUnixTimeMilliseconds(),
             SessionShutdownCodeChanges{LinesAdded: 0L, LinesRemoved: 0L, FilesModified: List[string]()}, models)
             .WithRuntimeInstanceId(runtimeInstanceId)
-            .WithErrorReason(if shutdownType == "error" { "Session shutdown failed" } else { nil })
+            .WithErrorReason(if shutdownType == "error" { errorReason ?? "Session shutdown failed" } else { nil })
 }

@@ -16,13 +16,43 @@ A0_CASES = {
         ("RuntimeTierIntegrationTests", "A0FailsTheScenarioWhenTheRequestChanges"),
     },
 }
+# The P03a exit: the shutdown scenario through the real runtime, the canonical golden ending with
+# session.shutdown, session.log and session.shutdown, the response-first test (P03.17), the
+# projection determinism test (P03.10) and the tag-index lint.
+P03A_CASES = {
+    "Galaxy.Base.Tests": {
+        ("Protocol.SendRpcTests", "P03aCanonicalSequenceEndsWithSessionShutdown"),
+        ("Protocol.SendRpcTests", "SessionLogReturnsTheEventIdOfItsLevelEventAndHonorsEphemeral"),
+        ("Protocol.SendRpcTests", "SessionShutdownReturnsNullAfterDeliveringShutdownThenRemovesRouting"),
+        ("Protocol.ConversationProjectionTests", "RecordedLogReplaysLiveChatByteForByte"),
+    },
+    "Galaxy.Conformance.Tests": {
+        ("RuntimeTierIntegrationTests", "P03aRunsTheShutdownSequenceThroughTheDotnetDriverAndRealRuntime"),
+    },
+    "Galaxy.Architecture.Tests": {
+        ("RequestPipelineTests", "ScriptedCreatesAlwaysReplyBeforeAnnouncingTheirSession"),
+        ("TagIndexLintTests", "EveryCatalogTagAndMarkerHasAnIndexRow"),
+        ("TagIndexLintTests", "ModelVisibleCodeBuildsTagsOnlyFromTheCatalog"),
+        ("TagIndexLintTests", "DirectReplayRemovalsAgreeAcrossCatalogIndexAndReplayTable"),
+        ("TagIndexLintTests", "ReplayStripsEachDirectMarkerFromAUserMessage"),
+        ("TagIndexLintTests", "NestedBlocksLeaveOnlyWithTheirSystemReminder"),
+        ("TagIndexLintTests", "LintRejectsAnUndeclaredTag"),
+        ("TagIndexLintTests", "LintRejectsTagLiteralsOutsideTheCatalog"),
+        ("TagIndexLintTests", "LintRejectsANestedBlockMarkedForDirectRemoval"),
+        ("TagIndexLintTests", "CatalogConstsAreExactlyTheTagsAndMarkers"),
+        ("TagIndexLintTests", "LintRejectsATagBuiltFromAnythingButACatalogConst"),
+        ("TagIndexLintTests", "LintRejectsACatalogConstOutsideTagsAndMarkers"),
+        ("TagIndexLintTests", "LintRejectsAnIndexRowMarkedBothDirectAndNested"),
+    },
+}
 CASES = {
     "Galaxy.Base.Tests": {
         ("WrapperArgumentTests", "ArgumentFailuresUseExactCatalogText"),
-    } | A0_CASES["Galaxy.Base.Tests"],
+    } | A0_CASES["Galaxy.Base.Tests"] | P03A_CASES["Galaxy.Base.Tests"],
     "Galaxy.Conformance.Tests": {
         ("WireTierIntegrationTests", "CheckedInWireScenariosRunAgainstDotnetDriver"),
-    } | A0_CASES["Galaxy.Conformance.Tests"],
+    } | A0_CASES["Galaxy.Conformance.Tests"] | P03A_CASES["Galaxy.Conformance.Tests"],
+    "Galaxy.Architecture.Tests": P03A_CASES["Galaxy.Architecture.Tests"],
     "Galaxy.Sdk.Tests": {
         ("SdkLifecycleTests", "BuiltRuntimeConnectsAndSurvivesUnknownRawCall"),
         ("SdkTcpTests", "BuiltRuntimeAuthenticatesWithGeneratedTokenAndExits"),
@@ -100,7 +130,7 @@ def verify(directory, rids):
         wire = ET.parse(evidence / "wire.xml").getroot()
         verify_wire(wire, rid)
         verify_wire(wire, rid, SESSION_LIFECYCLE_SCENARIOS, "p03-session-lifecycle")
-        print(f"{rid}: {len(cases)} checkpoint tests (including p03-a0), "
+        print(f"{rid}: {len(cases)} checkpoint tests (including p03-a0 and p03-a), "
               f"{len(WIRE_SCENARIOS)} P02 wire scenarios, and p03-session-lifecycle passed")
 
 

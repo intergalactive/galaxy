@@ -1983,6 +1983,129 @@ public partial class HostEventConnectionScope {
     }
 }
 
+@JsonConverter(typeof(SessionShutdownParamsTypeConverter))
+public partial class SessionShutdownParamsType {
+    public const Routine string = "routine"
+    public const Error string = "error"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionShutdownParamsTypeConverter : JsonConverter[SessionShutdownParamsType] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionShutdownParamsType {
+        return SessionShutdownParamsType(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionShutdownParamsType, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SessionShutdownParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Type SessionShutdownParamsType?
+
+    @JsonPropertyName("reason")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Reason string?
+
+    @JsonPropertyName("detachSessionEndHooks")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DetachSessionEndHooks bool?
+
+    public init() {
+        SessionId = ""
+        Type = nil
+        Reason = nil
+        DetachSessionEndHooks = nil
+    }
+}
+
+public partial class SessionShutdownReserved {
+    public init() {
+    }
+}
+
+@JsonConverter(typeof(SessionLogParamsLevelConverter))
+public partial class SessionLogParamsLevel {
+    public const Info string = "info"
+    public const Warning string = "warning"
+    public const Error string = "error"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionLogParamsLevelConverter : JsonConverter[SessionLogParamsLevel] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionLogParamsLevel {
+        return SessionLogParamsLevel(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionLogParamsLevel, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SessionLogParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("message")
+    @JsonPropertyOrder(1)
+    public prop Message string
+
+    @JsonPropertyName("level")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Level SessionLogParamsLevel?
+
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Type string?
+
+    @JsonPropertyName("ephemeral")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Ephemeral bool?
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Url string?
+
+    @JsonPropertyName("tip")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Tip string?
+
+    public init() {
+        SessionId = ""
+        Message = ""
+        Level = nil
+        Type = nil
+        Ephemeral = nil
+        Url = nil
+        Tip = nil
+    }
+}
+
+public partial class SessionLogResult {
+    @JsonPropertyName("eventId")
+    @JsonPropertyOrder(0)
+    public prop EventId string
+
+    public init() {
+        EventId = ""
+    }
+}
+
 @JsonConverter(typeof(SessionAbortParamsReasonConverter))
 public partial class SessionAbortParamsReason {
     public const UserInitiated string = "user_initiated"
@@ -5319,6 +5442,11 @@ public partial class SessionSetForegroundResult {
     }
 }
 
+public partial class SessionShutdownResult {
+    public init() {
+    }
+}
+
 public partial class SessionToolsGetBuiltinDescriptorsParams {
     @JsonPropertyName("sessionId")
     @JsonPropertyOrder(0)
@@ -5647,6 +5775,9 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionListResult))
 @JsonSerializable(typeof(SessionListingContext))
 @JsonSerializable(typeof(SessionListingWorkspace))
+@JsonSerializable(typeof(SessionLogParams))
+@JsonSerializable(typeof(SessionLogParamsLevel))
+@JsonSerializable(typeof(SessionLogResult))
 @JsonSerializable(typeof(SessionLookupParams))
 @JsonSerializable(typeof(SessionMetadataActivityParams))
 @JsonSerializable(typeof(SessionMetadataActivityResult))
@@ -5682,6 +5813,10 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionSendResult))
 @JsonSerializable(typeof(SessionSetForegroundParams))
 @JsonSerializable(typeof(SessionSetForegroundResult))
+@JsonSerializable(typeof(SessionShutdownParams))
+@JsonSerializable(typeof(SessionShutdownParamsType))
+@JsonSerializable(typeof(SessionShutdownReserved))
+@JsonSerializable(typeof(SessionShutdownResult))
 @JsonSerializable(typeof(SessionToolsGetBuiltinDescriptorsParams))
 @JsonSerializable(typeof(SessionToolsGetBuiltinDescriptorsResult))
 @JsonSerializable(typeof(SessionToolsGetCurrentMetadataParams))

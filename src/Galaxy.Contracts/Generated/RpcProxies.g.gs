@@ -220,10 +220,29 @@ public class SessionRpcProxy {
     }
 
     @Experimental("GALAXY0001")
+    public func ToolsGetBuiltinDescriptorsAsync(parameters SessionToolsGetBuiltinDescriptorsParams, token CancellationToken) Task[SessionToolsGetBuiltinDescriptorsResult] {
+        let bound = SessionToolsGetBuiltinDescriptorsParams{SessionId: sessionId}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionToolsGetBuiltinDescriptorsParams)
+        return ContractWire.RequestAsync(transport, "session.tools.getBuiltinDescriptors", payload, RpcJsonContext.Default.SessionToolsGetBuiltinDescriptorsResult, token)
+    }
+
+    @Experimental("GALAXY0001")
     public func ToolsGetCurrentMetadataAsync(parameters SessionToolsGetCurrentMetadataParams, token CancellationToken) Task[SessionToolsGetCurrentMetadataResult] {
         let bound = SessionToolsGetCurrentMetadataParams{SessionId: sessionId}
         let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionToolsGetCurrentMetadataParams)
         return ContractWire.RequestAsync(transport, "session.tools.getCurrentMetadata", payload, RpcJsonContext.Default.SessionToolsGetCurrentMetadataResult, token)
+    }
+
+    public func ToolsHandlePendingToolCallAsync(parameters SessionToolsHandlePendingToolCallParams, token CancellationToken) Task[SessionToolsHandlePendingToolCallResult] {
+        let bound = SessionToolsHandlePendingToolCallParams{SessionId: sessionId, RequestId: parameters.RequestId, Result: parameters.Result, Error: parameters.Error}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionToolsHandlePendingToolCallParams)
+        return ContractWire.RequestAsync(transport, "session.tools.handlePendingToolCall", payload, RpcJsonContext.Default.SessionToolsHandlePendingToolCallResult, token)
+    }
+
+    public func ToolsListPendingRequestsAsync(parameters SessionToolsListPendingRequestsParams, token CancellationToken) Task[SessionToolsListPendingRequestsResult] {
+        let bound = SessionToolsListPendingRequestsParams{SessionId: sessionId}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionToolsListPendingRequestsParams)
+        return ContractWire.RequestAsync(transport, "session.tools.listPendingRequests", payload, RpcJsonContext.Default.SessionToolsListPendingRequestsResult, token)
     }
 
     @Experimental("GALAXY0001")

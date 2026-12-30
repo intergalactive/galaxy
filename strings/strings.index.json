@@ -5642,6 +5642,15 @@
       ]
     },
     {
+      "id": "S08-179",
+      "slots": {},
+      "parts": [
+        {
+          "text": "External tool request refused because the owning turn is stopping."
+        }
+      ]
+    },
+    {
       "id": "S09-001",
       "slots": {
         "rules": "rules"

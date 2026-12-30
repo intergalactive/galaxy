@@ -1,0 +1,80 @@
+[
+  {
+    "data": {
+      "apiCallId": "__id__",
+      "content": "",
+      "finishReason": "tool_calls",
+      "interactionId": "__id_1__",
+      "messageId": "__id_2__",
+      "model": "fixture",
+      "originatingMessageId": "__id__",
+      "toolRequests": [
+        {
+          "toolCallId": "__id_3__",
+          "type": "function",
+          "name": "lookup",
+          "arguments": {
+            "q": "x"
+          }
+        }
+      ],
+      "turnId": "__id_4__"
+    },
+    "id": "__id_5__",
+    "parentId": "__id_6__",
+    "type": "assistant.message"
+  },
+  {
+    "data": {
+      "arguments": {
+        "q": "x"
+      },
+      "model": "fixture",
+      "toolCallId": "__id_3__",
+      "toolName": "lookup",
+      "turnId": "__id_4__"
+    },
+    "id": "__id_7__",
+    "parentId": "__id_5__",
+    "type": "tool.execution_start"
+  },
+  {
+    "data": {
+      "arguments": {
+        "q": "x"
+      },
+      "requestId": "__id_8__",
+      "sessionId": "__id__",
+      "toolCallId": "__id_3__",
+      "toolName": "lookup"
+    },
+    "id": "__id_9__",
+    "parentId": "__id_7__",
+    "type": "external_tool.requested"
+  },
+  {
+    "data": {
+      "requestId": "__id_8__"
+    },
+    "ephemeral": true,
+    "id": "__id_10__",
+    "parentId": "__id_9__",
+    "type": "external_tool.completed"
+  },
+  {
+    "data": {
+      "interactionId": "__id_1__",
+      "model": "fixture",
+      "result": {
+        "content": "found",
+        "detailedContent": "found"
+      },
+      "success": true,
+      "toolCallId": "__id_3__",
+      "turnId": "__id_4__"
+    },
+    "id": "__id_11__",
+    "parentId": "__id_9__",
+    "type": "tool.execution_complete"
+  }
+]

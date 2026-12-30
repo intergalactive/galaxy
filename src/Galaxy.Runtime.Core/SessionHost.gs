@@ -15,6 +15,9 @@ internal data class SessionHostEffectRequest(SessionId string, Effect string, Pa
 
 internal data class ExternalToolStartResult(Error string, Dispatched bool)
 
+// A nil owner with Broadcast set routes a direct owner's request to every subscriber.
+internal data class ExternalToolEventRoute(Owner SessionAttachment?, Broadcast bool)
+
 internal interface ISessionEventDelivery {
     // Runtime-owned writer hand-off only; runs under the session routing gate.
     func Handoff(session SessionScope);
@@ -60,9 +63,26 @@ public open class SessionHost {
     // Dispatch only; any asynchronous callback settlement belongs to its request owner.
     internal open func DispatchRecordedEventCallbacks(session SessionScope, record RecordedSessionEvent,
                                                        envelope SessionEventEnvelope) {}
-    internal open func FindExternalToolEventOwner(session SessionScope, envelope SessionEventEnvelope) SessionAttachment? -> nil
-    internal open func DispatchExternalToolAtCallStart(claim ExternalToolClaim, call ToolCall) ExternalToolStartResult ->
-        ExternalToolStartResult("External tool '${claim.Tool.Name}' has no available handler.", false)
+    internal open func FindExternalToolEventRoute(session SessionScope, envelope SessionEventEnvelope) ExternalToolEventRoute? {
+        guard let text = EventEmissionFields.Text(envelope.Data, "requestId") else { return nil }
+        if !Guid.TryParse(text, out let requestId) { return nil }
+        guard let responder = session.PendingRequests.FindResponder(ExternalToolPendingRequest.Kind.Name, requestId) else {
+            return nil
+        }
+        if responder.ConnectionId == 0U { return ExternalToolEventRoute(nil, true) }
+        lock session.Engine.SessionGate {
+            for connection in session.Attachments.Snapshot() {
+                if connection.ConnectionId == responder.ConnectionId && connection.ExternalToolOwnerId == responder.ResponderId {
+                    let attachment = connection.FindAttachmentLocked(session)
+                    return if attachment == nil { nil } else { ExternalToolEventRoute(attachment, false) }
+                }
+            }
+        }
+        return nil
+    }
+
+    // Nil runs the external round trip; a host that settles the call itself returns its result.
+    internal open func DispatchExternalToolAtCallStart(claim ExternalToolClaim, call ToolCall) ExternalToolStartResult? -> nil
 
     internal open func InvokeAsync(session SessionScope, request SessionHostEffectRequest,
                                    token CancellationToken) Task[CallbackReply] {

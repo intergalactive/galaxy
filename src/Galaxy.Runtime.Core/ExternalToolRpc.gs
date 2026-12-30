@@ -8,6 +8,7 @@ import Galaxy.Runtime.Core.PromptPreparation
 import System
 import System.Buffers
 import System.Collections.Immutable
+import System.Runtime.InteropServices
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -19,6 +20,79 @@ internal shared class ExternalToolRpc {
         registry.RegisterSessionWithConnection(SetMethod, SetAsync)
         registry.RegisterSessionWithScope("session.tools.getCurrentMetadata", GetMetadata)
         registry.RegisterServerWithConnection("tools.list", ListBuiltins)
+        registry.RegisterSessionWithScope(ExternalToolPendingRequest.Kind.AnswerMethod, HandlePendingToolCall)
+        registry.RegisterSessionWithScope("session.tools.listPendingRequests", ListPendingRequests)
+        registry.RegisterSessionWithScope("session.tools.getBuiltinDescriptors", GetBuiltinDescriptors)
+    }
+
+    private let answered JsonElement = JsonElement.Parse("{\"success\":true}")
+    private let unanswered JsonElement = JsonElement.Parse("{\"success\":false}")
+
+    // The first accepted answer settles the call; later answers report that nobody awaits them.
+    private func HandlePendingToolCall(session SessionScope, args JsonElement, token CancellationToken) Task[JsonElement] {
+        token.ThrowIfCancellationRequested()
+        let requestId = if args.TryGetProperty("requestId", out let value) && value.ValueKind == JsonValueKind.String {
+            SessionId.ReadString(value)
+        } else { throw SessionCreate.Invalid("requestId must be a string.") }
+        if !Guid.TryParse(requestId, out let id) { return Task.FromResult(unanswered) }
+        let outcome = session.PendingRequests.TryAnswer(ExternalToolPendingRequest.Kind.AnswerMethod, id, args)
+        if outcome == PendingRequestAnswer.Invalid {
+            throw SessionCreate.Invalid("Answer with either a result or a non-empty error string.")
+        }
+        return Task.FromResult(if outcome == PendingRequestAnswer.Accepted { answered } else { unanswered })
+    }
+
+    private func ListPendingRequests(session SessionScope, _ JsonElement, token CancellationToken) Task[JsonElement] {
+        token.ThrowIfCancellationRequested()
+        let buffer = ArrayBufferWriter[uint8]()
+        {
+            using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4})
+            writer.WriteStartObject()
+            writer.WriteStartArray("items")
+            for pending in session.PendingRequests.ListPending(ExternalToolPendingRequest.Kind.Name) {
+                writer.WriteStartObject()
+                writer.WriteString("requestId", pending.RequestId)
+                writer.WriteString("toolCallId", pending.ToolCallId ?? "")
+                for field in []string{"toolName", "arguments", "providerId", "agentId"} {
+                    if pending.Payload.TryGetProperty(field, out let member) { WriteRaw(writer, field, member) }
+                }
+                writer.WriteEndObject()
+            }
+            writer.WriteEndArray()
+            writer.WriteEndObject()
+        }
+        return Task.FromResult(JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4}))
+    }
+
+    private func GetBuiltinDescriptors(_ SessionScope, _ JsonElement, token CancellationToken) Task[JsonElement] {
+        token.ThrowIfCancellationRequested()
+        let catalog = BuiltinToolPlan.Catalog()
+        let definitions = BuiltinToolPlan.Serialize(catalog)
+        let buffer = ArrayBufferWriter[uint8]()
+        {
+            using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4})
+            writer.WriteStartObject()
+            writer.WriteStartArray("tools")
+            var index = 0
+            for definition in definitions.EnumerateArray() {
+                let tool = catalog[index]
+                index++
+                let payload = definition.GetProperty(if tool.IsCustom { "custom" } else { "function" })
+                writer.WriteStartObject()
+                writer.WriteString("name", tool.Name)
+                writer.WriteString("description", tool.Description)
+                if payload.TryGetProperty("parameters", out let schema) { WriteRaw(writer, "input_schema", schema) }
+                if let instructions = tool.Instructions { writer.WriteString("instructions", instructions) }
+                if tool.IsCustom { writer.WriteString("type", "custom") }
+                if payload.TryGetProperty("format", out let format) { WriteRaw(writer, "format", format) }
+                writer.WriteBoolean("isTerminal", tool.IsTerminal)
+                writer.WriteBoolean("hasSummariseIntention", BuiltinToolPlan.HasIntention(tool.Name))
+                writer.WriteEndObject()
+            }
+            writer.WriteEndArray()
+            writer.WriteEndObject()
+        }
+        return Task.FromResult(JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4}))
     }
 
     private async func SetAsync(connection ConnectionScope, session SessionScope, args JsonElement,
@@ -111,7 +185,7 @@ internal shared class ExternalToolRpc {
                     if payload.TryGetProperty(field, out let value) { WriteField(writer, field, value) }
                 }
             }
-            if payload.TryGetProperty("parameters", out let schema) { WriteField(writer, "input_schema", schema) }
+            if payload.TryGetProperty("parameters", out let schema) { WriteRaw(writer, "input_schema", schema) }
             if let instructions = tool.Instructions { writer.WriteString("instructions", instructions) }
             if let server = tool.Server { writer.WriteString("mcpServerName", server) }
             if let name = tool.ServerTool { writer.WriteString("mcpToolName", name) }
@@ -122,6 +196,12 @@ internal shared class ExternalToolRpc {
         writer.WriteEndObject()
         writer.Flush()
         return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4})
+    }
+
+    // Copies the parsed token's original UTF-8 bytes; the source was already validated when it was parsed.
+    private func WriteRaw(writer Utf8JsonWriter, name string, value JsonElement) {
+        writer.WritePropertyName(name)
+        writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(value), skipInputValidation: true)
     }
 
     private func WriteField(writer Utf8JsonWriter, name string, value JsonElement) {

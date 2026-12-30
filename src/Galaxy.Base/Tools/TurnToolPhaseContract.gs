@@ -21,8 +21,9 @@ public data class TurnToolBatch(Calls IReadOnlyList[TurnToolCall], Tools IReadOn
 
 public enum TurnToolResult { Success, Failure, Timeout, Rejected, Denied }
 
+// Answer carries an external tool's raw result (a string or a result object) for the phase to normalize.
 public data class TurnToolEffect(Text string, ResultType TurnToolResult, NewMessages JsonElement? = nil,
-                                Dispatched bool = true)
+                                Dispatched bool = true, Answer JsonElement? = nil, SessionLog string? = nil)
 public data class TurnToolInjection(CallId string, Message JsonElement)
 public data class TurnToolOutcome(UserHalted bool, ResponseEmitted bool,
                                  EffectiveToolCalls IReadOnlyList[TurnToolCall], NewMessages IReadOnlyList[TurnToolInjection])

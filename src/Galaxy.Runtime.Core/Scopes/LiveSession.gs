@@ -322,6 +322,8 @@ internal sealed class SessionAgentTreeState {
 }
 internal sealed class SessionPendingRequestState(store PendingRequestStore) {
     internal let Store PendingRequestStore = store
+    // Runs after an external tool request is admitted and its requested event publication was attempted.
+    internal var ExternalToolRequestedForTest Action[Guid]? = nil
     internal let Slots ScopeSlots = ScopeSlots()
 }
 

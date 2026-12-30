@@ -194,6 +194,99 @@ public partial class ToolMetadataList {
     }
 }
 
+public partial class PendingToolRequest {
+    @JsonPropertyName("requestId")
+    @JsonPropertyOrder(0)
+    public prop RequestId string
+
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(1)
+    public prop ToolCallId string
+
+    @JsonPropertyName("toolName")
+    @JsonPropertyOrder(2)
+    public prop ToolName string
+
+    @JsonPropertyName("arguments")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Arguments JsonElement
+
+    @JsonPropertyName("providerId")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProviderId string?
+
+    @JsonPropertyName("agentId")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AgentId string?
+
+    public init() {
+        RequestId = ""
+        ToolCallId = ""
+        ToolName = ""
+        Arguments = default(JsonElement)
+        ProviderId = nil
+        AgentId = nil
+    }
+}
+
+public partial class BuiltinToolDescriptorWire {
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(0)
+    public prop Name string
+
+    @JsonPropertyName("title")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Title string?
+
+    @JsonPropertyName("description")
+    @JsonPropertyOrder(2)
+    public prop Description string
+
+    @JsonPropertyName("input_schema")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop InputSchema JsonElement
+
+    @JsonPropertyName("instructions")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Instructions string?
+
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Type string?
+
+    @JsonPropertyName("format")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Format JsonElement
+
+    @JsonPropertyName("isTerminal")
+    @JsonPropertyOrder(7)
+    public prop IsTerminal bool
+
+    @JsonPropertyName("hasSummariseIntention")
+    @JsonPropertyOrder(8)
+    public prop HasSummariseIntention bool
+
+    public init() {
+        Name = ""
+        Title = nil
+        Description = ""
+        InputSchema = default(JsonElement)
+        Instructions = nil
+        Type = nil
+        Format = default(JsonElement)
+        IsTerminal = default(bool)
+        HasSummariseIntention = default(bool)
+    }
+}
+
 public partial class SessionCloseResult {
     @JsonPropertyName("success")
     @JsonPropertyOrder(0)
@@ -5185,6 +5278,26 @@ public partial class SessionSetForegroundResult {
     }
 }
 
+public partial class SessionToolsGetBuiltinDescriptorsParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionToolsGetBuiltinDescriptorsResult {
+    @JsonPropertyName("tools")
+    @JsonPropertyOrder(0)
+    public prop Tools List[BuiltinToolDescriptorWire]?
+
+    public init() {
+        Tools = nil
+    }
+}
+
 public partial class SessionToolsGetCurrentMetadataParams {
     @JsonPropertyName("sessionId")
     @JsonPropertyOrder(0)
@@ -5202,6 +5315,63 @@ public partial class SessionToolsGetCurrentMetadataResult {
 
     public init() {
         Tools = nil
+    }
+}
+
+public partial class SessionToolsHandlePendingToolCallParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("requestId")
+    @JsonPropertyOrder(1)
+    public prop RequestId string
+
+    @JsonPropertyName("result")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Result JsonElement
+
+    @JsonPropertyName("error")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Error string?
+
+    public init() {
+        SessionId = ""
+        RequestId = ""
+        Result = default(JsonElement)
+        Error = nil
+    }
+}
+
+public partial class SessionToolsHandlePendingToolCallResult {
+    @JsonPropertyName("success")
+    @JsonPropertyOrder(0)
+    public prop Success bool
+
+    public init() {
+        Success = default(bool)
+    }
+}
+
+public partial class SessionToolsListPendingRequestsParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionToolsListPendingRequestsResult {
+    @JsonPropertyName("items")
+    @JsonPropertyOrder(0)
+    public prop Items List[PendingToolRequest]?
+
+    public init() {
+        Items = nil
     }
 }
 
@@ -5281,6 +5451,7 @@ public partial class RpcJsonContextCollections {
     MaxDepth = 1000,
     GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter), typeof(ContractInt64Converter)})
 @JsonSerializable(typeof(JsonElement))
+@JsonSerializable(typeof(BuiltinToolDescriptorWire))
 @JsonSerializable(typeof(ConnectClientInfo))
 @JsonSerializable(typeof(ConnectFraming))
 @JsonSerializable(typeof(ConnectParams))
@@ -5327,6 +5498,7 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(OptionalSessionSendAndWaitParamsMode))
 @JsonSerializable(typeof(OptionalSessionSendMessagesParamsMode))
 @JsonSerializable(typeof(OptionalSessionSendParamsMode))
+@JsonSerializable(typeof(PendingToolRequest))
 @JsonSerializable(typeof(PingParams))
 @JsonSerializable(typeof(PingResult))
 @JsonSerializable(typeof(ProviderAwsConfig))
@@ -5468,8 +5640,14 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionSendResult))
 @JsonSerializable(typeof(SessionSetForegroundParams))
 @JsonSerializable(typeof(SessionSetForegroundResult))
+@JsonSerializable(typeof(SessionToolsGetBuiltinDescriptorsParams))
+@JsonSerializable(typeof(SessionToolsGetBuiltinDescriptorsResult))
 @JsonSerializable(typeof(SessionToolsGetCurrentMetadataParams))
 @JsonSerializable(typeof(SessionToolsGetCurrentMetadataResult))
+@JsonSerializable(typeof(SessionToolsHandlePendingToolCallParams))
+@JsonSerializable(typeof(SessionToolsHandlePendingToolCallResult))
+@JsonSerializable(typeof(SessionToolsListPendingRequestsParams))
+@JsonSerializable(typeof(SessionToolsListPendingRequestsResult))
 @JsonSerializable(typeof(SessionToolsSetParams))
 @JsonSerializable(typeof(SessionToolsSetResult))
 @JsonSerializable(typeof(StatusGetParams))

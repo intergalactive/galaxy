@@ -229,8 +229,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         let config = provider.Configuration
         if ReplayRun?.Finished == true { throw ModelReplayFailure.Miss() }
         if replayEnabled && !provider.UsesModelTransport {
-            ReplayRun?.RecordRefused()
-            throw ModelReplayFailure.UnsupportedProvider(config.ProviderName ?? provider.Key.Id)
+            throw ModelReplayFailure.UnsupportedProvider(config.ProviderName ?? provider.Key.Id, ReplayRun)
         }
         let row = provider.FindRow(model)
         let policy = config.ResolvePolicy(model.BehaviorId, toolConfigOverrides, row, runFlags)

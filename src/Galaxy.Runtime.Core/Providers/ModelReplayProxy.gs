@@ -13,15 +13,17 @@ internal data class ModelReplayEnvironment(WorkingDirectory string = "", Session
                                            ShellToolName string = "bash", WindowsPathFlavor bool = false,
                                            Session ModelReplaySession? = nil)
 
-internal sealed class ModelReplayFailure(message string) : Exception(message) {
+internal sealed class ModelReplayFailure(message string, refusedRun ModelReplayRun? = nil) : Exception(message) {
+    internal func RecordRefusal() { refusedRun?.RecordRefused() }
+
     shared {
         internal const ResultClass string = "replay"
 
         internal func Miss() ModelReplayFailure -> ModelReplayFailure(InterfaceStrings.Format(StringKeys.S16_001))
 
-        internal func UnsupportedProvider(name string) ModelReplayFailure {
+        internal func UnsupportedProvider(name string, run ModelReplayRun?) ModelReplayFailure {
             let kind = InterfaceStrings.Format(StringKeys.S16_002, 3, []StringSlot{StringSlot("name value", name)})
-            return ModelReplayFailure(InterfaceStrings.Format(StringKeys.S16_002, []StringSlot{StringSlot("kind", kind)}))
+            return ModelReplayFailure(InterfaceStrings.Format(StringKeys.S16_002, []StringSlot{StringSlot("kind", kind)}), run)
         }
     }
 }

@@ -98,6 +98,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         } catch (ProviderHttpConfigurationException) {
             // Dispatch owns provider configuration failures, including malformed replay history.
             return false
+        } catch (ModelReplayFailure) {
+            return false
         } catch (MissingToolCallIdException) {
             return false
         }
@@ -193,6 +195,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             return await pending.ConfigureAwait(false)
         } catch (error ModelReplayFailure) {
             CheckFailureCancellation(context, httpToken)
+            error.RecordRefusal()
             return ModelAttemptResult(AttemptOutcome.NonRetryableError(ModelReplayFailure.ResultClass, error.Message,
                 transport: TransportFailure(TransportFailureKind.Configuration, error.Message, nil, false)), context.Continuation)
         } catch (error ProviderHttpConfigurationException) {

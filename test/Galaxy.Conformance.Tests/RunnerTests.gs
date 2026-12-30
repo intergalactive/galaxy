@@ -177,6 +177,32 @@ public class RunnerTests {
     }
 
     @Theory
+    @InlineData("")
+    @InlineData("client.stop")
+    @InlineData("client.forceStop")
+    public async func ReplayScenarioSettlesDeferredModelRpcBeforeFinish(stop string) Task {
+        let steps = "{\"op\":\"rpc\",\"id\":\"send\",\"async\":true," +
+            "\"args\":{\"method\":\"session.sendAndWait\",\"params\":{\"prompt\":\"Hello\"}}}" +
+            (if stop == "" { "" } else { ",{\"op\":\"$stop\",\"id\":\"stop\"}" })
+        let scenario = RuntimeScenario(steps, "\"recording\":\"turn.galaxy-replay.yaml\"")
+        let driver = ScriptDriver("")
+        driver.OnSend = command -> {
+            let id = SuiteJson.Text(command, "id")
+            let value = if id == "#replay.finish" {
+                let unused = if driver.Lines.Count == 0 { 0 } else { 1 }
+                "{\"misses\":[],\"unused\":$unused}"
+            } else { "null" }
+            driver.Enqueue(SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"$id\",\"value\":$value}"), 0L)
+        }
+        let result = await ScenarioRunner("dotnet", ManualTimeProvider(), runtime: RuntimeLaunchOptions("", "", ""))
+            .RunAsync(scenario, driver, ".")
+        Assert.Null(result.Failure)
+        Assert.Null(result.Error)
+        Assert.Equal(if stop == "" { []string{"send", "#replay.finish"} } else { []string{"send", "#replay.finish", "stop"} },
+            driver.Sent.Select(item -> SuiteJson.Text(item, "id")).ToArray())
+    }
+
+    @Theory
     @InlineData(false, "")
     @InlineData(false, "rpcError")
     @InlineData(false, "other")

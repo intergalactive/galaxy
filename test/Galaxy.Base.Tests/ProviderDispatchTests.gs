@@ -789,6 +789,45 @@ public class ProviderDispatchTests {
         Assert.Equal(report.GetRawText(), fetch.ReplayRun!!.Finish().GetRawText())
     }
 
+    @Theory
+    @InlineData(false, 0)
+    @InlineData(true, 1)
+    public async func ReplayCountsNonTransportRefusalOnlyAfterAModelCall(attempt bool, expected int64) Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration(replayRecordingPath: "recording.galaxy-replay.yaml"),
+            clock: clock)
+        let defaults = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let config = ProviderConfiguration.Validate(ProviderConfig{Type: ProviderConfigType("anthropic"),
+            ProviderName: "test-backend", BaseUrl: "https://provider.invalid"}, process.Redaction, _ -> {})
+        let provider = ProviderInstance("fixture", config, usesModelTransport: false)
+        let registry = ProviderRegistry([]ProviderInstance{provider})
+        let selection = ModelSelection.Resolve(process.Catalog, true, sessionModel: "claude-sonnet-4.6", singleProvider: provider)
+        let id = "refusal-descriptor"
+        await using let session = SessionScope(engine, defaults.FeatureFlags, CancellationToken.None, JsonElement(),
+            nil, id, id, nil, defaults.Settings, defaults.Repository, defaults.TurnLoop, registry, selection)
+        let route = engine.Routes.Reserve(session, clock.GetUtcNow(), SessionRouteMetadata(), nil, nil)
+        session.Route = route
+        let descriptor = SessionCreatePlan.Describe(route)
+        Assert.Equal(id, descriptor.GetProperty("sessionId").GetString())
+        Assert.False(descriptor.GetProperty("sessionConfiguration").TryGetProperty("effectiveSampling", out _))
+
+        if attempt {
+            let client = ProviderModelClient(_ -> engine.Fetch.CreateProviderTurn(registry, selection, SessionRunDriver.Converter),
+                _ -> throw InvalidOperationException("Unexpected model request."))
+            using let events = SessionEventCore(RegistryKey.Issue("replay-call"), RecursiveReadWriteLock.CreateSessionLock(clock),
+                clock, () -> true)
+            using let cancellation = SessionTurnCancellation()
+            using let run = cancellation.BeginRun()
+            let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(
+                TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run)
+            Assert.IsType[RunResult.Failed](result)
+            let error = Assert.Single(events.Read(nil, 100), item -> item.Type == "session.error").Snapshot().Data
+            Assert.Equal("replay", error.GetProperty("errorType").GetString())
+        }
+        Assert.Equal(expected, engine.Fetch.ReplayRun!!.Finish().GetProperty("refused").GetInt64())
+    }
+
     private func ReplayLaunch(directory TestTempDirectory, recordingPath string? = nil) LaunchConfiguration {
         let recording = recordingPath ?? Path.Combine(AppContext.BaseDirectory, "one-turn-anthropic.galaxy-replay.yaml")
         let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir",

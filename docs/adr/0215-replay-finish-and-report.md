@@ -66,6 +66,7 @@ writing a frame.
   matched recorded error or hold keeps its single answer for a later
   renderable call.
 - `refused` is counted once, when a fail-closed rule actually refuses a call.
+  Probing the provider while building a session descriptor does not count.
   Today that rule runs at provider-turn creation for a provider that replay
   does not support. Creating an eligible turn never increments it (#756).
 - Until their owning slices land, the report always includes `captured: 0`,
@@ -80,12 +81,13 @@ later calls change no counter, list or file (#756).
 **Runner.** For a runtime-tier scenario with a `recording`, the runner
 calls `replay.finish` before the last `client.stop` or `client.forceStop`
 step, or after the last step if there is none. The injected step's ID is
-unique among the scenario's step IDs. The finish step runs before the last
-stop because the runtime is gone after it. If an earlier step fails, the
-runner still attempts finish without replacing the original failure. The
-runner checks the event goldens before the report, including when the finish
-RPC returned an error. It fails the scenario if
-`misses` is non-empty or `unused` is not zero (#683, #756). `replay-001` and
+unique among the scenario's step IDs. The runner settles outstanding RPCs
+before finish so deferred model calls can consume their recorded replies.
+The finish step runs before the last stop because the runtime is gone after
+it. If an earlier step fails, the runner still attempts finish without
+replacing the original failure. The runner checks the event goldens before
+the report, even when the finish RPC returns an error. It fails the scenario
+if `misses` is non-empty or `unused` is not zero (#683, #756). `replay-001` and
 `replay-002` use the dedicated `a0-anthropic.galaxy-replay.yaml`, which holds
 only the system-bearing conversation their single turn uses. Matching is not
 weakened to fit the obsolete system-less fixture (#756). The SDK harness

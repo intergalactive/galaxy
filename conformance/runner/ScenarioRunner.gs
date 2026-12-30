@@ -378,7 +378,10 @@ internal class Execution {
     private async func RunStepsAsync(scenario JsonElement, steps JsonElement, names HashSet[string], finishBefore int32,
                                      cancellation CancellationToken) Task {
         for i in 0 ... steps.GetArrayLength() {
-            if i == finishBefore { await FinishReplayAsync(scenario, cancellation) }
+            if i == finishBefore {
+                await SettlePendingAsync(cancellation, rpcOnly: true)
+                await FinishReplayAsync(scenario, cancellation)
+            }
             let step = steps[i]
             let op = SuiteJson.Text(step, "op")
             var id = "#${i + 1}"
@@ -397,13 +400,19 @@ internal class Execution {
                 }
             }
         }
+        await SettlePendingAsync(cancellation)
         if finishBefore == steps.GetArrayLength() { await FinishReplayAsync(scenario, cancellation) }
+    }
+
+    private async func SettlePendingAsync(cancellation CancellationToken, rpcOnly bool = false) Task {
         // An unawaited operation still has to meet its own expectation.
         let unfinished = List[string](pending.Keys)
         for i in 0 ... unfinished.Count {
             let id = unfinished[i]
             let (step, _) = pending[id]
-            Current = "$id (${SuiteJson.Text(step, "op")})"
+            let op = SuiteJson.Text(step, "op")
+            if rpcOnly && op != "rpc" { continue }
+            Current = "$id ($op)"
             await FinishWithBudgetAsync(id, step, cancellation)
         }
     }
@@ -433,6 +442,7 @@ internal class Execution {
     private async func FinishAfterFailureAsync(scenario JsonElement, cancellation CancellationToken) Task {
         let failedStep = Current
         // Even a broken driver must not replace the original scenario failure.
+        let _ = await ObserveFailureAsync(SettlePendingAsync(cancellation, rpcOnly: true))
         let _ = await ObserveFailureAsync(FinishReplayAsync(scenario, cancellation))
         Current = failedStep
     }

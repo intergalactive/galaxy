@@ -1,0 +1,344 @@
+package Galaxy.Runtime.Core
+
+import Galaxy.Base.Redaction
+import Galaxy.Contracts
+import Galaxy.Runtime.Core.Events
+import System
+import System.Collections.Generic
+import System.Collections.Immutable
+import System.IO
+import System.Text
+import System.Threading
+import System.Threading.Channels
+import System.Threading.Tasks
+
+internal enum ShellStream { Stdout, Stderr }
+
+// One live `tool.shell_output` chunk; Sequence is 0-based across both streams of one execution.
+internal data class ShellOutputChunk(ShellId string, ExecutionId int64, Text string, Sequence int64, Stream ShellStream) {
+    internal func ToEvent(toolCallId string) ToolShellOutputEventBuilder ->
+        ToolShellOutputEventBuilder(toolCallId, Text, Sequence)
+            .WithStream(if Stream == ShellStream.Stderr { "stderr" } else { "stdout" })
+}
+
+// Output capture for one execution (08 §10.6). Chunks are redacted before they are buffered, logged or
+// delivered, and are delivered in sequence order under the capture lock, so a sink must not block.
+// A partial line committed at MaxLine is redacted as a stream, so a registered secret that spans the
+// commit is held back until it can be masked whole.
+internal sealed class ShellOutputCapture {
+    internal const MaxLine int32 = 65536
+    internal const TailLength int32 = 1024
+    private const RecentLines int32 = 10
+    private const RecentLineLength int32 = 4096
+
+    private let gate object = Object()
+    private let decoders []ShellLineDecoder
+    private let carries []ShellRedactionCarry? = [2]ShellRedactionCarry?
+    private let merged StringBuilder = StringBuilder()
+    private let recent Queue[string] = Queue[string](RecentLines)
+    private let shellId string
+    private let executionId int64
+    private let redaction RedactionFilter?
+    private let sink Action[ShellOutputChunk]?
+    private var log TextWriter?
+    private var nextSequence int64
+    private var closed bool
+    private var activity Action? = nil
+
+    internal init(shellId string, executionId int64, redaction RedactionFilter?, sink Action[ShellOutputChunk]?,
+                  log TextWriter?) {
+        this.shellId = shellId
+        this.executionId = executionId
+        this.redaction = redaction
+        this.sink = sink
+        this.log = log
+        decoders = []ShellLineDecoder{ShellLineDecoder(ShellStream.Stdout), ShellLineDecoder(ShellStream.Stderr)}
+    }
+
+    // Invoked on every read that returned bytes, outside the capture lock.
+    internal prop Activity Action? {
+        get -> Volatile.Read(in activity)
+        set -> Volatile.Write(ref activity, value)
+    }
+
+    internal func Write(stream ShellStream, bytes []uint8, count int32) {
+        Activity?.Invoke()
+        lock gate {
+            if closed { return }
+            decoders[int32(stream)].Feed(bytes, count, false, (text, line) -> Commit(stream, text, line))
+        }
+    }
+
+    internal func Complete(stream ShellStream) {
+        lock gate {
+            if closed { return }
+            decoders[int32(stream)].Feed(Array.Empty[uint8](), 0, true, (text, line) -> Commit(stream, text, line))
+            FinishCarry(stream)
+        }
+    }
+
+    internal func AttachLog(writer TextWriter) {
+        lock gate {
+            if closed || log != nil {
+                writer.Dispose()
+                return
+            }
+            log = writer
+        }
+    }
+
+    // Commits held partial lines and ignores later reads.
+    internal func Close() {
+        lock gate {
+            if closed { return }
+            for decoder in decoders {
+                decoder.Feed(Array.Empty[uint8](), 0, true, (text, line) -> Commit(decoder.Stream, text, line))
+                FinishCarry(decoder.Stream)
+            }
+            closed = true
+            if let writer = log {
+                log = nil
+                try { writer.Dispose() } catch (IOException) { }
+            }
+        }
+    }
+
+    internal prop Output string { get { lock gate { return merged.ToString() } } }
+
+    internal prop Tail string {
+        get {
+            lock gate {
+                let start = Math.Max(0, merged.Length - TailLength)
+                return merged.ToString(start, merged.Length - start)
+            }
+        }
+    }
+
+    internal prop Recent ImmutableArray[string] { get { lock gate { return ImmutableArray.CreateRange(recent) } } }
+
+    private func Commit(stream ShellStream, text string, line bool) {
+        Deliver(stream, Redact(stream, text, line), line)
+    }
+
+    // A forced commit (line false) opens or extends a stream redaction that the line's end completes.
+    private func Redact(stream ShellStream, text string, line bool) string {
+        guard let filter = redaction else { return text }
+        let index = int32(stream)
+        if !line {
+            if carries[index] == nil { carries[index] = ShellRedactionCarry(filter) }
+            return carries[index]!!.Write(text)
+        }
+        if let carry = carries[index] {
+            carries[index] = nil
+            return carry.Finish(text)
+        }
+        return filter.Redact(text)
+    }
+
+    private func FinishCarry(stream ShellStream) {
+        if let carry = carries[int32(stream)] {
+            carries[int32(stream)] = nil
+            Deliver(stream, carry.Finish(""), false)
+        }
+    }
+
+    private func Deliver(stream ShellStream, safe string, line bool) {
+        if safe.Length == 0 { return }
+        let _ = merged.Append(safe)
+        if line {
+            let body = if safe.EndsWith('\n') { safe.Substring(0, safe.Length - 1) } else { safe }
+            if recent.Count == RecentLines { let _ = recent.Dequeue() }
+            recent.Enqueue(if body.Length > RecentLineLength { body.Substring(0, RecentLineLength) } else { body })
+        }
+        if let writer = log {
+            try { writer.Write(safe) }
+            catch (IOException) {
+                log = nil
+                try { writer.Dispose() } catch (IOException) { }
+            }
+        }
+        let chunk = ShellOutputChunk(shellId, executionId, safe, nextSequence, stream)
+        nextSequence += 1
+        sink?.Invoke(chunk)
+    }
+}
+
+// Holds back the suffix of a forced partial-line commit that could begin a registered secret.
+internal sealed class ShellRedactionCarry {
+    private let output StringWriter = StringWriter()
+    private let redactor StreamingRedactor
+
+    internal init(filter RedactionFilter) {
+        redactor = filter.CreateStream(output)
+    }
+
+    internal func Write(text string) string {
+        redactor.Write(text)
+        return Take()
+    }
+
+    internal func Finish(text string) string {
+        if text.Length > 0 { redactor.Write(text) }
+        redactor.Complete()
+        return Take()
+    }
+
+    private func Take() string {
+        let buffer = output.GetStringBuilder()
+        let text = buffer.ToString()
+        let _ = buffer.Clear()
+        return text
+    }
+}
+
+// Publishes one execution's chunks as ephemeral `tool.shell_output` events, one at a time in sequence
+// order. Post never blocks, so it can run under the capture lock; a failed publication stops the rest.
+internal sealed class ShellOutputPublisher {
+    private let queue Channel[ShellOutputChunk] = Channel.CreateUnbounded[ShellOutputChunk]()
+    private let toolCallId string
+    private let agentId string?
+    private let publish Func[EventEmission, Task]
+    private let warn Action[string]?
+    private let pump Task
+
+    internal init(toolCallId string, agentId string?, publish Func[EventEmission, Task], warn Action[string]?) {
+        this.toolCallId = toolCallId
+        this.agentId = agentId
+        this.publish = publish
+        this.warn = warn
+        pump = PumpAsync()
+    }
+
+    internal func Post(chunk ShellOutputChunk) { let _ = queue.Writer.TryWrite(chunk) }
+
+    // Completes after every posted chunk was published or dropped; never faults.
+    internal func CompleteAsync() Task {
+        let _ = queue.Writer.TryComplete()
+        return pump
+    }
+
+    private async func PumpAsync() Task {
+        var failed = false
+        while await queue.Reader.WaitToReadAsync().ConfigureAwait(false) {
+            while queue.Reader.TryRead(out let chunk) {
+                if failed { continue }
+                try {
+                    let builder = chunk.ToEvent(toolCallId)
+                    await publish(EventEmission(builder.EventType, builder.BuildRawData(), true, agentId)).ConfigureAwait(false)
+                } catch (ex Exception) {
+                    failed = true
+                    warn?.Invoke("Could not publish shell output: ${ex.Message}")
+                }
+            }
+        }
+    }
+}
+
+// Streaming UTF-8 decoding, ANSI stripping and line commits for one stream.
+internal sealed class ShellLineDecoder(stream ShellStream) {
+    private enum Escape { None, Start, Intermediate, Control, Text, TextEscape }
+    private const MaxEscapeText int32 = 4096
+
+    internal let Stream ShellStream = stream
+    private let decoder Decoder = UTF8Encoding(false).GetDecoder()
+    private let line StringBuilder = StringBuilder()
+    private var chars []char = [1024]char
+    private var escape Escape = Escape.None
+    private var escapeLength int32
+    private var afterCarriageReturn bool
+
+    // commit(text, line): line is false only for a forced commit of a partial line at MaxLine.
+    internal func Feed(bytes []uint8, count int32, flush bool, commit Action[string, bool]) {
+        let needed = decoder.GetCharCount(bytes, 0, count, flush)
+        if needed > chars.Length { chars = [Math.Max(needed, chars.Length * 2)]char }
+        let decoded = decoder.GetChars(bytes, 0, count, chars, 0, flush)
+        var i = 0
+        while i < decoded {
+            if Accept(chars[i], commit) { i++ }
+        }
+        if flush {
+            escape = Escape.None
+            afterCarriageReturn = false
+            if line.Length > 0 { Emit(commit, false, true) }
+        }
+    }
+
+    // Returns false when the character must be read again in the normal state.
+    private func Accept(ch char, commit Action[string, bool]) bool {
+        switch escape {
+            case Escape.Start {
+                if ch < ' ' {
+                    escape = Escape.None
+                    return false
+                }
+                escape = if ch == '[' { Escape.Control }
+                    else if ch == ']' || ch == 'P' || ch == 'X' || ch == '^' || ch == '_' { Escape.Text }
+                    else if ch >= ' ' && ch <= '/' { Escape.Intermediate }
+                    else { Escape.None }
+                escapeLength = 0
+                return true
+            }
+            case Escape.Intermediate {
+                if ch >= ' ' && ch <= '/' { return true }
+                escape = Escape.None
+                return ch >= ' '
+            }
+            case Escape.Control {
+                if ch >= '@' && ch <= '~' {
+                    escape = Escape.None
+                    return true
+                }
+                if ch >= ' ' && ch <= '?' { return true }
+                escape = Escape.None
+                return false
+            }
+            case Escape.Text {
+                escapeLength += 1
+                if ch == '\u0007' || escapeLength > MaxEscapeText { escape = Escape.None }
+                else if ch == '\u001B' { escape = Escape.TextEscape }
+                return true
+            }
+            case Escape.TextEscape {
+                if ch == '\\' {
+                    escape = Escape.None
+                    return true
+                }
+                escape = Escape.Start
+                return Accept(ch, commit)
+            }
+            default { }
+        }
+        if ch == '\u001B' {
+            escape = Escape.Start
+            return true
+        }
+        if ch == '\u009B' {
+            escape = Escape.Control
+            return true
+        }
+        if afterCarriageReturn {
+            afterCarriageReturn = false
+            if ch == '\n' { return true }
+        }
+        if ch == '\n' || ch == '\r' {
+            afterCarriageReturn = ch == '\r'
+            Emit(commit, true, true)
+            return true
+        }
+        let _ = line.Append(ch)
+        if line.Length >= ShellOutputCapture.MaxLine {
+            // Keep a trailing high surrogate with its pair.
+            let held = if char.IsHighSurrogate(line[line.Length - 1]) { 1 } else { 0 }
+            let text = line.ToString(0, line.Length - held)
+            let _ = line.Remove(0, line.Length - held)
+            commit(text, false)
+        }
+        return true
+    }
+
+    private func Emit(commit Action[string, bool], terminated bool, recent bool) {
+        let text = if terminated { line.ToString() + "\n" } else { line.ToString() }
+        let _ = line.Clear()
+        commit(text, recent)
+    }
+}

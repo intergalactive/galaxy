@@ -22,10 +22,12 @@ internal enum ShellKind { Bash, PowerShell }
 
 internal data class ShellOptions(NonInteractive bool? = nil,
                                  ProcessFlags ImmutableArray[string]? = nil,
-                                 ToolFlags ImmutableArray[string]? = nil) {
+                                 ToolFlags ImmutableArray[string]? = nil,
+                                 SecretNames ImmutableArray[string]? = nil,
+                                 LogShells bool? = nil) {
     internal func Overlay(change ShellOptions) ShellOptions ->
         ShellOptions(change.NonInteractive ?? NonInteractive, change.ProcessFlags ?? ProcessFlags,
-                     change.ToolFlags ?? ToolFlags)
+                     change.ToolFlags ?? ToolFlags, change.SecretNames ?? SecretNames, change.LogShells ?? LogShells)
 
     internal func Flags(kind ShellKind, tool bool) ImmutableArray[string] ->
         (if tool { ToolFlags } else { nil }) ?? ProcessFlags ??
@@ -43,8 +45,27 @@ internal data class ShellOptions(NonInteractive bool? = nil,
                     default: throw Invalid("shellInitProfile")
                 }
             } else { nil }
+            let log bool? = if options.TryGetProperty("logInteractiveShells", out let logValue) {
+                switch logValue.ValueKind {
+                    case JsonValueKind.True: true
+                    case JsonValueKind.False: false
+                    case JsonValueKind.Null: nil
+                    default: throw Invalid("logInteractiveShells")
+                }
+            } else { nil }
             return ShellOptions(profile, ReadFlags(options, "shellProcessFlags", kind),
-                                ReadFlags(options, "shellToolProcessFlags", kind))
+                                ReadFlags(options, "shellToolProcessFlags", kind), ReadNames(options), log)
+        }
+
+        private func ReadNames(options JsonElement) ImmutableArray[string]? {
+            if !options.TryGetProperty("secretEnvVarNames", out let value) || value.ValueKind == JsonValueKind.Null { return nil }
+            if value.ValueKind != JsonValueKind.Array { throw Invalid("secretEnvVarNames") }
+            let result = ImmutableArray.CreateBuilder[string]()
+            for name in value.EnumerateArray() {
+                if name.ValueKind != JsonValueKind.String { throw Invalid("secretEnvVarNames") }
+                result.Add(name.GetString()!!)
+            }
+            return result.ToImmutable()
         }
 
         private func ReadFlags(options JsonElement, name string, kind ShellKind) ImmutableArray[string]? {

@@ -200,6 +200,14 @@ public class ExecutionBoundaryTests {
             if owner == "Galaxy.Runtime.Core.ShellResolver" && method == "IsExecutable" {
                 return call.DeclaringType == "System.IO.File" && call.MethodName == "Exists"
             }
+            // Runtime-host paths, not workspace files: the bundled rg directory and the session's shell logs.
+            if owner == "Galaxy.Runtime.Core.ShellEnvironment" && method == "BundledRipgrepDirectory" {
+                return call.DeclaringType == "System.IO.Directory" && call.MethodName == "Exists"
+            }
+            if owner == "Galaxy.Runtime.Core.ShellManager" && method == "OpenLog" {
+                return (call.DeclaringType == "System.IO.Directory" && call.MethodName == "CreateDirectory") ||
+                    (call.DeclaringType == "System.IO.StreamWriter" && call.MethodName == ".ctor")
+            }
             return (owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" && call.DeclaringType.StartsWith("System.IO.")) ||
                 (owner == "Galaxy.Runtime.Core.LocalExecutionTarget" && method == "SpawnAsync" &&
                     ((call.DeclaringType == "Galaxy.Base.Processes.ProcessContainment" && call.MethodName == "StartAsync") ||

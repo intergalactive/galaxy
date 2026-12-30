@@ -456,6 +456,33 @@ public class SessionKernelTests {
         let _ = await Assert.ThrowsAsync[ObjectDisposedException](() -> manager.StartAsync(command, directory.Path, variables, token))
     }
 
+    @OsFact(TestOs.Unix, "Uses the native Bash executable.")
+    public async func ShellOutputIsPublishedAsEphemeralSessionEvents() Task {
+        using let directory = TestTempDirectory("shell-events")
+        using let deadline = CancellationTokenSource(watchdog)
+        let token = deadline.Token
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine()))
+        await using let engine = process.OpenEngine(LaunchConfiguration(), executionLaunchers: ExecutionTests.LocalLaunchers())
+        using let connection = engine.OpenConnection(authenticated: true)
+        connection.RecordClient(nil, false, true)
+        let cwd = JsonEncodedText.Encode(directory.Path).ToString()
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"shell-events\",\"availableTools\":[],\"workingDirectory\":\"$cwd\"}")
+        let route = engine.FindSession("shell-events")!!.Route!!
+        let durable = route.Events.DurableEventCount()
+        let execution = await route.Services.Shells.StartAsync("echo out; echo err >&2", directory.Path,
+            ImmutableArray[KeyValuePair[string, string]].Empty, token, toolCallId: "call-shell")
+        await execution.Done.Task.WaitAsync(token)
+        let records = route.Events.TailEphemeral().Where(record -> record.Type == "tool.shell_output").ToArray()
+        Assert.Equal(2, records.Length)
+        for i in 0 ... records.Length {
+            Assert.True(records[i].Ephemeral)
+            let data = records[i].Snapshot().Data
+            Assert.Equal("call-shell", data.GetProperty("toolCallId").GetString())
+            Assert.Equal(int64(i), data.GetProperty("sequence").GetInt64())
+        }
+        Assert.Equal(durable, route.Events.DurableEventCount())
+    }
+
     @Fact
     public async func McpConjunctionSurvivesLateDiscoveryRepeatedResumeAndChildCreate() Task {
         let tools = DiscoverableMcpTools()

@@ -292,12 +292,12 @@ public class ShellManagerTests {
         let manager = Manager(BindRecorded(router), clock)
         let execution = await manager.StartAsync("pending", AppContext.BaseDirectory, Empty(), token)
         await stream.Reading.Task.WaitAsync(token)
-        Assert.Equal(TimeSpan.FromSeconds(5), await clock.Armed.Task.WaitAsync(token))
-        clock.Advance(TimeSpan.FromSeconds(4))
+        Assert.Equal(TimeSpan.FromMilliseconds(500), await clock.Armed.Task.WaitAsync(token))
+        clock.Advance(TimeSpan.FromMilliseconds(400))
         Assert.False(execution.Done.Task.IsCompleted)
         Assert.False(process.Disposing.Task.IsCompleted)
         if drainCompletes { stream.Released.SetResult(0) }
-        else { clock.Advance(TimeSpan.FromSeconds(1)) }
+        else { clock.Advance(TimeSpan.FromMilliseconds(100)) }
         await process.Disposing.Task.WaitAsync(token)
         if cleanupFails {
             Assert.Same(cleanupError, await Assert.ThrowsAsync[IOException](() -> execution.Done.Task.WaitAsync(token)))
@@ -310,10 +310,11 @@ public class ShellManagerTests {
         let (_, snapshot, output) = manager.Inspect(execution.ShellId)
         let state = snapshot!!
         Assert.Equal(0, state.ExitCode)
-        Assert.Equal(if drainCompletes { ShellStatus.Completed } else { ShellStatus.Failed }, state.Status)
+        // A drain that reaches its deadline still reports the exit code; only failed cleanup is an error.
+        Assert.Equal(if cleanupFails { ShellStatus.Failed } else { ShellStatus.Completed }, state.Status)
         if drainCompletes { Assert.Equal("buffered output", Assert.Single(output)) }
         else { Assert.Empty(output) }
-        Assert.Equal(if drainCompletes { ShellShutdownKind.Completed } else { ShellShutdownKind.Error },
+        Assert.Equal(if cleanupFails { ShellShutdownKind.Error } else { ShellShutdownKind.Completed },
             Assert.Single(manager.Shutdowns()).Reason)
     }
 
@@ -656,13 +657,13 @@ public class ShellManagerTests {
     }
 
     shared {
-        private func Manager(target BoundExecutionTarget, clock TimeProvider) ShellManager ->
+        internal func Manager(target BoundExecutionTarget, clock TimeProvider) ShellManager ->
             ShellManager(_ -> target, ShellResolver(), EnvironmentKnobRegistry.Process, clock, ShellKind.Bash)
 
-        private func Local() BoundExecutionTarget ->
+        internal func Local() BoundExecutionTarget ->
             ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionTests.LocalLaunchers()).Bind(ExecutionPlacement.Workspace)
 
-        private func Recorded(target RecordingExecutionTarget) BoundExecutionTarget -> BindRecorded(RecordedRouter(target))
+        internal func Recorded(target RecordingExecutionTarget) BoundExecutionTarget -> BindRecorded(RecordedRouter(target))
 
         private func RecordedRouter(target RecordingExecutionTarget) ExecutionRouter {
             let registry = SeamRegistry()
@@ -681,7 +682,7 @@ public class ShellManagerTests {
             router.Bind(ExecutionPlacement.Workspace,
                 ExecutionTargetDescriptor("container", "test-engine", container, workdir: "/work"))
 
-        private func Empty() ImmutableArray[KeyValuePair[string, string]] -> ImmutableArray[KeyValuePair[string, string]].Empty
+        internal func Empty() ImmutableArray[KeyValuePair[string, string]] -> ImmutableArray[KeyValuePair[string, string]].Empty
 
         private func NativeEnvironment() ImmutableArray[KeyValuePair[string, string]] {
             if OperatingSystem.IsWindows() { return WindowsEnvironment() }

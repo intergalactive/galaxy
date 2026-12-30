@@ -522,7 +522,10 @@ internal sealed class LiveSession : IDisposable {
             let target = if WorkingDirectory.Workspace.TryGet(out let workspace) { workspace.TargetForPath(path) } else { nil }
             return engine.Execution.Bind(ExecutionPlacement.Workspace, target)
         }, engine.Process.ShellResolution, engine.Knobs,
-            engine.Clock, ShellOptions.PlatformShell)
+            engine.Clock, ShellOptions.PlatformShell, ShellSessionContext(session.NativeId, engine.Process.Redaction,
+                session.LocalContext?.StatePath, RipgrepDirectory: ShellEnvironment.BundledRipgrepDirectory(AppContext.BaseDirectory),
+                Warn: (warning string) -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.Shell", warning, clock: engine.Clock),
+                Publish: (emission EventEmission) -> Conversation.TryEmitAsync(key.Id, emission, CancellationToken.None)))
         Services = SessionServicesState(session.HostEvents, session.Tasks, shells)
         LifecycleFlags = SessionLifecycleState(session)
     }

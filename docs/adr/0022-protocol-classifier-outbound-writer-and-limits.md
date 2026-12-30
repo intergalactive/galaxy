@@ -93,3 +93,13 @@ owned frames; `OutboundGate` remains the host's foreign callback quiescence
 primitive, not a second drain around stream I/O. The tests drive
 timeouts and retries with a manual clock and exercise the shared primitives
 without a runtime core or live socket.
+
+## Amendment — 2026-12-29 ([#709](https://github.com/intergalactive/galaxy/issues/709))
+
+Generated contract helpers read opaque params and event data at the wire
+nesting limit, not the `System.Text.Json` default of 64. This covers session
+binding, member replacement, public event records, data transforms, and
+node conversion. `Galaxy.Contracts` cannot reference `Galaxy.Base`, so the
+generated `ContractWire.WireNestingLimit` constant restates the limit, and a
+test pins it to `Limits.MaxJsonNestingDepth`. Helpers with a depth parameter
+default to this limit. Payloads deeper than the limit are still rejected.

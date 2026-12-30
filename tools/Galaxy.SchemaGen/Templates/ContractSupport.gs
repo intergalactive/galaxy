@@ -147,7 +147,7 @@ internal shared class ContractValidation {
         return length
     }
 
-    internal func HasDuplicateMembers(value JsonElement, maxDepth int32 = 64) bool {
+    internal func HasDuplicateMembers(value JsonElement, maxDepth int32 = ContractWire.WireNestingLimit) bool {
         if !(value.ValueKind is JsonValueKind.Object or JsonValueKind.Array) { return false }
         var reader = Utf8JsonReader(Encoding.UTF8.GetBytes(value.GetRawText()), JsonReaderOptions{MaxDepth: maxDepth})
         let objects = Stack[HashSet[string]]()
@@ -370,7 +370,7 @@ internal shared class EventDataTransform {
     internal func Apply(raw JsonElement, transform Func[JsonNode?, JsonNode?]) JsonElement {
         let origins = Dictionary[JsonNode, JsonElement](ContractReferenceComparer[JsonNode].Instance)
         let edited = transform(Project(raw, origins))
-        return JsonElement.Parse(Patch(edited, origins))
+        return JsonElement.Parse(Patch(edited, origins), JsonDocumentOptions{MaxDepth: ContractWire.WireNestingLimit})
     }
 
     private func DecodedName(member JsonProperty) string? {
@@ -412,7 +412,7 @@ internal shared class EventDataTransform {
         if hasOrigin && changes.Count == 0 && after.Count == originals.Count { return raw.GetRawText() }
 
         let input = Encoding.UTF8.GetBytes(if hasOrigin { raw.GetRawText() } else { "{}" })
-        var reader = Utf8JsonReader(input)
+        var reader = Utf8JsonReader(input, JsonReaderOptions{MaxDepth: ContractWire.WireNestingLimit})
         let _ = reader.Read()
         let output = StringBuilder("{")
         while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
@@ -453,8 +453,11 @@ internal shared class EventDataTransform {
 }
 
 internal shared class ContractWire {
+    // Contracts cannot reference the runtime; tests pin this to Limits.MaxJsonNestingDepth.
+    // Parse opaque params and event data at this depth, never the 64-level default.
+    internal const WireNestingLimit int32 = 1_000
     // Match the runtime record limit; event envelopes can wrap already nested tool inputs.
-    internal const EventNestingLimit int32 = 1_000
+    internal const EventNestingLimit int32 = WireNestingLimit
 
     internal func ReadRawMember(raw ReadOnlyMemory[uint8], member string, maxDepth int32) JsonElement {
         var reader = Utf8JsonReader(raw.Span, JsonReaderOptions{MaxDepth: maxDepth})
@@ -520,7 +523,7 @@ internal shared class ContractWire {
     }
 
     internal func ReplacePropertyRaw(obj JsonElement, propertyName string, newValue JsonElement,
-                                     maxDepth int32 = 64) JsonElement ->
+                                     maxDepth int32 = WireNestingLimit) JsonElement ->
         JsonElement.Parse(WithMember(obj, propertyName, Encoding.UTF8.GetBytes(newValue.GetRawText()), maxDepth),
             JsonDocumentOptions{MaxDepth: maxDepth})
 
@@ -547,7 +550,7 @@ internal shared class ContractWire {
         let text = raw.GetRawText()
         if raw.ValueKind != JsonValueKind.Object { return text }
         let input = Encoding.UTF8.GetBytes(text)
-        var reader = Utf8JsonReader(input)
+        var reader = Utf8JsonReader(input, JsonReaderOptions{MaxDepth: WireNestingLimit})
         let _ = reader.Read()
         using let output = MemoryStream()
         output.WriteByte(123)
@@ -663,7 +666,7 @@ internal shared class ContractWire {
         using let writer = Utf8JsonWriter(stream)
         node.WriteTo(writer)
         writer.Flush()
-        using let doc = JsonDocument.Parse(stream.ToArray())
+        using let doc = JsonDocument.Parse(stream.ToArray(), JsonDocumentOptions{MaxDepth: WireNestingLimit})
         return doc.RootElement.Clone()
     }
 
@@ -751,7 +754,7 @@ internal shared class ContractWire {
         if raw.ValueKind != JsonValueKind.Object {
             throw JsonException("Expected a session parameter object.")
         }
-        return JsonElement.Parse(WithStringMember(raw, "sessionId", sessionId))
+        return JsonElement.Parse(WithStringMember(raw, "sessionId", sessionId), JsonDocumentOptions{MaxDepth: WireNestingLimit})
     }
 
     internal func WriteFlatUnion[T](writer Utf8JsonWriter, kind string, payload T, info JsonTypeInfo[T],
@@ -776,7 +779,7 @@ internal shared class ContractWire {
     private func WithStringMember(raw JsonElement, name string, value string) []uint8 ->
         WithMember(raw, name, Encoding.UTF8.GetBytes("\"${JsonEncodedText.Encode(value)}\""))
 
-    private func WithMember(raw JsonElement, name string, value []uint8, maxDepth int32 = 64) []uint8 {
+    private func WithMember(raw JsonElement, name string, value []uint8, maxDepth int32 = WireNestingLimit) []uint8 {
         // Keep the other member slices intact, including opaque JSON and number lexemes.
         let remove = value.Length == 0
         let input = Encoding.UTF8.GetBytes(raw.GetRawText())

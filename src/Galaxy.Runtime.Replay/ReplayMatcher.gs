@@ -8,6 +8,7 @@ import System.Collections.Frozen
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Text
+import System.Text.Json
 import System.Text.Json.Nodes
 
 internal abstract class ReplayMatch {}
@@ -47,8 +48,7 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
     internal func Match(body JsonObject, options ReplayNormalizationOptions, shellToolName string,
                         relocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]? = nil,
                         missOnly bool = false) ReplayMatch {
-        let redacted = ReplayRequestInput.Parse(Redact(body)).Body
-        let live = ReplayRequestNormalizer.Normalize(ReplayRequestInput(redacted, nil, relocatedImages), options)
+        guard let live = NormalizeLive(body, options, relocatedImages) else { return ReplayMatchMiss(0, nil) }
         let liveNodes = live.Messages
         let liveRelocations = ToolRelocations(liveNodes, live.RelocatedImages)
         let messages = ProjectMessages(live, liveNodes, nil, ImmutableArray[RecordedMessage].Empty)
@@ -87,6 +87,21 @@ internal sealed class ReplayMatcher(index RecordingIndex, filter RedactionFilter
     }
 
     private func Redact(body JsonObject) string -> filter.RedactJson(ReplayJson.WriteCompact(body))
+
+    // A live request the matcher cannot normalize is a miss with no count or candidate, so no partial input leaks.
+    private func NormalizeLive(body JsonObject, options ReplayNormalizationOptions,
+                               relocatedImages IReadOnlyDictionary[int32, RelocatedImageOrigin]?) NormalizedReplayRequest? {
+        try {
+            let redacted = ReplayRequestInput.Parse(Redact(body)).Body
+            return ReplayRequestNormalizer.Normalize(ReplayRequestInput(redacted, nil, relocatedImages), options)
+        } catch (ArgumentException) {
+            return nil
+        } catch (InvalidOperationException) {
+            return nil
+        } catch (JsonException) {
+            return nil
+        }
+    }
 
     private func NormalizeRecording(conversation Conversation, options ReplayNormalizationOptions) NormalizedReplayRequest {
         let body = ReplayRequestInput.Parse(Redact(ToCanonicalBody(conversation))).Body

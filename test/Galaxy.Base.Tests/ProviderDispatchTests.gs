@@ -781,6 +781,8 @@ public class ProviderDispatchTests {
         let expected = "Replay does not support model calls through provider 'test-backend'."
         Assert.Equal(expected, InterfaceStrings.Format(StringKeys.S16_002, []StringSlot{StringSlot("kind", kind)}))
         Assert.Equal(expected, data.GetProperty("message").GetString())
+        // The refusal is counted once, when the fail-closed rule refuses the call.
+        Assert.Equal(1, fetch.ReplayRun!!.Finish().GetProperty("refused").GetInt64())
     }
 
     private func ReplayLaunch(directory TestTempDirectory, recordingPath string? = nil) LaunchConfiguration {

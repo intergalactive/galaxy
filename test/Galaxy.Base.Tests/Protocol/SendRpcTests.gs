@@ -979,6 +979,10 @@ public class SendRpcTests {
         Assert.Equal(0, first.GetProperty("misses").GetArrayLength())
         Assert.Equal(0, first.GetProperty("stale").GetArrayLength())
         Assert.False(first.GetProperty("written").GetBoolean())
+        // Fields owned by later slices are always present; creating eligible provider turns refuses nothing.
+        Assert.Equal(0, first.GetProperty("captured").GetInt64())
+        Assert.Equal(0, first.GetProperty("scripted").GetInt64())
+        Assert.Equal(0, first.GetProperty("refused").GetInt64())
         // A finished run fails every model call with S16-001, even one the recording would answer.
         let route = session.Route!!
         await AskAsync(fixture, "fixture", "second", matched: false)

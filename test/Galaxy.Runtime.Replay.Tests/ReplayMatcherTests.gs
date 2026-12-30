@@ -35,6 +35,29 @@ public class ReplayMatcherTests {
     }
 
     @Fact
+    public func LiveRequestEndingAtTheFirstDifferenceHasANullActualAndTheRecordedExpected() {
+        let matcher = Create("  - messages: [{role: user, content: first}, {role: user, content: second}, {role: assistant, content: done}]\n")
+        let miss = Assert.IsType[ReplayMatchMiss](Match(matcher, "{\"role\":\"user\",\"content\":\"first\"}"))
+        Assert.Equal(1, miss.Messages)
+        let closest = Assert.IsType[ReplayClosest](miss.Closest)
+        Assert.Equal(1, closest.Position)
+        Assert.Null(closest.Actual)
+        Assert.Equal("second", closest.Expected!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func UnnormalizableLiveRequestMissesWithNoCountOrCandidate() {
+        let matcher = Create("  - messages: [{role: user, content: first}, {role: assistant, content: done}]\n")
+        for body in []string{"{\"model\":\"no-messages\"}", "{\"messages\":\"not an array\"}"} {
+            let miss = Assert.IsType[ReplayMatchMiss](matcher.Match(JsonNode.Parse(body)!!.AsObject(),
+                ReplayNormalizationOptions(workingDirectory: ""), "bash"))
+            Assert.Equal(0, miss.Messages)
+            Assert.Null(miss.Closest)
+        }
+        Assert.IsType[ReplayMatchedReply](Match(matcher, "{\"role\":\"user\",\"content\":\"first\"}"))
+    }
+
+    @Fact
     public func FormatsPreferCanonicalEqualityAndDoNotMatchWhenOmitted() {
         let matcher = Create(
             "  - messages: [{role: user, content: prompt}, {role: assistant, content: plain}]\n" +

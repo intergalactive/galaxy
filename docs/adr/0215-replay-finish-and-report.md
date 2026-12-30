@@ -16,6 +16,9 @@ scenario that used its whole recording from one that left replies unused.
 meanings from 16 §12.5.2. `misses[].messages` is an integer: the number of
 normalized request messages, not the message bodies. `unused` counts the
 distinct recorded reply positions that no call used, not conversations.
+[#756](https://github.com/intergalactive/galaxy/issues/756) settled the
+remaining report points that the spec leaves open; the Decision below follows
+both issues.
 
 ## Decision
 
@@ -45,49 +48,44 @@ writing a frame.
   it normalizes them. `closest.expected` and `closest.actual` therefore never
   hold a registered secret.
 - An empty recording has no candidate, so its misses have no `closest`.
-- A call that cannot be rendered is still a miss with the live normalized
-  message count, as #683 requires. This covers a wire with no reply renderer
-  and a matched reply whose render fails because the session state is gone.
-  The transport runs a miss-only comparison that counts the messages and finds
-  the closest candidate but never selects an answer. A matched recorded error
-  or hold therefore keeps its single answer for a later renderable call.
-- `refused` counts provider turns refused because replay does not support the
-  provider.
+- `closest.actual` may be `null` when the live request ends at the first
+  difference, symmetric with `expected` being `null` when the recording ends.
+  Whichever message is present is redacted (#756).
+- If the matcher cannot normalize the live request, the call is a miss with
+  `messages: 0` and no `closest`, so no partial input leaks (#756). Admission
+  errors and fail-closed refusals happen before matching and stay what they
+  are; they never become misses.
+- A request the matcher can normalize but whose reply cannot be rendered (no
+  reply renderer for the wire, or the session state is gone) is a miss with
+  the live normalized message count and the closest candidate (#683). The
+  transport runs a miss-only comparison that never selects an answer, so a
+  matched recorded error or hold keeps its single answer for a later
+  renderable call.
+- `refused` is counted once, when a fail-closed rule actually refuses a call.
+  Today that rule runs at provider-turn creation for a provider that replay
+  does not support. Creating an eligible turn never increments it (#756).
+- Until their owning slices land, the report always includes `captured: 0`,
+  `written: false`, `scripted: 0` and `stale: []` (#756).
 
 **Finish.** The first `replay.finish` serializes the report once and freezes
 it. Later calls return the same bytes. After finish, `ModelClient` fails every
 model call with S16-001 before it reaches the transport, in every mode. The
-replay proxy and provider-turn creation check the finished state as well.
+replay proxy and provider-turn creation check the finished state as well, so
+later calls change no counter, list or file (#756).
 
 **Runner.** For a runtime-tier scenario with a `recording`, the runner
 calls `replay.finish` before the last `client.stop` or `client.forceStop`
 step, or after the last step if there is none. The injected step's ID is
-unique among the scenario's step IDs. After the event-golden checks, the
-runner fails the scenario if `misses` is non-empty or `unused` is not zero.
-`replay-001` and `replay-002` now use `a0-anthropic.galaxy-replay.yaml`, which
-holds only the conversation that their single turn uses. The SDK harness keeps its own §12.5.7
+unique among the scenario's step IDs. The finish step runs before the last
+stop because the runtime is gone after it, so it runs even when an event
+golden later fails. The runner checks the event goldens first and the report
+second, so the first failure is the one reported. It fails the scenario if
+`misses` is non-empty or `unused` is not zero (#683, #756). `replay-001` and
+`replay-002` use the dedicated `a0-anthropic.galaxy-replay.yaml`, which holds
+only the system-bearing conversation their single turn uses. Matching is not
+weakened to fit the obsolete system-less fixture (#756). The SDK harness keeps its own §12.5.7
 rules: misses fail, staleness follows the configured policy, and `unused`
 alone is not a failure.
-
-### Interim choices
-
-These are conservative choices where the spec is silent. Each is marked
-interim and may change when the spec settles it.
-
-- **Interim:** `closest.actual` is JSON `null` when the live request ends
-  before the closest position. The spec shows `expected` as null at the end
-  of a recording, but says nothing about `actual`.
-- **Interim:** model calls after `replay.finish` fail but do not change the
-  frozen report.
-- **Interim:** `refused` is counted when a provider turn is created, before
-  any request is sent.
-- **Interim:** in record modes, `captured` stays `0` and `written` stays
-  `false` until file writing lands. `scripted` stays `0` until
-  `replay.scripts.*` lands, and `stale` stays empty until staleness checks
-  land.
-- **Interim:** the runner calls `replay.finish` before the last stop step
-  because the runtime is gone after it. It checks the report after the event
-  goldens so that a request change still reports the golden diff first.
 
 ## Alternatives Considered
 

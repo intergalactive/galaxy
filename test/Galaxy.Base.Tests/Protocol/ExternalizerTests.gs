@@ -206,7 +206,7 @@ public class ExternalizerTests {
         let clock = ManualTimeProvider()
         let filter = RedactionFilter(clock)
         let key = RegistryKey.Issue("ephemeral-skill")
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestLiveness.Watchdog
         let liveReference = TaskCompletionSource[SessionEventEnvelope](TaskCreationOptions.RunContinuationsAsynchronously)
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true,
             redaction: filter, reportFault: error -> { let _ = liveReference.TrySetException(error) })
@@ -245,7 +245,7 @@ public class ExternalizerTests {
         let clock = ManualTimeProvider()
         let filter = RedactionFilter(clock)
         let key = RegistryKey.Issue("redacted-skill")
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestLiveness.Watchdog
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true, redaction: filter)
         await using let tasks = OwnedTaskScope(clock)
         let liveReference = TaskCompletionSource[SessionEventEnvelope](TaskCreationOptions.RunContinuationsAsynchronously)

@@ -304,7 +304,7 @@ async func Main(args []string) Task[int32] {
             }
             let rest = output.ReadToEndAsync(watchdog.Token)
             await run.TerminateAsync(TimeSpan.Zero)
-            if !await run.DrainOutputAsync(rest, stderr, TimeSpan.FromSeconds(3)) {
+            if !await run.DrainOutputAsync(rest, stderr, FixtureWatchdog.Timeout) {
                 return 6
             }
             Console.WriteLine("containment NativeAOT self-test passed")

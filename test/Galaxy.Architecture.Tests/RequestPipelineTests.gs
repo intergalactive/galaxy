@@ -10,6 +10,7 @@ import Galaxy.Conformance.Peer
 import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
+import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.IO
@@ -1882,7 +1883,7 @@ public class RequestPipelineTests {
     @InlineData("failed", false)
     @InlineData("timed_out", false)
     public async func EofTeardownCleansUpBeforeDrainingRequests(cleanupOutcome string, slowRequest bool) Task {
-        let timeout = TimeSpan.FromSeconds(5)
+        let timeout = TestWatchdog.Timeout
         let started = TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
         let cancelled = Signal()
         let releaseRequest = Signal()
@@ -2297,7 +2298,7 @@ public class RequestPipelineTests {
         public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
         public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
         internal async func ExpectTimer(duration TimeSpan, timeout TimeSpan? = nil, expectedPhase string? = nil) Task {
-            using let cancellation = CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(10))
+            using let cancellation = CancellationTokenSource(timeout ?? TestWatchdog.Timeout)
             try {
                 for {
                     let (armedPhase, dueTime) = await armed.Reader.ReadAsync(cancellation.Token).ConfigureAwait(false)

@@ -2,6 +2,7 @@ package Galaxy.Sdk.Tests
 
 import Galaxy.Contracts
 import Galaxy.Sdk
+import Galaxy.Testing.Common
 import Microsoft.Extensions.AI
 import System
 import System.Collections.Concurrent
@@ -13,7 +14,7 @@ import System.Threading.Tasks
 import Xunit
 
 public class SdkCustomToolTests {
-    private let timeout TimeSpan = TimeSpan.FromSeconds(10)
+    private let timeout TimeSpan = TestWatchdog.Timeout
 
     @Fact
     public async func NullResultAnswersEmptyStringAndDuplicateRequestRunsOnce() Task {

@@ -3,6 +3,7 @@ package Galaxy.Sdk.Tests
 import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Sdk
+import Galaxy.Testing.Common
 import Microsoft.Extensions.Logging
 import System
 import System.Collections.Concurrent
@@ -21,7 +22,7 @@ public class SdkSessionEventTests {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
         let client = await ConnectAsync(data, peer)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let create = client.CreateSessionAsync(SessionConfig{SessionId: "known", AvailableTools: []string{}})
             let creation = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
@@ -47,7 +48,7 @@ public class SdkSessionEventTests {
         let peer = LifecyclePeer()
         let clock = LifecycleClock(SdkTimeouts.SendAndWaitMilliseconds)
         let client = await ConnectAsync(data, peer, clock)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let session = client.RegisterSession("known")
             let options = MessageOptions("hello")
@@ -70,7 +71,7 @@ public class SdkSessionEventTests {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
         let client = await ConnectAsync(data, peer)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let session = client.RegisterSession("known")
             let invalid = MessageOptions("hello")
@@ -90,7 +91,7 @@ public class SdkSessionEventTests {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
         let client = await ConnectAsync(data, peer, wrappedResponseSchema: true)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let session = client.RegisterSession("known")
             using let activity = Activity("send").SetIdFormat(ActivityIdFormat.W3C).Start()
@@ -139,7 +140,7 @@ public class SdkSessionEventTests {
         let peer = LifecyclePeer()
         let booleanSchema = schema != "{}"
         let client = await ConnectAsync(data, peer, wrappedResponseSchema: booleanSchema)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let session = client.RegisterSession("known")
             let options = MessageOptions("hello")
@@ -176,7 +177,7 @@ public class SdkSessionEventTests {
         let peer = LifecyclePeer()
         let client = await ConnectAsync(data, peer)
         let seen = TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let session = client.RegisterSession("known")
             using let subscriber = session.On[AssistantMessageEvent](event -> { let _ = seen.TrySetResult(event.Data.Content) })
@@ -205,7 +206,7 @@ public class SdkSessionEventTests {
 
         session.MarkDisconnected()
 
-        Assert.True(await context.Reentered.Task.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.True(await context.Reentered.Task.WaitAsync(TestWatchdog.Timeout))
         let failure = await Assert.ThrowsAsync[GalaxyError](() -> pending.Completion)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_015), failure.Message)
     }
@@ -251,7 +252,7 @@ public class SdkSessionEventTests {
             await EventAsync(peer, "known", "assistant.message_delta", "{\"messageId\":\"m\",\"deltaContent\":\"hel\"}")
             await EventAsync(peer, "known", "assistant.message_delta", "{\"messageId\":\"m\",\"deltaContent\":\"lo\"}")
             await EventAsync(peer, "known", "assistant.message", "{\"messageId\":\"m\",\"content\":\"typed-second\"}")
-            await dispatched.Task.WaitAsync(TimeSpan.FromSeconds(10))
+            await dispatched.Task.WaitAsync(TestWatchdog.Timeout)
             Assert.Equal([]string{"delta", "delta", "typed-first", "typed-second", "wildcard-first", "wildcard-last"}, order)
             Assert.Equal("hello", streamed.ToString())
         } finally { await client.ForceStopAsync() }
@@ -267,7 +268,7 @@ public class SdkSessionEventTests {
         let finish = Signal()
         let seen = Signal()
         let later = Signal()
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let session = client.RegisterSession("known")
             session.RegisterBroadcast("assistant.message", (_, _) -> {
@@ -305,7 +306,7 @@ public class SdkSessionEventTests {
         let firstTool = Signal()
         let secondTool = Signal()
         let finishTool = Signal()
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let session = client.RegisterSession("known")
             session.RegisterBroadcast("permission.requested", (_, _) -> {
@@ -359,7 +360,7 @@ public class SdkSessionEventTests {
         let broadcast = Signal()
         let delivered = Signal()
         let otherDelivered = Signal()
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let session = client.RegisterSession("known")
             let other = client.RegisterSession("other")
@@ -396,7 +397,7 @@ public class SdkSessionEventTests {
         let excess = 7
         let logger = BlockingBroadcastErrorLogger(release.Task, retained)
         let client = await ConnectAsync(data, peer, logger: logger)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             RegisterFailingBroadcast(client.RegisterSession("first"))
             RegisterFailingBroadcast(client.RegisterSession("second"))
@@ -443,7 +444,7 @@ public class SdkSessionEventTests {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
         let client = await ConnectAsync(data, peer, LifecycleClock(SdkTimeouts.StdoutExitDrainMilliseconds))
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let session = client.RegisterSession("known")
             using let matched = session.RegisterWait("target")
@@ -469,7 +470,7 @@ public class SdkSessionEventTests {
         let peer = LifecyclePeer(stderr: PumpStream(true))
         let clock = LifecycleClock(SdkTimeouts.StdoutExitDrainMilliseconds)
         let client = await ConnectAsync(data, peer, clock)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let call = client.CallAsync("ping")
             let _ = await peer.ReadAsync().AsTask().WaitAsync(timeout)
@@ -499,7 +500,7 @@ public class SdkSessionEventTests {
         let peer = LifecyclePeer()
         let clock = LifecycleClock(SdkTimeouts.SessionDispatchDrainMilliseconds)
         let client = await ConnectAsync(data, peer, clock)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let session = client.RegisterSession("known")
             using let pending = session.RegisterWait("target", structured: true)
@@ -533,7 +534,7 @@ public class SdkSessionEventTests {
         let blocked = Signal()
         let release = Signal()
         let delivered = Signal()
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestWatchdog.Timeout
         try {
             let session = client.RegisterSession("known")
             using let matched = session.RegisterWait("target")
@@ -601,7 +602,7 @@ public class SdkSessionEventTests {
             await EventAsync(peer, "known", "session.warning", "{\"warningType\":\"policy_blocked\",\"message\":\"warning\",\"originatingMessageId\":\"target\"}")
             await EventAsync(peer, "known", "session.error", errorData.Replace("turn stack", "child stack"), child: true)
             await EventAsync(peer, "known", "session.error", errorData)
-            let failure = await Assert.ThrowsAsync[GalaxySessionException](() -> matched.Completion.WaitAsync(TimeSpan.FromSeconds(10)))
+            let failure = await Assert.ThrowsAsync[GalaxySessionException](() -> matched.Completion.WaitAsync(TestWatchdog.Timeout))
             Assert.True(warned.Task.IsCompletedSuccessfully)
             Assert.True(child.Task.IsCompletedSuccessfully)
             Assert.Equal("turn failed", failure.Message)
@@ -624,7 +625,7 @@ public class SdkSessionEventTests {
             let invoked = Signal()
             session.RegisterBroadcast("assistant.message", (_, token) -> RunInvocationAsync(token, started, invoked))
             await EventAsync(peer, "known", "assistant.message", "{\"messageId\":\"m\",\"content\":\"start\"}")
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(10))
+            await started.Task.WaitAsync(TestWatchdog.Timeout)
 
             await client.ForceStopAsync()
             Assert.True(plain.Completion.IsFaulted)
@@ -635,7 +636,7 @@ public class SdkSessionEventTests {
             Assert.Equal("Session disconnected while waiting for a response", disconnected.Message)
             Assert.Equal(InterfaceStrings.Format(StringKeys.S16_016), disconnectedStructured.Message)
             Assert.Equal("Session disconnected while waiting for a structured response", disconnectedStructured.Message)
-            await invoked.Task.WaitAsync(TimeSpan.FromSeconds(10))
+            await invoked.Task.WaitAsync(TestWatchdog.Timeout)
             let _ = Assert.Throws[InvalidOperationException](() -> { let _ = session.On[SessionEvent](_ -> {}) })
         } finally { await client.ForceStopAsync() }
     }
@@ -723,7 +724,7 @@ public class SdkSessionEventTests {
                 try { using let subscription = session.On[SessionEvent](_ -> {}) }
                 catch (InvalidOperationException) { }
             })
-            let _ = Reentered.TrySetResult(reentry.Wait(TimeSpan.FromSeconds(5)))
+            let _ = Reentered.TrySetResult(reentry.Wait(TestWatchdog.Timeout))
             callback.Invoke(state)
         }
     }

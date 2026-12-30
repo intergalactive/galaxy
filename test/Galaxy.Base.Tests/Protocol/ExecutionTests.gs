@@ -74,7 +74,7 @@ public class ExecutionTests {
 
     @Fact
     public async func ShutdownJoinsTerminalLaunchReservedBeforeClose() Task {
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        using let deadline = CancellationTokenSource(TestLiveness.Watchdog)
         let canceled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let ready = TaskCompletionSource[IExecutionProcess](TaskCreationOptions.RunContinuationsAsynchronously)
         let expected = ExecutionTerminal(80, 24)
@@ -127,7 +127,7 @@ public class ExecutionTests {
     @InlineData(false)
     @InlineData(true)
     public async func StalledExitObservationIsBoundedAndDisposalCanInterruptIt(expire bool) Task {
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        using let watchdog = CancellationTokenSource(TestLiveness.Watchdog)
         let clock = ManualTimeProvider()
         let backend = StalledObservationBackend()
         let child = ContainedExecutionProcess(ProcessContainment(backend), clock)
@@ -167,7 +167,7 @@ public class ExecutionTests {
 
     @Fact
     public async func RuntimeShutdownCancelsLaunchBeforeDrainingAdmittedSessionRequest() Task {
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        using let deadline = CancellationTokenSource(TestLiveness.Watchdog)
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let pending = TaskCompletionSource[IExecutionProcess](TaskCreationOptions.RunContinuationsAsynchronously)
         let launchers = ExecutionLaunchers(terminal: (request, token) -> {
@@ -235,7 +235,7 @@ public class ExecutionTests {
             Assert.Contains("not a regular file", read.Message, StringComparison.Ordinal)
             Assert.Contains("not a regular file", write.Message, StringComparison.Ordinal)
         })
-        await check.WaitAsync(TimeSpan.FromSeconds(5))
+        await check.WaitAsync(TestLiveness.Watchdog)
     }
 
     @Fact

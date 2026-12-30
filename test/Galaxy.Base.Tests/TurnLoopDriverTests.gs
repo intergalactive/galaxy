@@ -685,7 +685,7 @@ public class TurnLoopDriverTests {
                 return ValueTask.CompletedTask
             } }, run)
         if cancelled {
-            let token = await delay.NextArmingAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            let token = await delay.NextArmingAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
             Assert.False(token.IsCancellationRequested)
             await rig.Cancellation.AbortAsync()
             Assert.IsType[FailedRun.AbortedRun](Assert.IsType[RunResult.Failed](await pending).Failure)
@@ -750,7 +750,7 @@ public class TurnLoopDriverTests {
             ModelScript(AttemptOutcome.ResponseEmitted(nil), []ModelStep{delay})
         })
         let pending = rig.Driver.RunAsync(Work(model) with { Input = PrimaryInput() }, run)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestLiveness.Watchdog
         let _ = await delay.NextArmingAsync().AsTask().WaitAsync(timeout)
         let during = rig.Events.Read(nil, 100)
         let start = Assert.Single(during.Where(record -> record.Type == "session.run_started"))

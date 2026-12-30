@@ -13,7 +13,7 @@ import Xunit
 
 public class EventEmissionTests {
     private let key RegistryKey = RegistryKey.Issue("emission")
-    private let timeout TimeSpan = TimeSpan.FromSeconds(10)
+    private let timeout TimeSpan = TestLiveness.Watchdog
 
     @Theory
     @InlineData("tool.execution_progress", "{\"toolCallId\":\"tool\",\"progressMessage\":\"running\"}", true)

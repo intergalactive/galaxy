@@ -14,8 +14,7 @@ import System.Threading.Tasks
 import Xunit
 
 public class OutboundFrameWriterTests {
-    private const WaitLimitSeconds int32 = 5
-    private let waitLimit TimeSpan = TimeSpan.FromSeconds(WaitLimitSeconds)
+    private let waitLimit TimeSpan = TestLiveness.Watchdog
 
     @Theory
     @InlineData(false)
@@ -530,9 +529,9 @@ public class OutboundFrameWriterTests {
             if first {
                 first = false
                 FirstWriteStarted.SetResult()
-                await ReleaseFirstWrite.Task.WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds))
+                await ReleaseFirstWrite.Task.WaitAsync(TestLiveness.Watchdog)
             }
-            await inner.WriteFrameAsync(frame, cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds))
+            await inner.WriteFrameAsync(frame, cancellationToken).AsTask().WaitAsync(TestLiveness.Watchdog)
             pendingCount += 1
         }
 
@@ -540,8 +539,8 @@ public class OutboundFrameWriterTests {
             Batches.Add(pendingCount)
             pendingCount = 0
             let _ = FirstFlushStarted.TrySetResult()
-            if let gate = flushGate { await gate.WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds)) }
-            await inner.FlushAsync(cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds))
+            if let gate = flushGate { await gate.WaitAsync(TestLiveness.Watchdog) }
+            await inner.FlushAsync(cancellationToken).AsTask().WaitAsync(TestLiveness.Watchdog)
         }
     }
 

@@ -641,7 +641,7 @@ public class EmbeddedHostStartTests {
         var pidfd = -1
         var completed = false
         try {
-            using let ready = CancellationTokenSource(TimeSpan.FromSeconds(8))
+            using let ready = CancellationTokenSource(TestLiveness.Watchdog)
             while !File.Exists(Path.Combine(directory, "probe-ready")) && !host.IsCompleted {
                 await Task.Delay(20, ready.Token)
             }

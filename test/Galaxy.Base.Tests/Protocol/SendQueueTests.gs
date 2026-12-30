@@ -310,7 +310,7 @@ public class SendQueueTests {
             let created = if OperatingSystem.IsMacOS() { MacMkFifo(path, uint16(0x180)) } else { LinuxMkFifo(path, 0x180u) }
             Assert.True(created == 0, "mkfifo failed: ${Marshal.GetLastPInvokeError()}")
         }
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let deadline = CancellationTokenSource(TestLiveness.Watchdog)
         let connected = pipe?.WaitForConnectionAsync(deadline.Token)
         let target = RecordingExecutionTarget(LocalWorkspaceFiles.Instance)
         using let fixture = QueueFixture(filesForPath: (_ string) -> target)

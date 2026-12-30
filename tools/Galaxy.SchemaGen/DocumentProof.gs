@@ -130,7 +130,7 @@ internal class DocumentProof {
         let handledVersion = afterVersion != nil && ProvesVersionedEventArray(before, after, beforeVersion, afterVersion, path)
         let publicItemSite = file == "session-events.schema.json" && path.StartsWith("/events/", StringComparison.Ordinal) &&
             path.Split('/').Length == 5 && path.Split('/')[3] == "properties"
-        let restrictiveUse = RestrictiveUse(before, after)
+        let restrictiveUse = AnnotationSensitive(before, after)
         let changes = ChangedKeys(before, after).Where(key -> !SchemaDiffEngine.IsAnnotation(key) &&
             !(publicItemSite && key == "x-public-items") &&
             !(handledVersion && (key is "if" or "then" or "else")) &&
@@ -411,6 +411,15 @@ internal class DocumentProof {
     private func RestrictiveUse(before JsonElement, after JsonElement) bool ->
         baseUses.HasRestrictiveUse(before) || candUses.HasRestrictiveUse(after)
 
+    // `additionalProperties: true` evaluates properties, so it matters wherever unevaluated* keywords can observe it:
+    // at a restrictive use (which includes siblings of unevaluated*) and on a node that declares unevaluated* itself.
+    private func AnnotationSensitive(before JsonElement, after JsonElement) bool ->
+        RestrictiveUse(before, after) || DeclaresUnevaluated(before) || DeclaresUnevaluated(after)
+
+    private func DeclaresUnevaluated(node JsonElement) bool ->
+        node.ValueKind == JsonValueKind.Object &&
+        node.EnumerateObject().Any(field -> field.Name is "unevaluatedProperties" or "unevaluatedItems")
+
     private func SameEffectiveSchema(before JsonElement, after JsonElement, visited HashSet[(JsonElement, JsonElement)]) bool {
         if !visited.Add((before, after)) { return true }
         let schemaSite = baseUses.IsSchemaSite(before) && candUses.IsSchemaSite(after)
@@ -419,8 +428,7 @@ internal class DocumentProof {
         if !left.Equals(before) || !right.Equals(after) { return SameEffectiveSchema(left, right, visited) }
         if left.ValueKind != right.ValueKind { return false }
         if left.ValueKind == JsonValueKind.Object {
-            // A restrictive use may feed unevaluated* keywords, where `additionalProperties: true` evaluates properties.
-            let annotationNeutral = !RestrictiveUse(left, right)
+            let annotationNeutral = !AnnotationSensitive(left, right)
             let skip Func[JsonProperty, bool] = field -> schemaSite &&
                 ((field.Name != "x-raw-json" && SchemaDiffEngine.IsAnnotation(field.Name)) ||
                  (annotationNeutral && field.NameEquals("additionalProperties") && field.Value.ValueKind == JsonValueKind.True))

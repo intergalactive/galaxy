@@ -161,10 +161,10 @@ optional-property additions and dual-write relaxations are not applied.
 | `dependentSchemas`, schema-valued `dependencies` | Monotone: the condition is the presence of a property, not the subschema's outcome. |
 | `propertyNames` | Monotone: every name must match, so a wider schema admits more names. |
 | `contains` | Monotone without `maxContains`. With `maxContains`, a wider subschema matches more items and can exceed the bound, so it is restrictive. |
-| `oneOf` | Restrictive: widening one arm can make a value match two arms. It is monotone only when it has one arm, or when the `oneOf` schema or every arm (through plain references) declares `type: "object"` and every arm declares a distinct string `const` for a property that the arm, an `allOf` member of the arm or the `oneOf` schema requires. Then at most one arm can match, and `oneOf` behaves as `anyOf`. Without the object type, non-object values ignore `required` and `properties`, so the tags do not separate the arms. |
+| `oneOf` | Restrictive: widening one arm can make a value match two arms. It is monotone only when it has one arm, or when the `oneOf` schema or every arm (through plain references) declares `type: "object"` and every arm declares a distinct string `const` for a property that the arm, an `allOf` member of the arm or the `oneOf` schema requires. Then at most one arm can match, and `oneOf` behaves as `anyOf`. Without the object type, non-object values ignore `required` and `properties`, so the tags do not separate the arms. The check accepts only the literal string `type: "object"` on the `oneOf` schema or on the arm itself. An array `type` such as `["object"]`, or an object type declared only through `allOf`, is not recognized, so such unions stay restrictive. This is stricter than necessary but fails closed. |
 | `not` | Restrictive: it inverts the result. Nested negations are not treated as cancelling. |
 | `if` | Restrictive: its result selects `then` or `else`. |
-| Siblings of `unevaluatedProperties` or `unevaluatedItems` | Restrictive: every other subschema and reference target of that schema feeds annotations to the `unevaluated*` keyword. An edit that is wider or identical for validation can evaluate fewer properties or items. For example, `{"type":"object","additionalProperties":true}` to `{"type":"object"}` under `{"allOf":[X],"unevaluatedProperties":false}` rejects `{"a":1}`. At a restrictive site, adding or removing `additionalProperties: true` is therefore a change, not a no-op. |
+| `unevaluatedProperties` or `unevaluatedItems`, its owner and siblings | Restrictive: every other subschema and reference target of that schema feeds annotations to the `unevaluated*` keyword, and so do the owner's own keywords, such as its `properties` and `additionalProperties`. An edit that is wider or identical for validation can evaluate fewer properties or items. For example, `{"type":"object","additionalProperties":true}` to `{"type":"object"}` under `{"allOf":[X],"unevaluatedProperties":false}` rejects `{"a":1}`. So does `{"type":"object","additionalProperties":true,"unevaluatedProperties":false}` to the same schema without `additionalProperties`. At a restrictive site, and on any node where either revision declares `unevaluated*`, adding or removing `additionalProperties: true` is therefore a change, not a no-op, and the node accepts only effectively identical edits. |
 | Any other keyword that contains a schema | Restrictive until a rule proves it monotone. |
 
 Definitions are polarity roots, so an unreferenced definition that applies
@@ -172,7 +172,8 @@ Definitions are polarity roots, so an unreferenced definition that applies
 public-item inclusion proofs apply the same rule to each arm.
 [`CompatTests`](../../test/Galaxy.SchemaGen.Tests/CompatTests.gs) cover each
 restrictive keyword, the monotone sites that keep the proof, `unevaluated*`
-siblings reached through `allOf`, `if` and `$ref`, an `if` reached through a
+siblings reached through `allOf`, `if` and `$ref`, a definition or inline
+property that declares `unevaluated*` itself, an `if` reached through a
 reference chain, and widened public-item and discriminated-arm targets under
 `not`.
 

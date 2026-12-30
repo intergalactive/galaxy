@@ -345,6 +345,8 @@ public class CompatTests {
     @InlineData("allOf", true)
     @InlineData("if", true)
     @InlineData("ref sibling", true)
+    @InlineData("owner", true)
+    @InlineData("inline owner", true)
     public func UnevaluatedSiblingsKeepExplicitlyEvaluatedProperties(site string, blocking bool) {
         using let pair = CompatFixturePair()
         let target = "{\"$$ref\":\"#/definitions/Open\"}"
@@ -355,15 +357,23 @@ public class CompatTests {
             case "ref sibling": "{\"$$ref\":\"#/definitions/Open\",\"unevaluatedProperties\":false}"
             default: target
         }
-        let before = "{\"definitions\":{\"Open\":{\"type\":\"object\",\"additionalProperties\":true}}," +
-            "\"events\":{\"other.event\":{\"type\":\"object\",\"properties\":{\"entry\":$use}}}}"
+        let owner = "{\"type\":\"object\",\"additionalProperties\":true,\"unevaluatedProperties\":false}"
+        let definition = switch site {
+            case "owner": owner
+            case "inline owner": "{\"type\":\"object\"}"
+            default: "{\"type\":\"object\",\"additionalProperties\":true}"
+        }
+        let entry = if site == "inline owner" { owner } else { use }
+        let before = "{\"definitions\":{\"Open\":$definition}," +
+            "\"events\":{\"other.event\":{\"type\":\"object\",\"properties\":{\"entry\":$entry}}}}"
+        let expectedPath = if site == "inline owner" { "/events/other.event/properties/entry/additionalProperties" } else { "/definitions/Open/additionalProperties" }
         pair.Change("session-events.schema.json", before, before.Replace(",\"additionalProperties\":true", ""))
         let report = pair.Check("schema-break-ok")
         Assert.Empty(report.Errors)
         Assert.Equal(blocking, report.HasBlocking)
         if blocking {
             let finding = Assert.Single(report.BlockingFindings)
-            Assert.Equal("/definitions/Open/additionalProperties", finding.Path)
+            Assert.Equal(expectedPath, finding.Path)
         }
     }
 

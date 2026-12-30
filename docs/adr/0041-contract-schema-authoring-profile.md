@@ -138,6 +138,29 @@ export private envelope bookkeeping keys. Neither preservation mode is an infere
 for an authored member. Optional nullable primitive members have a typed
 presence wrapper, so a missing member and an explicit `null` remain distinct.
 
+### 2026-12-30 update: aliases and referenced ephemeral events
+
+[Issue #208](https://github.com/intergalactive/galaxy/issues/208) covers two
+follow-ups to the reference scope above:
+
+- **Local aliases.** A use site keeps the directly authored cross-document
+  type. If the use is a same-document alias, generation follows the alias,
+  including its nullable `anyOf` arm, to the first cross-document reference.
+  For example, an RPC result `#/definitions/MaybeEvent` that wraps the shared
+  `SessionEvent` produces `SessionEvent?`. It does not rebuild the event union
+  in the RPC context.
+- **Referenced ephemeral events.** A dispatch variant referenced from
+  `SessionEvent` follows the same persistence rule as an inline arm. If the
+  referenced record pins `ephemeral: true`, its payload, including foreign
+  definitions, is not a persisted use. If the record is durable, it is a
+  persisted use. A change that switches the record between durable and
+  ephemeral is checked against both revisions, so it cannot be waived. The
+  record's own `stability` or `visibility` marker also sets the stability of
+  its declaration, as it does for an inline arm. This applies only to records
+  that are arms of a referenced `SessionEvent` union. On other definitions these
+  markers remain annotations. A stable use that reaches the record still makes
+  it stable.
+
 ## Alternatives considered
 
 - **Infer types from arbitrary schemas:** An evaluator for all JSON Schema

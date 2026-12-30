@@ -127,15 +127,21 @@ internal class CompatUseSites {
         }
         if narrowing { let _ = restrictive.Add(node) }
         if node.ValueKind != JsonValueKind.Object { return }
+        // An unevaluated* keyword reads the annotations of every sibling and its in-place subschemas,
+        // so an equivalent or wider sibling can still leave fewer locations evaluated.
+        let feedsUnevaluated = node.EnumerateObject().Any(field -> IsUnevaluated(field.Name))
         for keyword in referenceKeywords {
-            if let target = index.Resolve(node, keyword) { WalkPolarity(target, narrowing) }
+            if let target = index.Resolve(node, keyword) { WalkPolarity(target, narrowing || feedsUnevaluated) }
         }
         if let publicItems = index.Resolve(node, "x-public-items") { WalkPolarity(publicItems, narrowing) }
         for field in node.EnumerateObject() {
             if (field.Name is "definitions" or "$$defs") || excluded?.Contains(field.Name) == true { continue }
-            WalkPolarityChildren(field.Value, narrowing || !PreservesPolarity(node, field.Name))
+            WalkPolarityChildren(field.Value, narrowing || !PreservesPolarity(node, field.Name) ||
+                (feedsUnevaluated && !IsUnevaluated(field.Name)))
         }
     }
+
+    private func IsUnevaluated(keyword string) bool -> keyword is "unevaluatedProperties" or "unevaluatedItems"
 
     // `not` and `if` invert or select on their result, a bounded `contains` counts matches, and
     // overlapping `oneOf` arms reject values matching more than one. Unknown applicators stay restrictive.
@@ -154,12 +160,14 @@ internal class CompatUseSites {
         }
     }
 
-    // Distinct required string tags let at most one arm match, so `oneOf` behaves like `anyOf`.
+    // Distinct required string tags on object-only arms let at most one arm match, so `oneOf` behaves like `anyOf`.
+    // `required` and `properties` ignore non-objects, so every arm must also reject them.
     private func HasDisjointChoices(node JsonElement) bool {
         let arms = Field(node, "oneOf")
         if arms.ValueKind != JsonValueKind.Array { return false }
         if arms.GetArrayLength() <= 1 { return true }
         let resolved = arms.EnumerateArray().Select(arm -> ResolvePlainReferences(arm)).ToArray()
+        if Text(node, "type") != "object" && !resolved.All(arm -> Text(arm, "type") == "object") { return false }
         let first = Field(resolved[0], "properties")
         if first.ValueKind != JsonValueKind.Object { return false }
         return first.EnumerateObject().Any(candidate -> {

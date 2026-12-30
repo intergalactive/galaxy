@@ -130,10 +130,11 @@ internal class DocumentProof {
         let handledVersion = afterVersion != nil && ProvesVersionedEventArray(before, after, beforeVersion, afterVersion, path)
         let publicItemSite = file == "session-events.schema.json" && path.StartsWith("/events/", StringComparison.Ordinal) &&
             path.Split('/').Length == 5 && path.Split('/')[3] == "properties"
+        let restrictiveUse = RestrictiveUse(before, after)
         let changes = ChangedKeys(before, after).Where(key -> !SchemaDiffEngine.IsAnnotation(key) &&
             !(publicItemSite && key == "x-public-items") &&
             !(handledVersion && (key is "if" or "then" or "else")) &&
-            !(persisted && key == "additionalProperties" &&
+            !(persisted && !restrictiveUse && key == "additionalProperties" &&
                 (Field(before, key).ValueKind is JsonValueKind.Undefined or JsonValueKind.True) &&
                 (Field(after, key).ValueKind is JsonValueKind.Undefined or JsonValueKind.True)) &&
             !(eventDeclaration && (key is "visibility" or "stability")) &&
@@ -142,7 +143,6 @@ internal class DocumentProof {
         if changes.Length == 0 {
             return
         }
-        let restrictiveUse = RestrictiveUse(before, after)
         if persisted && !restrictiveUse &&
            (ProvesHistoricalObjectAlternative(before, after) ||
             (!UsedInDirection(before, after, CompatDirection.Response) &&
@@ -419,9 +419,11 @@ internal class DocumentProof {
         if !left.Equals(before) || !right.Equals(after) { return SameEffectiveSchema(left, right, visited) }
         if left.ValueKind != right.ValueKind { return false }
         if left.ValueKind == JsonValueKind.Object {
+            // A restrictive use may feed unevaluated* keywords, where `additionalProperties: true` evaluates properties.
+            let annotationNeutral = !RestrictiveUse(left, right)
             let skip Func[JsonProperty, bool] = field -> schemaSite &&
                 ((field.Name != "x-raw-json" && SchemaDiffEngine.IsAnnotation(field.Name)) ||
-                 (field.NameEquals("additionalProperties") && field.Value.ValueKind == JsonValueKind.True))
+                 (annotationNeutral && field.NameEquals("additionalProperties") && field.Value.ValueKind == JsonValueKind.True))
             let old = left.EnumerateObject().Where(field -> !skip(field)).ToArray()
             return old.Length == right.EnumerateObject().Count(field -> !skip(field)) && old.All(field ->
                 right.TryGetProperty(field.Name, out let other) && SameEffectiveSchema(field.Value, other, visited))

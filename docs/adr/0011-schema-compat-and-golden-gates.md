@@ -157,17 +157,25 @@ optional-property additions and dual-write relaxations are not applied.
 
 | Keyword | Polarity of its subschemas |
 | --- | --- |
-| `properties`, `patternProperties`, `additionalProperties`, `items`, `prefixItems`, `additionalItems`, `unevaluatedItems`, `unevaluatedProperties`, `allOf`, `anyOf`, `then`, `else` | Monotone: each applies its subschema as a conjunct or disjunct, so widening it can only accept more. Extra annotations from a newly passing branch only reduce the `unevaluated*` checks. |
+| `properties`, `patternProperties`, `additionalProperties`, `items`, `prefixItems`, `additionalItems`, `unevaluatedItems`, `unevaluatedProperties`, `allOf`, `anyOf`, `then`, `else` | Monotone for validation: each applies its subschema as a conjunct or disjunct, so widening it can only accept more. This does not cover annotations; see the `unevaluated*` row. |
 | `dependentSchemas`, schema-valued `dependencies` | Monotone: the condition is the presence of a property, not the subschema's outcome. |
 | `propertyNames` | Monotone: every name must match, so a wider schema admits more names. |
 | `contains` | Monotone without `maxContains`. With `maxContains`, a wider subschema matches more items and can exceed the bound, so it is restrictive. |
-| `oneOf` | Restrictive: widening one arm can make a value match two arms. It is monotone only when it has one arm or every arm (through plain references) declares a distinct string `const` for a property that the arm, an `allOf` member of the arm or the `oneOf` schema requires. Then at most one arm can match, and `oneOf` behaves as `anyOf`. |
+| `oneOf` | Restrictive: widening one arm can make a value match two arms. It is monotone only when it has one arm, or when the `oneOf` schema or every arm (through plain references) declares `type: "object"` and every arm declares a distinct string `const` for a property that the arm, an `allOf` member of the arm or the `oneOf` schema requires. Then at most one arm can match, and `oneOf` behaves as `anyOf`. Without the object type, non-object values ignore `required` and `properties`, so the tags do not separate the arms. |
 | `not` | Restrictive: it inverts the result. Nested negations are not treated as cancelling. |
 | `if` | Restrictive: its result selects `then` or `else`. |
+| Siblings of `unevaluatedProperties` or `unevaluatedItems` | Restrictive: every other subschema and reference target of that schema feeds annotations to the `unevaluated*` keyword. An edit that is wider or identical for validation can evaluate fewer properties or items. For example, `{"type":"object","additionalProperties":true}` to `{"type":"object"}` under `{"allOf":[X],"unevaluatedProperties":false}` rejects `{"a":1}`. At a restrictive site, adding or removing `additionalProperties: true` is therefore a change, not a no-op. |
 | Any other keyword that contains a schema | Restrictive until a rule proves it monotone. |
 
 Definitions are polarity roots, so an unreferenced definition that applies
 `not` to another definition still protects it. Discriminated item and
 public-item inclusion proofs apply the same rule to each arm.
 [`CompatTests`](../../test/Galaxy.SchemaGen.Tests/CompatTests.gs) cover each
-restrictive keyword and the monotone sites that keep the proof.
+restrictive keyword, the monotone sites that keep the proof, `unevaluated*`
+siblings reached through `allOf`, `if` and `$ref`, an `if` reached through a
+reference chain, and widened public-item and discriminated-arm targets under
+`not`.
+
+Production schemas use no `unevaluated*` keywords. Every persisted `oneOf`
+union (session events and message attachments) declares `type: "object"`, so
+it stays monotone.

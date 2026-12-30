@@ -138,3 +138,26 @@ the message in SX-001: `Invalid send mode '<value>'. Supported values are:
 enqueue, immediate, interrupt.` The formatter uses the received string or
 compact JSON for any other value. The mode error takes precedence over an
 unknown session, and nothing is queued or recorded.
+
+## 2026-12-29 amendment: unencodable replies ([#716](https://github.com/intergalactive/galaxy/issues/716))
+
+Every reply path encodes its response through one dispatcher helper. If the
+result or error cannot be encoded, for example because it holds an escaped
+lone surrogate, the request still settles exactly once. The reply becomes
+`-32603` with the catalog's no-details text (SX-009) for the request's
+method, the same text that
+[ADR-0031](0031-sdk-json-rpc-engine.md) uses for an unencodable callback
+result. The original ID is echoed and no `data` is sent. Diagnostics record
+only the failure's type through the bounded delivery-diagnostics sink and a
+`Finalization`/`-32603` rejection; they never include the payload or the
+exception message.
+
+The fallback is a failure in the sense of step 9: the dispatcher discards
+staged notifications and post-response work and does not open event gates.
+The in-flight entry is removed as for any other reply, so the wire ID can be
+reused. A `connect` reply that cannot be encoded is a failed handshake under
+[ADR-0058](0058-connection-token-admission.md): it sends the error but does
+not commit client state or open the token gate. A warm resume whose reply
+cannot be encoded fails before it commits, and the ordinary completion path
+sends the internal error. Notifications are encoded when a handler stages
+them, so a failure there is a handler failure, not a reply failure.

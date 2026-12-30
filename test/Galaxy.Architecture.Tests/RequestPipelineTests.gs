@@ -583,6 +583,61 @@ public class RequestPipelineTests {
         }, diagnostics)
     }
 
+    @Fact
+    public async func UnencodableRetainedReplyBecomesAnInternalErrorAndTheConnectionContinues() Task {
+        let diagnostics = List[RequestRejection]()
+        let release = Signal()
+        var ranPostWork = false
+        let hooks = RequestPipelineHooks{OnRejected: diagnostics.Add}
+        await using let engine = Open([]NativeContractRoute{Route("fixture.unencodable", "server"), Route("fixture.echo", "server")},
+            registry -> {
+                registry.RegisterServer("fixture.unencodable", async (args, _) -> {
+                    let dispatch = RuntimeContext.Dispatch.Current!!
+                    dispatch.NotifyAfterResponse("fixture.notice", args)
+                    dispatch.RunAfterResponse(_ -> {
+                        ranPostWork = true
+                        return Task.CompletedTask
+                    })
+                    await release.Task
+                    // Utf8JsonWriter cannot re-encode an escaped lone surrogate.
+                    return JsonElement.Parse("{\"text\":\"\\ud800\"}")
+                })
+                registry.RegisterServer("fixture.echo", (args, _) -> Task.FromResult(args))
+            }, hooks: hooks)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, timeout: HangLimit)
+        await host.SendAsync(RequestBody("1", "fixture.unencodable", "{\"origin\":\"staged\"}"))
+        release.SetResult()
+        let text = InterfaceStrings.Format("SX-009", []StringSlot{StringSlot("method", "fixture.unencodable")})
+        Error(await host.ReadAsync("internal error reply"), "1", -32603, text)
+
+        // Reusing the wire ID proves the failed request left the in-flight table.
+        await host.SendAsync(RequestBody("1", "fixture.echo", "{\"origin\":\"next\"}"))
+        let next = await host.ReadAsync("next reply")
+        Assert.Equal("1", next.GetProperty("id").GetRawText())
+        Assert.Equal("next", next.GetProperty("result").GetProperty("origin").GetString())
+        Assert.False(host.HasFrame())
+        Assert.False(ranPostWork)
+        Assert.Equal[RequestRejection]([]RequestRejection{RequestRejection(RequestStage.Finalization, -32603)}, diagnostics)
+    }
+
+    @Fact
+    public async func UnencodableDirectReplyBecomesAnInternalError() Task {
+        await using let engine = Open([]NativeContractRoute{Route("fixture.unencodable", "server"), Route("fixture.echo", "server")},
+            registry -> {
+                registry.RegisterServer("fixture.unencodable", (_, _) -> Task.FromResult(JsonElement.Parse("[\"\\udc00\"]")))
+                registry.RegisterServer("fixture.echo", (args, _) -> Task.FromResult(args))
+            })
+        using let connection = engine.OpenConnection()
+        let replies = await PlayAsync(connection, []string{
+            RequestBody("\"a\"", "fixture.unencodable"), RequestBody("\"a\"", "fixture.echo", "{\"origin\":\"next\"}")
+        }).WaitAsync(HangLimit)
+        Assert.Equal(2, replies.Count)
+        let text = InterfaceStrings.Format("SX-009", []StringSlot{StringSlot("method", "fixture.unencodable")})
+        Error(replies[0], "\"a\"", -32603, text)
+        Assert.Equal("next", replies[1].GetProperty("result").GetProperty("origin").GetString())
+    }
+
     @Theory
     @InlineData("inactive", "", -32096)
     @InlineData("token", "token", -32002)

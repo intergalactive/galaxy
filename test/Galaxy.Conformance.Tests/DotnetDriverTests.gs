@@ -148,6 +148,31 @@ public class DotnetDriverTests {
     }
 
     @Fact
+    public async func DefineToolOpProjectsHandlerAndFlags() Task {
+        let options = ChildProcessOptions(Exe("galaxy-conformance-dotnet"))
+        options.Timeout = TimeSpan.FromSeconds(30)
+        options.Arguments.AddRange([]string{"--conformance-protocol", "1"})
+        options.StdinBytes = Encoding.UTF8.GetBytes(
+            "{\"id\":\"tool\",\"op\":\"defineTool\",\"args\":{\"name\":\"lookup\",\"description\":\"Look up\"," +
+            "\"parameters\":{\"type\":\"object\"},\"skipPermission\":true,\"defer\":\"never\",\"handler\":{\"return\":\"x\"}}}\n" +
+            "{\"id\":\"plain\",\"op\":\"defineTool\",\"args\":{\"name\":\"routed\"}}\n" +
+            "{\"id\":\"bad\",\"op\":\"defineTool\",\"args\":{\"name\":\"bad name\"}}\n")
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.True(!result.TimedOut && result.ExitCode == 0, result.StderrUtf8)
+        let lines = result.StdoutUtf8.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        Assert.Equal(3, lines.Length)
+        let tool = SuiteJson.Parse(lines[0]).GetProperty("value")
+        Assert.Equal("{\"name\":\"lookup\",\"description\":\"Look up\",\"parameters\":{\"type\":\"object\"}," +
+            "\"skipPermission\":true,\"defer\":\"never\",\"hasHandler\":true}", tool.GetRawText())
+        let plain = SuiteJson.Parse(lines[1]).GetProperty("value")
+        Assert.Equal("{\"name\":\"routed\",\"description\":\"\",\"parameters\":{\"type\":\"object\"},\"hasHandler\":false}",
+            plain.GetRawText())
+        let error = SuiteJson.Parse(lines[2])
+        Assert.Equal("error", SuiteJson.Text(error, "kind"))
+        Assert.Contains("Tool names must be non-empty", SuiteJson.Text(error, "message"), StringComparison.Ordinal)
+    }
+
+    @Fact
     public async func UnregisteredSdkOperationFailsTheRunner() Task {
         let scenario = SuiteJson.Parse("{\"id\":\"options-101\",\"title\":\"no fake SDK\",\"tier\":\"wire\"," +
             "\"steps\":[{\"op\":\"client.resumeSession\",\"args\":{\"as\":\"session\"}}]}")

@@ -6,16 +6,17 @@ import System
 import System.Collections.Generic
 import System.Text.Json
 import System.Text.Json.Nodes
+import Microsoft.Extensions.AI
 import Xunit
 
 public class SdkSessionConfigurationTests {
     @Fact
     public func RoundTripsCallerConfigurationThroughGeneratedDtos() {
-        using let tool = JsonDocument.Parse("{\"name\":\"inspect\",\"description\":\"Test tool\"}")
+        let tool = AIFunctionFactory.CreateDeclaration("inspect", "Test tool", JsonElement.Parse("{\"type\":\"object\"}"))
         let onEvent Action[SessionEvent] = _ -> { }
         let config = SessionConfig{
             Model: "selected", SessionId: "caller-id", WorkingDirectory: "/workspace",
-            Tools: []JsonElement{tool.RootElement}, AvailableTools: []string{"custom:*"},
+            Tools: []AIFunctionDeclaration{tool}, AvailableTools: []string{"custom:*"},
             ExcludedTools: []string{"custom:other"}, Streaming: false, IncludeSubAgentStreamingEvents: false,
             SystemMessage: SystemMessageConfig{Mode: SystemMessageMode.Append, Content: "Extra"},
             Provider: Galaxy.Sdk.ProviderConfig{
@@ -141,7 +142,7 @@ public class SdkSessionConfigurationTests {
 
     @Fact
     public func RetainsOnlySuppliedResupplyFieldsAndIsolatedCopies() {
-        let tools = []JsonElement{JsonElement.Parse("{\"name\":\"one\"}")}
+        let tools = []AIFunctionDeclaration{AIFunctionFactory.CreateDeclaration("one", nil, JsonElement.Parse("{}"))}
         let allowed = []string{"custom:*"}
         let excluded = []string{"custom:deprecated"}
         let headers = Dictionary[string, string]{["X-Test"] = "original"}
@@ -154,7 +155,7 @@ public class SdkSessionConfigurationTests {
             SystemMessage: message, Provider: Galaxy.Sdk.ProviderConfig{BaseUrl: "https://example.test", Headers: headers}
         }
         let captured = SdkSessionConfiguration(config)
-        tools[0] = JsonElement.Parse("{\"name\":\"two\"}")
+        tools[0] = AIFunctionFactory.CreateDeclaration("two", nil, JsonElement.Parse("{}"))
         allowed[0] = "builtin:*"
         excluded[0] = "custom:one"
         headers["X-Test"] = "changed"
@@ -164,7 +165,7 @@ public class SdkSessionConfigurationTests {
         let fetched = captured.CreateParameters()
         fetched.AvailableTools!!.Clear()
         let retained = Serialize(captured.ResupplyParameters())
-        Assert.Equal("{\"availableTools\":[\"custom:*\"],\"excludedTools\":[\"custom:deprecated\"],\"tools\":[{\"name\":\"one\"}],\"model\":\"model\"," +
+        Assert.Equal("{\"availableTools\":[\"custom:*\"],\"excludedTools\":[\"custom:deprecated\"],\"tools\":[{\"name\":\"one\",\"description\":\"\",\"parameters\":{},\"hasHandler\":false}],\"model\":\"model\"," +
             "\"provider\":{\"baseUrl\":\"https://example.test\",\"headers\":{\"X-Test\":\"original\"}}," +
             "\"systemMessage\":{\"content\":\"original\"},\"streaming\":false,\"includeSubAgentStreamingEvents\":true}", retained.GetRawText())
         Assert.Same(onEvent, captured.OnEvent)

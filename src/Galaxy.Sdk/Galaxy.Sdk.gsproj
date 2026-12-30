@@ -29,6 +29,8 @@
     <Compile Include="../Shared/JsonStringCodeUnits.gs" Link="Rpc/JsonStringCodeUnits.gs" />
     <Compile Include="../Shared/WindowsArgumentEscaper.gs" Link="Connection/WindowsArgumentEscaper.gs" />
     <Compile Include="../Shared/WindowsProcessStructures.gs" Link="Connection/WindowsProcessStructures.gs" />
+    <Compile Include="../Galaxy.Contracts/ExperimentalAttribute.Portable.gs" Link="ExperimentalAttribute.Portable.gs"
+             Condition="'$(TargetFramework)' == 'netstandard2.0'" />
     <ProjectReference Include="../Galaxy.Base/Galaxy.Base.gsproj" />
     <ProjectReference Include="../Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj" />
     <ProjectReference Include="../Galaxy.Contracts/Galaxy.Contracts.gsproj" />

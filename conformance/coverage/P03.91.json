@@ -1,0 +1,36 @@
+{
+  "16a-U028@P03": [
+    "callbacks-002",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.CreateDeclaresToolsAndAppliesDefaultAvailableToolsWithHandlersLive",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.SessionAvailableToolsWinOverClientDefault"
+  ],
+  "16a-U039": [
+    "callbacks-002",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.CompletedEventAbortsHandlerAndSuppressesLateResult",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.ConvertsMcpCallToolResult",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.CreateDeclaresToolsAndAppliesDefaultAvailableToolsWithHandlersLive",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.EmptyExceptionMessageAnswersErrorText",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.FailedErrorDeliveryRetriesOnceThenSwallows",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.InvocationBindsContextAndApplyPatchStringSchemaInput",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.NormalizesResultsAndContent",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.NullResultAnswersEmptyStringAndDuplicateRequestRunsOnce",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.SetToolsIsSerializedAndRequiresFeatureAndConnection",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.ToolSearchOverrideReceivesCurrentToolMetadata"
+  ],
+  "16b-U034": [
+    "callbacks-002",
+    "xunit:Galaxy.Conformance.Tests.DotnetDriverTests.DefineToolOpProjectsHandlerAndFlags",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.CreateDeclaresToolsAndAppliesDefaultAvailableToolsWithHandlersLive",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.InvocationBindsContextAndApplyPatchStringSchemaInput",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.OnFiltersByClrTypeAndCallbacksDoNotSeeCreatorActivity"
+  ],
+  "16b-U036@P03": [
+    "callbacks-002",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.CreateDeclaresToolsAndAppliesDefaultAvailableToolsWithHandlersLive",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.DuplicateNamesBadFlagsAndBareWildcardAreRejected",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.InvalidToolNamesAreRejected",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.NullResultAnswersEmptyStringAndDuplicateRequestRunsOnce",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.SetToolsIsSerializedAndRequiresFeatureAndConnection",
+    "xunit:Galaxy.Sdk.Tests.SdkCustomToolTests.SetToolsWithoutFeatureIsFeatureUnavailable"
+  ]
+}

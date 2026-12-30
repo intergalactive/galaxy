@@ -1,8 +1,11 @@
 package Galaxy.Sdk
 
 import Galaxy.Contracts
+import Microsoft.Extensions.AI
 import System
 import System.Collections.Generic
+import System.Diagnostics
+import System.Diagnostics.CodeAnalysis
 import System.Text.Json
 import System.Threading
 import System.Threading.Channels
@@ -23,6 +26,10 @@ public class GalaxySession {
     private var subscribers []SessionSubscription = Array.Empty[SessionSubscription]()
     private var disconnected int32
     private var creation SessionCreateResult?
+    private let tools SdkSessionTools
+    private let callFeature Func[string, string, JsonElement?, int32, CancellationToken, Task[JsonElement]]?
+    private let setToolsGate SemaphoreSlim = SemaphoreSlim(1, 1)
+    private var toolBroadcasts bool
 
     public let Id string
     public prop Capabilities JsonElement? -> OptionalResult(ReadCreation()?.Capabilities)
@@ -42,13 +49,17 @@ public class GalaxySession {
 
     internal init(id string, eventLog SdkSessionEventLog?, detach Func[CancellationToken, Task]?,
                   onUserInputRequest Func[JsonElement?, CancellationToken, Task[JsonElement]]? = nil,
-                  rpc SdkRpcRequests? = nil) {
+                  rpc SdkRpcRequests? = nil,
+                  callFeature Func[string, string, JsonElement?, int32, CancellationToken, Task[JsonElement]]? = nil) {
         Id = id
         this.eventLog = eventLog
         this.detach = detach
         this.rpc = rpc
+        this.callFeature = callFeature
         OnUserInputRequest = onUserInputRequest
         InvocationCancellation = invocationStop.Token
+        tools = SdkSessionTools(id, rpc, callFeature, eventLog, invocationStop.Token,
+            () -> Interlocked.CompareExchange(ref disconnected, 0, 0) != 0)
         StopSession = StopAdapter(this)
         SdkClientConnection.Observe(ConsumeAsync())
     }
@@ -87,7 +98,57 @@ public class GalaxySession {
         // Only nonblocking SDK state updates belong in start; work runs independently.
         lock gate {
             RequireConnected()
-            broadcasts.Add(eventType, SessionBroadcast(start, work))
+            broadcasts.Add(eventType, SessionBroadcast(start, work, nil))
+        }
+    }
+
+    // Experimental like session.tools.set. Calls are queued; handlers change only after the runtime accepts the set.
+    @Experimental("GALAXY0001")
+    public async func SetToolsAsync(tools IReadOnlyList[AIFunctionDeclaration],
+                                    cancellationToken CancellationToken = default(CancellationToken)) Task {
+        if tools == nil { throw ArgumentNullException(nameof(tools)) }
+        let declarations = SdkToolDeclarations.Serialize(tools, nameof(tools))!!
+        let handlers = SdkToolDeclarations.Handlers(tools)
+        let payload = JsonSerializer.SerializeToElement(SessionToolsSetParams{SessionId: Id, Tools: declarations},
+            RpcJsonContext.Default.SessionToolsSetParams)
+        await setToolsGate.WaitAsync(cancellationToken).ConfigureAwait(false)
+        try {
+            guard let call = callFeature else { throw InvalidOperationException("The SDK session is disconnected.") }
+            if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 {
+                throw InvalidOperationException("The SDK session is disconnected.")
+            }
+            if handlers.Count != 0 { RegisterToolBroadcasts() }
+            this.tools.BeginSet(handlers)
+            var applied = false
+            try {
+                // No client timeout: a cancellation after the request is sent only forwards $/cancelRequest,
+                // and the runtime's reply decides the swap.
+                let _ = await call.Invoke("session.tools", "session.tools.set", payload, Timeout.Infinite, cancellationToken)
+                    .ConfigureAwait(false)
+                applied = true
+            } finally {
+                this.tools.CompleteSet(applied)
+            }
+        } finally {
+            let _ = setToolsGate.Release()
+        }
+    }
+
+    internal func InstallTools(handlers Dictionary[string, AIFunction]) Dictionary[string, AIFunction] {
+        if handlers.Count != 0 { RegisterToolBroadcasts() }
+        return tools.Replace(handlers)
+    }
+
+    private func RegisterToolBroadcasts() {
+        lock gate {
+            RequireConnected()
+            if !toolBroadcasts {
+                // The claim runs at enqueue, under the gate, so deduplication and cancellation follow event order.
+                broadcasts.Add("external_tool.requested", SessionBroadcast(nil, nil, tools.Claim))
+                broadcasts.Add("external_tool.completed", SessionBroadcast(tools.MarkCompleted,
+                    (event SessionEvent, _ CancellationToken) -> tools.CancelCompleted(event), nil))
+                toolBroadcasts = true
+            }
         }
     }
 
@@ -148,6 +209,8 @@ public class GalaxySession {
         let reader = subscriberQueue.Reader
         while await reader.WaitToReadAsync().ConfigureAwait(false) {
             while reader.TryRead(out let delivery) {
+                // Subscribers must not inherit the trace of whoever constructed the session.
+                Activity.Current = nil
                 if Interlocked.CompareExchange(ref disconnected, 0, 0) == 0 { Deliver(delivery) }
             }
         }
@@ -163,9 +226,18 @@ public class GalaxySession {
     }
 
     private func StartBroadcast(broadcast SessionBroadcast, event SessionEvent) {
+        if let claim = broadcast.Claim {
+            var claimed Func[CancellationToken, Task]? = nil
+            try { claimed = claim.Invoke(event) }
+            catch (error Exception) { eventLog?.ReportBroadcastStartError(event.Type, error) }
+            if let owned = claimed {
+                SdkClientConnection.Observe(Task.Run(() -> RunBroadcastAsync((_, token) -> owned.Invoke(token), event)))
+            }
+            return
+        }
         try { broadcast.Start?.Invoke(event) }
         catch (error Exception) { eventLog?.ReportBroadcastStartError(event.Type, error) }
-        SdkClientConnection.Observe(Task.Run(() -> RunBroadcastAsync(broadcast.Work, event)))
+        SdkClientConnection.Observe(Task.Run(() -> RunBroadcastAsync(broadcast.Work!!, event)))
     }
 
     private func InvokeSubscribers(delivery SessionDelivery, wildcard bool) {
@@ -235,7 +307,8 @@ public class GalaxySession {
         }
     }
 
-    private data class SessionBroadcast(Start Action[SessionEvent]?, Work Func[SessionEvent, CancellationToken, Task]) { }
+    private data class SessionBroadcast(Start Action[SessionEvent]?, Work Func[SessionEvent, CancellationToken, Task]?,
+                                        Claim Func[SessionEvent, Func[CancellationToken, Task]?]?) { }
 
     private data class SessionDelivery(Event SessionEvent, Subscribers []SessionSubscription,
                                        Matched []SdkSessionWait, Failure GalaxySessionException?) { }

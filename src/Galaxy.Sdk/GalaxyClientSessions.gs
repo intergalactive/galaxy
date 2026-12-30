@@ -37,8 +37,10 @@ public partial class GalaxyClient {
         lock gate {
             rpc = InitializationRpc(expectedGeneration)
             let _ = sessions.TryGetValue(id, out prior)
-            session = GalaxySession(id, sessionEventLog, nil, supplied.OnUserInputRequest, rpc)
+            session = GalaxySession(id, sessionEventLog, nil, supplied.OnUserInputRequest, rpc, FeatureCall())
             if let subscriber = supplied.OnEvent { let _ = session.On[SessionEvent](subscriber) }
+            // Handlers are live before session.create, so the earliest external_tool.requested finds them.
+            let _ = session.InstallTools(supplied.ToolHandlers())
             sessions[id] = session
         }
         var restoredOnSettlement bool? = nil

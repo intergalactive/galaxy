@@ -2,6 +2,7 @@ package Galaxy.Sdk
 
 import Galaxy.Base.Strings
 import Galaxy.Contracts
+import Microsoft.Extensions.AI
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -15,6 +16,7 @@ internal sealed class SdkSessionConfiguration {
     internal let RequestedId string?
     internal let OnEvent Action[SessionEvent]?
     internal let OnUserInputRequest Func[JsonElement?, CancellationToken, Task[JsonElement]]?
+    private let handlers Dictionary[string, AIFunction]
 
     internal init(config SessionConfig, defaults GalaxyClientOptions? = nil) {
         if config == nil { throw ArgumentNullException(nameof(config)) }
@@ -32,7 +34,7 @@ internal sealed class SdkSessionConfiguration {
         let wire = SessionCreateParams{
             Model: model,
             SessionId: config.WireSessionId,
-            Tools: CopyTools(config.Tools),
+            Tools: SdkToolDeclarations.Serialize(config.Tools, nameof(SessionConfig.Tools)),
             AvailableTools: if available != nil { List[string](available) } else { nil },
             ExcludedTools: if let excluded = config.ExcludedTools { List[string](excluded) } else { nil },
             SystemMessage: config.SystemMessage?.ToWire(),
@@ -54,7 +56,10 @@ internal sealed class SdkSessionConfiguration {
         }
         OnEvent = config.OnEvent
         OnUserInputRequest = config.OnUserInputRequest
+        handlers = SdkToolDeclarations.Handlers(config.Tools)
     }
+
+    internal func ToolHandlers() Dictionary[string, AIFunction] -> Dictionary[string, AIFunction](handlers, StringComparer.Ordinal)
 
     private func RequireStable() {
         let fields = List[string]()
@@ -138,18 +143,6 @@ internal sealed class SdkSessionConfiguration {
             if patterns != nil && patterns.Contains("*") {
                 throw ArgumentException("Use builtin:*, mcp:* or custom:* instead of the bare * tool pattern.", parameter)
             }
-        }
-
-        private func CopyTools(tools IReadOnlyList[JsonElement]?) List[JsonElement]? {
-            if tools == nil { return nil }
-            let result = List[JsonElement](tools.Count)
-            for tool in tools {
-                if tool.ValueKind != JsonValueKind.Object {
-                    throw ArgumentException("Tool declarations must be JSON objects.", nameof(SessionConfig.Tools))
-                }
-                result.Add(tool)
-            }
-            return result
         }
     }
 }

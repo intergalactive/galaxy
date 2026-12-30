@@ -89,6 +89,43 @@ class ScheduledFailureTests(unittest.TestCase):
         _, [(_, payload)] = self.report()
         self.assertIn("First error:\n\n    FAIL: report file was not created\n", payload["body"])
 
+    def test_msbuild_count_summaries_do_not_become_the_first_error(self):
+        summary = ("Build FAILED.\n\n    0 Warning(s)\n2026-01-01T00:00:00.0000000Z     0 Error(s)\n\n"
+                   "Time Elapsed 00:00:12.34\n")
+        markers = set()
+        for error in ("FAIL: report file was not created", "error MSB4018: The \"Bench\" task failed unexpectedly."):
+            with self.subTest(error=error):
+                self.logs["13"] = f"{summary}{error}\n##[error]Process completed with exit code 1."
+                _, [(_, payload)] = self.report()
+                self.assertIn(f"First error:\n\n    {error}\n", payload["body"])
+                markers.add(payload["body"].splitlines()[0])
+        self.assertEqual(2, len(markers))
+
+        self.logs["15"] = f"Build succeeded.\n    3 Warning(s)\n{summary}##[error]Process completed with exit code 1."
+        self.jobs.append({"id": 15, "name": "Run benchmarks / macOS", "conclusion": "failure",
+                          "steps": [{"name": "Build fixture", "conclusion": "failure"}]})
+        self.assertIn("First error:\n\n    Step failed: Build fixture\n", self.report()[1][1][1]["body"])
+
+    def test_msbuild_compiler_error_beats_its_count_summary(self):
+        error = "Program.cs(3,1): error CS1234: Unexpected token [/src/App.csproj]"
+        self.logs["13"] = f"    0 Warning(s)\n    1 Error(s)\n{error}\nBuild FAILED.\n"
+        _, [(_, payload)] = self.report()
+        self.assertIn(f"First error:\n\n    {error}\n", payload["body"])
+
+    def test_all_passed_test_summary_does_not_beat_a_later_failure(self):
+        failure = "Galaxy.Tests.ConnectionTests.Connection129IsClosedWithoutBytes [FAIL]"
+        failed = "Failed!  - Failed:     2, Passed:   377, Skipped:     0, Total:   379 - Galaxy.Tests.dll"
+        for summary in ("Passed!  - Failed:     0, Passed:   379, Skipped:     0, Total:   379, "
+                        "Duration: 2 s - Galaxy.Architecture.Tests.dll (net10.0)",
+                        "Passed! - Failed: 0, Passed: 12, Skipped: 0, Total: 12 - Galaxy.Tests.dll"):
+            with self.subTest(summary=summary):
+                self.logs["13"] = f"{summary}\n{failure}\n{failed}\n"
+                _, [(_, payload)] = self.report()
+                self.assertIn(f"First error:\n\n    {failure}\n", payload["body"])
+        self.logs["13"] = f"{failed}\n"
+        _, [(_, payload)] = self.report()
+        self.assertIn(f"First error:\n\n    {failed}\n", payload["body"])
+
     def test_spikecheck_fingerprints_use_errors_instead_of_the_summary(self):
         headline = "galaxy-spikecheck: runners='./ci/runners.md', verdicts=11, results=8, errors=1."
         markers = set()

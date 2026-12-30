@@ -40,6 +40,8 @@ SUMMARY_FIELD = r"""[a-z][\w-]*=(?:'[^']*'|"[^"]*"|[^,\s]+)"""
 TOOL_SUMMARY = re.compile(rf"{SUMMARY_FIELD}(?:,\s*{SUMMARY_FIELD})+\.?", re.I)
 LOG_NOISE = re.compile(r"^(?:error:\s*)?(?:Process completed with exit code -?\d+\b|"
                        r"dotnet-install(?:\.sh)?:|(?:download\s+)?progress:|##\[(?:group|endgroup|debug)\])", re.I)
+MSBUILD_SUMMARY = re.compile(r"\d+\s+(?:Warning|Error)\(s\)|Build (?:succeeded|FAILED)\.?|Time Elapsed\b.*", re.I)
+PASSED_TEST_SUMMARY = re.compile(r"Passed!\s*-\s*Failed:\s*0+\s*,.*")
 VOLATILE_NUMBER = re.compile(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])")
 
 
@@ -48,7 +50,8 @@ def job_error(job, log):
     tool_errors, errors, tool_messages = [], [], []
     for line in lines:
         text = line.removeprefix("##[error]").strip()
-        if not text or LOG_NOISE.match(text):
+        if not text or LOG_NOISE.match(text) or MSBUILD_SUMMARY.fullmatch(text) \
+                or PASSED_TEST_SUMMARY.fullmatch(text):
             continue
         tool = TOOL_DIAGNOSTIC.match(text)
         if tool and TOOL_SUMMARY.fullmatch(tool[1]):

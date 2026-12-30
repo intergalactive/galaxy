@@ -292,12 +292,12 @@ public class ShellManagerTests {
         let manager = Manager(BindRecorded(router), clock)
         let execution = await manager.StartAsync("pending", AppContext.BaseDirectory, Empty(), token)
         await stream.Reading.Task.WaitAsync(token)
-        Assert.Equal(TimeSpan.FromSeconds(5), await clock.Armed.Task.WaitAsync(token))
-        clock.Advance(TimeSpan.FromSeconds(4))
+        Assert.Equal(TimeSpan.FromMilliseconds(500), await clock.Armed.Task.WaitAsync(token))
+        clock.Advance(TimeSpan.FromMilliseconds(400))
         Assert.False(execution.Done.Task.IsCompleted)
         Assert.False(process.Disposing.Task.IsCompleted)
         if drainCompletes { stream.Released.SetResult(0) }
-        else { clock.Advance(TimeSpan.FromSeconds(1)) }
+        else { clock.Advance(TimeSpan.FromMilliseconds(100)) }
         await process.Disposing.Task.WaitAsync(token)
         if cleanupFails {
             Assert.Same(cleanupError, await Assert.ThrowsAsync[IOException](() -> execution.Done.Task.WaitAsync(token)))
@@ -310,10 +310,11 @@ public class ShellManagerTests {
         let (_, snapshot, output) = manager.Inspect(execution.ShellId)
         let state = snapshot!!
         Assert.Equal(0, state.ExitCode)
-        Assert.Equal(if drainCompletes { ShellStatus.Completed } else { ShellStatus.Failed }, state.Status)
+        // A drain that reaches its deadline still reports the exit code; only failed cleanup is an error.
+        Assert.Equal(if cleanupFails { ShellStatus.Failed } else { ShellStatus.Completed }, state.Status)
         if drainCompletes { Assert.Equal("buffered output", Assert.Single(output)) }
         else { Assert.Empty(output) }
-        Assert.Equal(if drainCompletes { ShellShutdownKind.Completed } else { ShellShutdownKind.Error },
+        Assert.Equal(if cleanupFails { ShellShutdownKind.Error } else { ShellShutdownKind.Completed },
             Assert.Single(manager.Shutdowns()).Reason)
     }
 
@@ -601,16 +602,16 @@ public class ShellManagerTests {
         let path = ShellResolver.FindPowerShell(probe)
         // The manager reuses this verification instead of probing pwsh a second time.
         let resolver = ShellResolver()
-        if !OperatingSystem.IsWindows() {
+        {
             using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
             var available = path != nil
             if available {
                 try {
                     let _ = await resolver.PowerShellAsync(Local(), path, AppContext.BaseDirectory, probe,
                         TimeProvider.System, watchdog.Token)
-                } catch (PowerShellUnavailableException) { available = false }
+                } catch (PowerShellUnavailableException) when !OperatingSystem.IsWindows() { available = false }
             }
-            Skip.If(!available, "PowerShell 7 (pwsh) is not on PATH.")
+            if !OperatingSystem.IsWindows() { Skip.If(!available, "PowerShell 7 (pwsh) is not on PATH.") }
         }
         Assert.NotNull(path)
         File.WriteAllText(temp.ChildPath("listed.txt"), "")
@@ -624,9 +625,10 @@ public class ShellManagerTests {
             ("Write-Output 'before throw'; throw 'wrapper café'", 1, []string{"before throw"})}
         try {
             for (command, code, output) in cases {
-                using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
-                let execution = await manager.StartAsync(command, temp.Path, env, watchdog.Token, id: "native")
-                await execution.Done.Task.WaitAsync(watchdog.Token)
+                using let launching = CancellationTokenSource(TestWatchdog.Timeout)
+                let execution = await manager.StartAsync(command, temp.Path, env, launching.Token, id: "native")
+                using let running = CancellationTokenSource(TestWatchdog.Timeout)
+                await execution.Done.Task.WaitAsync(running.Token)
                 let (_, state, lines) = manager.Inspect("native")
                 Assert.Equal(code, state!!.ExitCode)
                 // Output interleaves stdout and stderr; the thrown message is the only stderr line.
@@ -664,13 +666,13 @@ public class ShellManagerTests {
     }
 
     shared {
-        private func Manager(target BoundExecutionTarget, clock TimeProvider) ShellManager ->
+        internal func Manager(target BoundExecutionTarget, clock TimeProvider) ShellManager ->
             ShellManager(_ -> target, ShellResolver(), EnvironmentKnobRegistry.Process, clock, ShellKind.Bash)
 
-        private func Local() BoundExecutionTarget ->
+        internal func Local() BoundExecutionTarget ->
             ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionTests.LocalLaunchers()).Bind(ExecutionPlacement.Workspace)
 
-        private func Recorded(target RecordingExecutionTarget) BoundExecutionTarget -> BindRecorded(RecordedRouter(target))
+        internal func Recorded(target RecordingExecutionTarget) BoundExecutionTarget -> BindRecorded(RecordedRouter(target))
 
         private func RecordedRouter(target RecordingExecutionTarget) ExecutionRouter {
             let registry = SeamRegistry()
@@ -689,7 +691,7 @@ public class ShellManagerTests {
             router.Bind(ExecutionPlacement.Workspace,
                 ExecutionTargetDescriptor("container", "test-engine", container, workdir: "/work"))
 
-        private func Empty() ImmutableArray[KeyValuePair[string, string]] -> ImmutableArray[KeyValuePair[string, string]].Empty
+        internal func Empty() ImmutableArray[KeyValuePair[string, string]] -> ImmutableArray[KeyValuePair[string, string]].Empty
 
         private func NativeEnvironment() ImmutableArray[KeyValuePair[string, string]] {
             if OperatingSystem.IsWindows() { return WindowsEnvironment() }
@@ -769,10 +771,12 @@ internal sealed class ShellDrainClock : TimeProvider {
 
     internal func Advance(delta TimeSpan) -> inner.Advance(delta)
     public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+    public override func GetTimestamp() int64 -> inner.GetTimestamp()
+    public override prop TimestampFrequency int64 { get -> inner.TimestampFrequency }
 
     public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
         let timer = inner.CreateTimer(callback, state, dueTime, period)
-        let _ = Armed.TrySetResult(dueTime)
+        if dueTime == ShellManager.DrainGrace { let _ = Armed.TrySetResult(dueTime) }
         return timer
     }
 }

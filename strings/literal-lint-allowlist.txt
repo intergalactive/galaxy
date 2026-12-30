@@ -33,3 +33,6 @@ Galaxy.Base "Parse error"
 Galaxy.Base "required"
 Galaxy.Runtime.Core "required"
 Galaxy.Sdk "required"
+
+# The child environment value POWERSHELL_UPDATECHECK=Off is protocol data for pwsh.
+Galaxy.Runtime.Core "Off"

@@ -370,12 +370,12 @@ internal class RedactionPass {
             literalHits List[RegisteredMatch]? = nil, offset int64 = 0, preceding char = char(0),
             proxyText string? = nil, proxyOffset int32 = 0, scanTokens bool = true,
             additional MatcherSnapshot? = nil, omit IReadOnlyList[RegisteredMatch]? = nil,
-            segment Action[string, int32, int32, bool]? = nil) string {
+            segment Action[string, int32, int32, bool]? = nil, finalInput bool = true) string {
         cut = boundary
         atInputStart = offset == 0
         beforeWindow = preceding
         inputLength = text.Length
-        finalWindow = cut == inputLength
+        finalWindow = finalInput && cut == inputLength
         tokenStop = cut + Math.Min(inputLength - cut, TokenLookahead)
         budget = limit
         matches.Clear()

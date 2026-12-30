@@ -43,11 +43,11 @@ internal class ToolSchemas {
                     let currentResource = if Keyword(value, "$$id") is JsonElement id && id.ValueKind == JsonValueKind.String &&
                                              !id.ValueEquals("") { path } else { resource }
                     if Keyword(value, "$$ref") is JsonElement reference && reference.ValueKind == JsonValueKind.String {
-                        let text = reference.GetString()!!
+                        let text = StringToken(reference)
                         if text.StartsWith("#", StringComparison.Ordinal) { references.Add(SchemaFragment(currentResource, text)) }
                     }
                     if Keyword(value, "$$anchor") is JsonElement anchor && anchor.ValueKind == JsonValueKind.String {
-                        let _ = anchors.Add(SchemaFragment(currentResource, anchor.GetString()!!))
+                        let _ = anchors.Add(SchemaFragment(currentResource, StringToken(anchor)))
                     }
                     writer.WriteStartObject()
                     for property in value.EnumerateObject() {
@@ -125,6 +125,14 @@ internal class ToolSchemas {
 
         private func KeywordName(property JsonProperty) string? {
             try { return property.Name } catch (InvalidOperationException) { return nil }
+        }
+
+        // Like PointerKey, a value with an escaped lone surrogate is compared by its escaped source text.
+        private func StringToken(value JsonElement) string {
+            try { return value.GetString()!! } catch (InvalidOperationException) {
+                let raw = value.GetRawText()
+                return raw.Substring(1, raw.Length - 2)
+            }
         }
 
         private func PointerKey(item JsonProperty, raw string) string {

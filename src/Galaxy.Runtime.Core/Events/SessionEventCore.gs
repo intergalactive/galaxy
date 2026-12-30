@@ -6,6 +6,7 @@ import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Base.Tools
 import Galaxy.Contracts
+import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
@@ -481,8 +482,7 @@ internal class SessionEventCore : IDisposable {
                     announced = announced || refreshed == revision
                 }
                 let projected = if tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() != 0 { tools } else { default(JsonElement) }
-                let changed = previous.ValueKind != projected.ValueKind ||
-                    (projected.ValueKind != JsonValueKind.Undefined && !JsonElement.DeepEquals(previous, projected))
+                let changed = !OpaqueJsonEquality.Same(previous, projected)
                 let snapshot = if !changed { previous } else if projected.ValueKind == JsonValueKind.Array { projected.Clone() }
                     else { projected }
                 core.lastRequestTools[model] = (snapshot, revision)
@@ -550,6 +550,12 @@ internal class SessionEventCore : IDisposable {
         if sessionId != key.Id { throw EventEmissionException("Event session id does not match its owner.") }
         using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
         return await EmitAdmittedAsync(emission, token, receipt).ConfigureAwait(false)
+    }
+
+    internal async func TryPublishAsync(sessionId string, emission EventEmission, token CancellationToken) Task {
+        if let emitted = await TryEmitAsync(sessionId, emission, token).ConfigureAwait(false) {
+            await emitted.Publication.ConfigureAwait(false)
+        }
     }
 
     internal async func CommitAbortAsync(reason string, claim Func[bool], cancel Action[RecordedSessionEvent],

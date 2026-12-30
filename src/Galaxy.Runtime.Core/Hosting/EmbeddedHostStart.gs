@@ -66,7 +66,7 @@ internal shared class EmbeddedHostStart {
                             launchers = ExecutionLaunchers(helper, unixPipeDirectory: pipeDirectory)
                         }
                         result = StartValidated(process, launch, overrides, options, stderr, knobs, clock, windows,
-                            standalone, connectionToken, launchers)
+                            standalone, connectionToken, launchers, runtimeModulePath)
                     } catch (error Exception) {
                         if !standalone { ReportFailure(process, stderr, SafeSlot(process, error.Message)) }
                     }
@@ -140,7 +140,7 @@ internal shared class EmbeddedHostStart {
     internal func StartValidated(process ProcessScope, launch LaunchConfiguration, overrides IReadOnlyDictionary[string, string],
                                 options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
                                 windows bool, standalone bool, connectionToken ConnectionToken?,
-                                executionLaunchers ExecutionLaunchers?) uint32 {
+                                executionLaunchers ExecutionLaunchers?, runtimeModulePath string? = nil) uint32 {
         let startupEnvironment = if standalone { launch.StartupEnvironmentOverlay } else { nil }
         let (environment, startupProxy) = FetchStartupEnvironment.Capture(knobs, overrides, windows, startupEnvironment)
         let captureProviderProxy Func[FetchProxyEnvironment]? =
@@ -155,7 +155,7 @@ internal shared class EmbeddedHostStart {
         var fileFailure Exception? = nil
         let engine = process.OpenEngine(launch, clock: clock, environment: environment, runtimeInstanceId: Guid.NewGuid(),
             prepared: settings, connectionToken: connectionToken, captureProviderProxy: captureProviderProxy, startupProxy: startupProxy,
-            knobs: knobs, executionLaunchers: executionLaunchers,
+            knobs: knobs, executionLaunchers: executionLaunchers, runtimeModulePath: runtimeModulePath,
             completeLaunch: started -> {
                 started.OwnedStderr = logging.RegisterStderr(stderr)
                 let (effective, failure, published) = logging.CommitHostLogging(requested, data, knobs, clock)
@@ -179,6 +179,7 @@ internal shared class EmbeddedHostStart {
                 effectiveLaunch.ReplayIndex = launch.ReplayIndex
                 effectiveLaunch.IgnoredSessionIdleTimeout = launch.IgnoredSessionIdleTimeout
                 effectiveLaunch.ModelFamily = launch.ModelFamily
+                effectiveLaunch.BundledBinaryRoot = launch.BundledBinaryRoot
                 return effectiveLaunch
             })
         if fileFailure != nil {

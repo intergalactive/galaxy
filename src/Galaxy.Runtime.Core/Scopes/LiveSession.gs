@@ -149,8 +149,7 @@ internal sealed class SessionToolState {
         ExternalReplacementTools = updated.Inputs?.ExternalTools ?? ImmutableArray[SessionTool].Empty
         let previous = current.Inputs?.ExternalDefinitions ?? default(JsonElement)
         let replacement = updated.Inputs?.ExternalDefinitions ?? default(JsonElement)
-        return previous.ValueKind != replacement.ValueKind ||
-            (previous.ValueKind != JsonValueKind.Undefined && !JsonElement.DeepEquals(previous, replacement))
+        return !OpaqueJsonEquality.Same(previous, replacement)
     }
 
     internal func PlanExternalLocked(current SessionToolConfiguration, owner ConnectionScope, definitions ImmutableArray[SessionTool])
@@ -522,7 +521,13 @@ internal sealed class LiveSession : IDisposable {
             let target = if WorkingDirectory.Workspace.TryGet(out let workspace) { workspace.TargetForPath(path) } else { nil }
             return engine.Execution.Bind(ExecutionPlacement.Workspace, target)
         }, engine.Process.ShellResolution, engine.Knobs,
-            engine.Clock, ShellOptions.PlatformShell)
+            engine.Clock, ShellOptions.PlatformShell, ShellSessionContext(session.NativeId, engine.Process.Redaction,
+                session.LocalContext?.StatePath, RipgrepDirectory: engine.RipgrepDirectory,
+                Warn: (warning string) -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.Shell", warning, clock: engine.Clock),
+                Publish: (emission EventEmission) -> Conversation.TryPublishAsync(key.Id, emission, CancellationToken.None),
+                EnsureState: () -> {
+                    if let context = session.LocalContext { engine.SessionStateFiles?.EnsureDirectory(context) }
+                }))
         Services = SessionServicesState(session.HostEvents, session.Tasks, shells)
         LifecycleFlags = SessionLifecycleState(session)
     }

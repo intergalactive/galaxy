@@ -438,13 +438,17 @@ public class SessionKernelTests {
             "{\"sessionId\":\"shell-child\",\"shellToolProcessFlags\":[]}"), token, creator: parent)
         let child = engine.FindSession("shell-child")!!
         Assert.Same(manager, child.Route!!.Services.Shells)
-        await child.DisposeAsync()
 
         let variables = ImmutableArray[KeyValuePair[string, string]].Empty
-        let command = "case $$- in *f*) exit 7;; *) exit 0;; esac"
-        let first = await manager.StartAsync(command, directory.Path, variables, token)
+        let command = "echo \"$$GALAXY_AGENT_SESSION_ID\"; case $$- in *f*) exit 7;; *) exit 0;; esac"
+        let first = await child.Route!!.Services.Shells.StartAsync(command, directory.Path, variables, token,
+            toolCallId: "child-shell-call", agentId: "shell-child")
         await first.Done.Task.WaitAsync(token)
         Assert.Equal(7, first.State.ExitCode)
+        Assert.Equal("shell-owner\n", first.Output.Output)
+        let childOutput = Assert.Single(parent.Route!!.Events.TailEphemeral(), record -> record.Type == "tool.shell_output")
+        Assert.Equal("shell-child", childOutput.AgentId)
+        await child.DisposeAsync()
         let _ = await SessionResume.ResumeAsync(connection, JsonElement.Parse(
             "{\"sessionId\":\"shell-owner\",\"disableResume\":true,\"shellToolProcessFlags\":[]}"), token)
         let existing = await manager.StartAsync(command, directory.Path, variables, token, id: first.ShellId)
@@ -454,6 +458,60 @@ public class SessionKernelTests {
         Assert.Equal(0, newShell.State.ExitCode)
         await parent.DisposeAsync()
         let _ = await Assert.ThrowsAsync[ObjectDisposedException](() -> manager.StartAsync(command, directory.Path, variables, token))
+    }
+
+    @OsFact(TestOs.Unix, "Uses the native Bash executable.")
+    public async func ShellOutputIsPublishedAsEphemeralSessionEvents() Task {
+        using let directory = TestTempDirectory("shell-events")
+        using let deadline = CancellationTokenSource(watchdog)
+        let token = deadline.Token
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine()))
+        await using let engine = process.OpenEngine(LaunchConfiguration(), executionLaunchers: ExecutionTests.LocalLaunchers())
+        using let connection = engine.OpenConnection(authenticated: true)
+        connection.RecordClient(nil, false, true)
+        let cwd = JsonEncodedText.Encode(directory.Path).ToString()
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"shell-events\",\"availableTools\":[],\"workingDirectory\":\"$cwd\"}")
+        let route = engine.FindSession("shell-events")!!.Route!!
+        let durable = route.Events.DurableEventCount()
+        let execution = await route.Services.Shells.StartAsync("echo out; echo err >&2", directory.Path,
+            ImmutableArray[KeyValuePair[string, string]].Empty, token, toolCallId: "call-shell")
+        await execution.Done.Task.WaitAsync(token)
+        let records = route.Events.TailEphemeral().Where(record -> record.Type == "tool.shell_output").ToArray()
+        Assert.Equal(2, records.Length)
+        for i in 0 ... records.Length {
+            Assert.True(records[i].Ephemeral)
+            let data = records[i].Snapshot().Data
+            Assert.Equal("call-shell", data.GetProperty("toolCallId").GetString())
+            Assert.Equal(int64(i), data.GetProperty("sequence").GetInt64())
+        }
+        Assert.Equal(durable, route.Events.DurableEventCount())
+    }
+
+    @OsFact(TestOs.Unix, "Uses the native Bash executable.")
+    public async func InteractiveShellLogProvisionsFreshLocalSessionState() Task {
+        using let directory = TestTempDirectory("shell-fresh-log")
+        using let deadline = CancellationTokenSource(watchdog)
+        let token = deadline.Token
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine()))
+        await using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: directory.Path),
+            executionLaunchers: ExecutionTests.LocalLaunchers())
+        using let connection = engine.OpenConnection(authenticated: true)
+        connection.RecordClient(nil, false, true)
+        let cwd = JsonEncodedText.Encode(directory.Path).ToString()
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"shell-fresh-log\",\"availableTools\":[]," +
+            "\"workingDirectory\":\"$cwd\",\"logInteractiveShells\":true}")
+        let session = engine.FindSession("shell-fresh-log")!!
+        let state = session.LocalContext!!.StatePath
+        Assert.False(Directory.Exists(state))
+        let execution = await session.Route!!.Services.Shells.StartAsync("echo first", directory.Path,
+            ImmutableArray[KeyValuePair[string, string]].Empty, token)
+        await execution.Done.Task.WaitAsync(token)
+        let log = Assert.Single(Directory.GetFiles(Path.Combine(state, "shell-logs")))
+        Assert.Equal("first\n", File.ReadAllText(log))
+        if !OperatingSystem.IsWindows() {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(state))
+        }
     }
 
     @Fact

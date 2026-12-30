@@ -325,8 +325,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 let refreshed = await refresh(token).ConfigureAwait(false)
                 let priorTools = context.PreparedPrompt?.Tools ?? default(JsonElement)
                 let nextTools = refreshed.Tools ?? default(JsonElement)
-                if priorTools.ValueKind != nextTools.ValueKind ||
-                    (priorTools.ValueKind != JsonValueKind.Undefined && !JsonElement.DeepEquals(priorTools, nextTools)) {
+                if !OpaqueJsonEquality.Same(priorTools, nextTools) {
                     await writer.AnnounceToolRefreshAsync(context.BoundModel?.SelectionId ?? "", work.AgentId,
                         context.PreparedPrompt?.ExternalToolUpdate, refreshed.ExternalToolUpdate, token)
                         .ConfigureAwait(false)

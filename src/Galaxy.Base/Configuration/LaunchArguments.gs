@@ -13,6 +13,10 @@ import System.Text
 public data class LaunchDiagnostic(Id string, SlotName string? = nil, SlotValue string = "",
                                    AdditionalSlotName string? = nil, AdditionalSlotValue string = "") {
     public func Format(formatSlot Func[string, string]) string {
+        if Id == "S01-010" {
+            return InterfaceStrings.Format(Id, []StringSlot{StringSlot("root", formatSlot(SlotValue)),
+                StringSlot("platform", BundledSearchBinaries.Platform), StringSlot("arch", BundledSearchBinaries.ArchitectureName)})
+        }
         if let name = SlotName {
             let first = StringSlot(name, formatSlot(SlotValue))
             if let additional = AdditionalSlotName {
@@ -59,7 +63,7 @@ public shared class LaunchArguments {
     public func TakesValue(flag string) bool ->
         flag is "--data-dir" or "--config-source" or "--secret-store" or "--secret-store-key" or "--secret-store-new-key" or "--proxy-mode" or
             "--log-level" or "--log-dir" or "--offline-allow-host" or "--model-family" or "--containment-helper" or "--replay" or
-            "--replay-mode" or "--session-idle-timeout"
+            "--replay-mode" or "--session-idle-timeout" or "--bundled-binary-root"
 
     public func ReadValue(args IReadOnlyList[string], ref index int32, equalsAt int32, flag string) string? {
         var value string
@@ -87,6 +91,7 @@ public shared class LaunchArguments {
         var logDir string? = nil
         var modelFamily string? = nil
         var containmentHelper string? = nil
+        var bundledBinaryRoot string? = nil
         var replayFile string? = nil
         var replayMode string? = nil
         var idleTimeout TimeSpan? = nil
@@ -128,6 +133,7 @@ public shared class LaunchArguments {
                 case "--log-dir": logDir = value
                 case "--model-family": modelFamily = value
                 case "--containment-helper": containmentHelper = value
+                case "--bundled-binary-root": bundledBinaryRoot = value
                 case "--replay": replayFile = value
                 case "--replay-mode": replayMode = value
                 case "--offline-allow-host": allowedHosts.Add(value)
@@ -196,6 +202,10 @@ public shared class LaunchArguments {
         if containmentHelper != nil && !Path.IsPathFullyQualified(containmentHelper) {
             return (nil, LaunchDiagnostic("S01-076"), nil)
         }
+        if let root = bundledBinaryRoot {
+            if !Path.IsPathFullyQualified(root) { return (nil, LaunchDiagnostic("S01-007"), nil) }
+            if !BundledSearchBinaries.IsValid(root) { return (nil, LaunchDiagnostic("S01-010", "root", root), nil) }
+        }
         if mode != ReplayMode.Replay {
             return (nil, LaunchDiagnostic("S01-002", "argument", "--replay-mode=" + replayMode!!), nil)
         }
@@ -206,6 +216,7 @@ public shared class LaunchArguments {
         launch.IgnoredSessionIdleTimeout = ignoredIdleTimeout
         launch.ModelFamily = modelFamily
         launch.ContainmentHelperPath = containmentHelper
+        launch.BundledBinaryRoot = bundledBinaryRoot
         launch.Parsed = true
         return (launch, nil, level)
     }

@@ -16,6 +16,10 @@ internal sealed class LocalSessionStateFiles(root string, execution ExecutionRou
             if OperatingSystem.IsWindows() { SessionPathStyle.Windows } else { SessionPathStyle.Posix })
     }
 
+    internal func EnsureDirectory(context LocalSessionContext) {
+        let _ = PersistenceLayout.CreatePrivateDirectory(context.StatePath)
+    }
+
     internal func StatAsync(id string, token CancellationToken) ValueTask[WorkspaceStat?] {
         let path = Context(id).StatePath
         BeforeReadForTest?.Invoke(path)

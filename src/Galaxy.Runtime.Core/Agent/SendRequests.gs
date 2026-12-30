@@ -439,16 +439,26 @@ internal shared class SendRequests {
                 throw Invalid("A wrapped JSON schema requires a name, a strict flag, and an object schema.")
             }
         }
-        using let writer = Utf8JsonWriter(Stream.Null, JsonWriterOptions { Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping })
-        schema.WriteTo(writer)
-        writer.Flush()
-        if writer.BytesCommitted > MaxSchemaBytes { throw Invalid("responseFormat JSON schema exceeds 32 MiB.") }
+        if SchemaBytes(schema) > MaxSchemaBytes { throw Invalid("responseFormat JSON schema exceeds 32 MiB.") }
         return if structured {
             Rewrite(format, skip: name -> name == "jsonSchema", add: output -> {
                 output.WritePropertyName("json_schema")
-                schema.WriteTo(output)
+                output.WriteRawValue(schema.GetRawText(), skipInputValidation: true)
             })
         } else { format.Clone() }
+    }
+
+    // The compact serialized size. Escaped lone surrogates cannot be re-serialized, so such a schema is measured by
+    // its source text; the schema itself is always forwarded as its original bytes.
+    private func SchemaBytes(schema JsonElement) int64 {
+        try {
+            using let writer = Utf8JsonWriter(Stream.Null, JsonWriterOptions { Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping })
+            schema.WriteTo(writer)
+            writer.Flush()
+            return writer.BytesCommitted
+        } catch (InvalidOperationException) {
+            return int64(System.Text.Encoding.UTF8.GetByteCount(schema.GetRawText()))
+        }
     }
 
     private func Headers(args JsonElement) ImmutableDictionary[string, string]? {

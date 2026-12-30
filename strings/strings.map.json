@@ -35,6 +35,12 @@
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "TransportConflictOrderIsIndependentOfScanOrder"
   },
+  "S01-007": {
+    "sliceId": "P03.108",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.EmbeddedHostStartTests",
+    "testMethod": "ValidationUsesExactDiagnosticsInOrderAndDoesNotWrite"
+  },
   "S01-008": {
     "sliceId": "P02.16",
     "testAssembly": "Galaxy.Base.Tests",
@@ -46,6 +52,12 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
     "testMethod": "StartupEnvironmentFailureExitsOneWithExactDiagnostic"
+  },
+  "S01-010": {
+    "sliceId": "P03.108",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.EmbeddedHostStartTests",
+    "testMethod": "ValidationUsesExactDiagnosticsInOrderAndDoesNotWrite"
   },
   "S01-011": {
     "sliceId": "P02.16",

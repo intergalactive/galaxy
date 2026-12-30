@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Ids
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.PromptPreparation
@@ -222,7 +223,7 @@ internal shared class HistoryPreparation {
         if !customTools { return FunctionFallback(call) }
         if call.Input is FunctionInput input && input.Name == "apply_patch" {
             try {
-                let args = JsonElement.Parse(input.Arguments)
+                let args = JsonElement.Parse(input.Arguments, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
                 if let patch = ProjectionField.Text(args, "input") {
                     return call with { Input = CustomInput(input.Name, patch) }
                 }

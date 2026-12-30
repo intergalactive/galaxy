@@ -15,6 +15,7 @@ import System.Threading.Tasks
 import Xunit
 
 public class RewindCaptureTests {
+    private const BackupCapBytes int32 = 10 * 1024 * 1024
     private let token CancellationToken = CancellationToken.None
 
     @Fact
@@ -65,6 +66,46 @@ public class RewindCaptureTests {
         }
         let snapshot = Assert.Single(await manager.ReadSnapshotsAsync(token))
         Assert.Equal(paths.ToArray(), snapshot.Files.Select(file -> file.Postimage!!.ResolvedPath!!).ToArray())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func PreimagesOverTheBackupCapAreSkippedAsTooLarge(unknownLength bool) Task {
+        let files = MemoryFiles()
+        files.UnknownLength = unknownLength
+        let backups = MemoryBackups()
+        let atCap = GC.AllocateUninitializedArray[uint8](BackupCapBytes)
+        Array.Fill(atCap, uint8('a'))
+        let overCap = GC.AllocateUninitializedArray[uint8](BackupCapBytes + 1)
+        Array.Fill(overCap, uint8('b'))
+        files.Put("/work/at-cap", atCap)
+        files.Put("/work/over-cap", overCap)
+        let manager = RewindCaptureManager(backups, ManualTimeProvider())
+        manager.BeginTurn("turn-1", "edit large files")
+        for path in []string{"/work/at-cap", "/work/over-cap"} {
+            let lease = (await manager.StageAsync(path, files, token))!!
+            files.Put(path, "small")
+            await lease.RecordVerifiedAsync(Encoding.UTF8.GetBytes("small"))
+        }
+        // A known length rejects before reading; an unknown one stops the read at the cap.
+        Assert.Equal(if unknownLength { 2 } else { 1 }, files.Calls.Count(call -> call == "read-no-follow:/work/over-cap"))
+
+        let snapshot = Assert.Single(await manager.ReadSnapshotsAsync(token))
+        let kept = snapshot.Files[0].Preimage
+        Assert.Equal(FileStateKind.Content, kept.Kind)
+        Assert.Equal(int64(BackupCapBytes), kept.Size)
+        Assert.Equal([]string{RewindCaptureManager.Hash(atCap)}, backups.Names)
+        Assert.Equal(FileState.Skipped("tooLarge"), snapshot.Files[1].Preimage)
+        Assert.Equal(FileStateKind.Content, snapshot.Files[1].Postimage!!.Kind)
+
+        let outcomes = await manager.RestoreAsync("turn-1", token)
+        Assert.Equal([]FileRestoreOutcome{
+            FileRestoreOutcome("/work/at-cap", FileRestoreStatus.Restored),
+            FileRestoreOutcome("/work/over-cap", FileRestoreStatus.SkippedCapture)
+        }, outcomes)
+        Assert.Equal(int64(BackupCapBytes), files.Length("/work/at-cap"))
+        Assert.Equal("small", files.Text("/work/over-cap"))
     }
 
     @Fact
@@ -248,6 +289,8 @@ internal sealed class MemoryFiles : IWorkspaceFiles, IWorkspaceNoFollowReads {
     private let aliases Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     private let calls List[string] = List[string]()
     internal var FailStat bool
+    // Reports no length, as a provider that cannot stat cheaply would, so capture must bound the read itself.
+    internal var UnknownLength bool
     internal var StatGate Func[Task]? = nil
     internal var WriteGate Func[Task]? = nil
     internal var FailWrite bool
@@ -262,6 +305,10 @@ internal sealed class MemoryFiles : IWorkspaceFiles, IWorkspaceNoFollowReads {
         lock contents {
             return if contents.TryGetValue(Canonical(path), out let bytes) { Encoding.UTF8.GetString(bytes) } else { nil }
         }
+    }
+
+    internal func Length(path string) int64? {
+        lock contents { return if contents.TryGetValue(Canonical(path), out let bytes) { int64(bytes.Length) } else { nil } }
     }
 
     // Maps one directory spelling to another physical directory, as a symlinked or moved parent would.
@@ -286,7 +333,8 @@ internal sealed class MemoryFiles : IWorkspaceFiles, IWorkspaceNoFollowReads {
         if FailStat { throw IOException("stat failed") }
         lock contents {
             if !contents.TryGetValue(Canonical(path), out let bytes) { return nil }
-            return WorkspaceStat(WorkspaceEntryKind.File, int64(bytes.Length), DateTimeOffset.UnixEpoch)
+            return WorkspaceStat(WorkspaceEntryKind.File, if UnknownLength { nil } else { int64(bytes.Length) },
+                DateTimeOffset.UnixEpoch)
         }
     }
 

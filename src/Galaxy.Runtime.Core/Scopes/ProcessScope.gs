@@ -270,9 +270,10 @@ public class ProcessScope {
                                         transport ConnectionTransport = ConnectionTransport.InProcess,
                                         framing FramingKind = FramingKind.ContentLength,
                                         inputEnded Action? = nil, completed Action? = nil,
-                                        report Action[TeardownDiagnostic]? = nil) uint32 ->
+                                        report Action[TeardownDiagnostic]? = nil, finalFrameLost Action? = nil) uint32 ->
         if deliver == nil { 0U } else {
-            OpenManagedConnection(serverId, transport, framing, true, inputEnded, completed, deliver, nil, report)
+            OpenManagedConnection(serverId, transport, framing, true, inputEnded, completed, deliver, nil, report,
+                finalFrameLost)
         }
 
     @ProcessGlobalMutator
@@ -281,14 +282,16 @@ public class ProcessScope {
 
     private func OpenManagedConnection(serverId uint32, transport ConnectionTransport, framing FramingKind, tracked bool,
                                        inputEnded Action?, completed Action?, deliver Action[ReadOnlyMemory[uint8]]?,
-                                       sink IOutboundFrameSink?, report Action[TeardownDiagnostic]?) uint32 {
+                                       sink IOutboundFrameSink?, report Action[TeardownDiagnostic]?,
+                                       finalFrameLost Action? = nil) uint32 {
         if ManagedConnection.InCallback { return 0U }
         guard let engine = FindServer(serverId) else { return 0U }
         try {
             lock engine.SessionGate {
                 let connection = engine.OpenConnection(authenticated: true, transport: transport)
                 try {
-                    let entry = ManagedConnection(connection, deliver, framing, tracked, inputEnded, completed, sink, report)
+                    let entry = ManagedConnection(connection, deliver, framing, tracked, inputEnded, completed, sink, report,
+                        finalFrameLost)
                     if !managed.TryAdd(connection.ConnectionId, entry) {
                         throw InvalidOperationException("Managed connection id already exists.")
                     }

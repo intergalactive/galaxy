@@ -20,11 +20,12 @@ internal shared class WrapperProbe {
         runtime.HostStartParsed(launch, fileLogging)
     internal func OpenConnection(runtime StandaloneRuntime, serverId uint32, framing FramingKind,
                                  deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64],
-                                 inputEnded Action, completed Action) uint32 ->
-        runtime.ConnectionOpenTracked(serverId, framing, deliver, replyFlushed, inputEnded, completed)
+                                 inputEnded Action, completed Action, finalFrameLost Action) uint32 ->
+        runtime.ConnectionOpenTracked(serverId, framing, deliver, replyFlushed, inputEnded, completed, finalFrameLost)
     internal func BeforeRead() { }
     internal func BeforeFirstRead() { }
     internal func BeforeWrite() { }
+    internal func InputEnded() { }
     internal func WriteInputAsync(runtime StandaloneRuntime, connectionId uint32, bytes ReadOnlyMemory[uint8]) Task[bool] ->
         runtime.ConnectionWriteAsync(connectionId, bytes)
     internal func CloseConnectionAsync(runtime StandaloneRuntime, connectionId uint32, interval uint32, clock TimeProvider) Task[bool] ->

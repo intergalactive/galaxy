@@ -22,6 +22,7 @@ internal class ConnectionTeardown {
     internal prop RejectCallbacks Action?
     internal prop Complete Action?
     internal prop Quiesced Action?
+    internal prop FinalFrameLost Action?
     internal prop Report Action[TeardownDiagnostic]?
     internal prop Tracked bool
     internal prop StdioHalfClose bool

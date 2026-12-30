@@ -55,12 +55,15 @@ public sealed class StandaloneRuntime {
                                          inputEnded Action) uint32 ->
         process.TcpConnectionOpenTracked(serverId, sink, framing, inputEnded)
 
+    // finalFrameLost runs before quiescence when a fatal framing error's final frame was never flushed.
     public func ConnectionOpenTracked(serverId uint32, framing FramingKind, deliver Action[ReadOnlyMemory[uint8]],
-                                      replyFlushed Action[int64], inputEnded Action, completed Action) uint32 {
+                                      replyFlushed Action[int64], inputEnded Action, completed Action,
+                                      finalFrameLost Action? = nil) uint32 {
         guard let engine = process.FindServer(serverId) else { return 0U }
         try {
             engine.Shutdown.ObserveStandaloneReply(replyFlushed)
-            return process.ConnectionOpenTracked(serverId, deliver, ConnectionTransport.Stdio, framing, inputEnded, completed)
+            return process.ConnectionOpenTracked(serverId, deliver, ConnectionTransport.Stdio, framing, inputEnded, completed,
+                finalFrameLost: finalFrameLost)
         } catch (Exception) {
             return 0U
         }

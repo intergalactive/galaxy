@@ -116,6 +116,7 @@ public class FramedJsonRpcConnection {
     private var requestCancellation Task?
     private var fatalTeardown ConnectionTeardown?
     private var fatalCleanup Task?
+    private var fatalFrame int32 // 0: none, 1: owed to the peer, 2: flushed.
     private let tryAcceptResponse Func[JsonRpcIdToken, bool]?
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var activeHandlers int32 = 1 // The reader holds one slot until request cancellation.
@@ -527,6 +528,8 @@ public class FramedJsonRpcConnection {
     }
 
     private func ReportWriterShutdown(steps ConnectionTeardown, late bool) {
+        // The writer has ended, so an owed final error frame can no longer reach the peer.
+        if Volatile.Read(in fatalFrame) == 1 { steps.FinalFrameLost?.Invoke() }
         steps.Quiesced?.Invoke()
         steps.QueueWriterPhase("writer_shutdown_complete", traceFallback: late)
         steps.QueueWriterPhase("complete")
@@ -631,10 +634,12 @@ public class FramedJsonRpcConnection {
 
     private func FinishFatalAsync(output OutboundFrameWriter, body ReadOnlyMemory[uint8],
                                   timeout TimeSpan, cancellationToken CancellationToken, onFatalClose Action?) Task {
+        // The flush budget starts at the fault, before the transport learns that input ended.
+        let deadline = CancellationTokenSource(timeout, timeProvider)
+        Volatile.Write(ref fatalFrame, 1)
         onFatalClose?.Invoke()
         let steps = fatalTeardown
         steps?.RejectCallbacks?.Invoke()
-        let deadline = CancellationTokenSource(timeout, timeProvider)
         let wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token)
         // Start cleanup without delaying a final reply that does not depend on it.
         if steps != nil { fatalCleanup = CleanupAsync(steps) }
@@ -647,9 +652,11 @@ public class FramedJsonRpcConnection {
         await repliesDrained.Task.WaitAsync(cancellationToken).ConfigureAwait(false)
         cancellationToken.ThrowIfCancellationRequested()
         Volatile.Write[OutboundFrameWriter?](ref writer, nil)
-        let _ = output.CompleteWithFinalFrame(body)
+        let _ = output.CompleteWithFinalFrame(body, MarkFatalFrameFlushed)
         await output.WaitForCompletionAsync(cancellationToken).ConfigureAwait(false)
     }
+
+    private func MarkFatalFrameFlushed() { Volatile.Write(ref fatalFrame, 2) }
 
     private async func ObserveDeadlineAsync(operation Task, output OutboundFrameWriter, deadline CancellationTokenSource,
                                             wait CancellationTokenSource, caller CancellationToken) Task {

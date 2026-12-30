@@ -180,9 +180,12 @@ public class OutboundFrameWriter {
 
     internal func Stop() -> StopAndDiscard(nil)
 
-    public func CompleteWithFinalFrame(body ReadOnlyMemory[uint8]) bool {
+    public func CompleteWithFinalFrame(body ReadOnlyMemory[uint8]) bool -> CompleteWithFinalFrame(body, nil)
+
+    // The flush callback runs only after the final frame is written and flushed.
+    internal func CompleteWithFinalFrame(body ReadOnlyMemory[uint8], onFlushed Action?) bool {
         lock sendGate {
-            let accepted = IsAccepting && queue.Writer.TryWrite(QueuedFrame(body, true, false))
+            let accepted = IsAccepting && queue.Writer.TryWrite(QueuedFrame(body, true, false, onFlushed))
             let _ = CompleteQueueLocked(nil)
             return accepted
         }

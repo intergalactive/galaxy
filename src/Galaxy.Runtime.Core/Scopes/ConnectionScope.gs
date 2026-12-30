@@ -313,7 +313,7 @@ internal class ConnectionScope : IDisposable {
     internal func RunFramedAsync(input PipeReader, framing FramingKind, sink IOutboundFrameSink, clock TimeProvider,
         closeTransport Action, token CancellationToken, budget RetainedBytesBudget? = nil,
         report Action[TeardownDiagnostic]? = nil, onInputEnd Action? = nil, onWriter Action[OutboundFrameWriter]? = nil,
-        tracked bool = false, onQuiesced Action? = nil, quiescence Task? = nil) Task {
+        tracked bool = false, onQuiesced Action? = nil, quiescence Task? = nil, onFinalFrameLost Action? = nil) Task {
         ArgumentNullException.ThrowIfNull(sink)
         var transport FramedJsonRpcConnection
         lock Engine.SessionGate {
@@ -334,7 +334,8 @@ internal class ConnectionScope : IDisposable {
             transportClock = clock
             teardownReport = report
         }
-        return RunTransportAsync(transport, token, report, onInputEnd, onWriter, tracked, onQuiesced, quiescence)
+        return RunTransportAsync(transport, token, report, onInputEnd, onWriter, tracked, onQuiesced, quiescence,
+            onFinalFrameLost)
     }
 
     // A named method keeps the async-discipline suppression key stable as lambdas change.
@@ -352,7 +353,7 @@ internal class ConnectionScope : IDisposable {
 
     private async func RunTransportAsync(transport FramedJsonRpcConnection, token CancellationToken,
         report Action[TeardownDiagnostic]?, onInputEnd Action?, onWriter Action[OutboundFrameWriter]?,
-        tracked bool, onQuiesced Action?, quiescence Task?) Task {
+        tracked bool, onQuiesced Action?, quiescence Task?, onFinalFrameLost Action?) Task {
         using let reader = CancellationTokenSource.CreateLinkedTokenSource(token, readStop.Token)
         try {
             await transport.RunDispatchedAsync(DispatchInbound, () -> PassesTokenGate, message -> Engine.Requests.PrepareNotification(this, message), Engine.Requests.NotifyAsync,
@@ -373,6 +374,7 @@ internal class ConnectionScope : IDisposable {
                     RejectCallbacks: CloseCallbackInput, Tracked: tracked,
                     StdioHalfClose: Transport == ConnectionTransport.Stdio,
                     Complete: () -> FinishTransportClose(tracked, quiescence), Quiesced: onQuiesced,
+                    FinalFrameLost: onFinalFrameLost,
                     Report: report, EnterWriterContext: Engine.HostEvents.EnterOrigin,
                     ReportBestEffortFailure: Engine.HostEvents.ReportOutboundFailure
                 }, reader.Token).ConfigureAwait(false)

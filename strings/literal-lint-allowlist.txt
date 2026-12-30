@@ -29,6 +29,7 @@ Galaxy.Runtime.Core "plan"
 # The JSON-RPC 2.0 standard -32700 message overlaps the ACP parse-error label.
 Galaxy.Base "Parse error"
 
-# Settings and provider tool schemas use a structural key, not interface prose.
+# Settings and JSON schemas use a structural key, not interface prose.
 Galaxy.Base "required"
 Galaxy.Runtime.Core "required"
+Galaxy.Sdk "required"

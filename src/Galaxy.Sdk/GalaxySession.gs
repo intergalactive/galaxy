@@ -79,6 +79,126 @@ public class GalaxySession {
         return SdkMessageSend.SendAsync(rpc, parameters, cancellationToken)
     }
 
+    public func SendAndWaitAsync(prompt string, timeout TimeSpan? = nil,
+                                 cancellationToken CancellationToken = default(CancellationToken)) Task[AssistantMessageEvent?] ->
+        SendAndWaitAsync(MessageOptions(prompt), timeout, cancellationToken)
+
+    // Resolves with this message's final root assistant.message, or nil when the run ended without one.
+    // The timeout bounds only the wait; it never aborts the run.
+    public func SendAndWaitAsync(options MessageOptions, timeout TimeSpan? = nil,
+                                 cancellationToken CancellationToken = default(CancellationToken)) Task[AssistantMessageEvent?] {
+        let parameters = SdkMessageSend.Parameters(Id, options)
+        let milliseconds = SdkSendAndWait.Milliseconds(timeout)
+        return SendAndWaitCoreAsync(RequireRpc(), parameters, false, milliseconds, cancellationToken)
+    }
+
+    @Experimental("GALAXY0001")
+    public func SendAndWaitAsync[TResult](prompt string, timeout TimeSpan? = nil, serializerOptions JsonSerializerOptions? = nil,
+                                          cancellationToken CancellationToken = default(CancellationToken)) Task[TResult] ->
+        SendAndWaitAsync[TResult](MessageOptions(prompt), timeout, serializerOptions, cancellationToken)
+
+    // The schema comes from TResult and the same serializer options read the reply. Parse failures are not retried.
+    @Experimental("GALAXY0001")
+    public func SendAndWaitAsync[TResult](options MessageOptions, timeout TimeSpan? = nil, serializerOptions JsonSerializerOptions? = nil,
+                                          cancellationToken CancellationToken = default(CancellationToken)) Task[TResult] {
+        if options == nil { throw ArgumentNullException(nameof(options)) }
+        SdkMessageSend.ValidateSchemaOptions(options, typed: true)
+        let json = serializerOptions ?? AIJsonUtilities.DefaultOptions
+        let schema = SdkSendAndWait.ResponseSchema(typeof(TResult), json)
+        let parameters = SdkMessageSend.Parameters(Id, options, schema)
+        let milliseconds = SdkSendAndWait.Milliseconds(timeout)
+        return ReadStructuredAsync[TResult](RequireRpc(), parameters, milliseconds, schema, json, cancellationToken)
+    }
+
+    private async func ReadStructuredAsync[TResult](connection SdkRpcRequests, parameters JsonElement, milliseconds int32,
+                                                     schema JsonElement, json JsonSerializerOptions,
+                                                     token CancellationToken) Task[TResult] {
+        let message = await SendAndWaitCoreAsync(connection, parameters, true, milliseconds, token).ConfigureAwait(false)
+        return SdkSendAndWait.ReadResult[TResult](message, schema, json)
+    }
+
+    private func RequireRpc() SdkRpcRequests {
+        guard let connection = rpc else { throw InvalidOperationException("The SDK session is disconnected.") }
+        if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 {
+            throw InvalidOperationException("The SDK session is disconnected.")
+        }
+        return connection
+    }
+
+    private func SendAndWaitCoreAsync(connection SdkRpcRequests, parameters JsonElement, structured bool,
+                                      milliseconds int32, token CancellationToken) Task[AssistantMessageEvent?] {
+        let deadline = SdkSendAndWaitDeadline(connection.Clock, token, milliseconds)
+        return deadline.DisposeAfterAsync(SendAndWaitPathsAsync(connection, parameters, structured, deadline))
+    }
+
+    private async func SendAndWaitPathsAsync(connection SdkRpcRequests, parameters JsonElement, structured bool,
+                                             deadline SdkSendAndWaitDeadline) Task[AssistantMessageEvent?] {
+        if connection.UsesServerSendAndWait {
+            if let reply = await CompleteOnServerAsync(connection, parameters, structured, deadline).ConfigureAwait(false) {
+                return SdkSendAndWait.ReadResponse(reply, structured)
+            }
+        }
+        return await CorrelateAsync(connection, parameters, structured, deadline).ConfigureAwait(false)
+    }
+
+    // Path A: returns nil when the runtime lacks the method, otherwise only after the completion event was dispatched.
+    private async func CompleteOnServerAsync(connection SdkRpcRequests, parameters JsonElement, structured bool,
+                                             deadline SdkSendAndWaitDeadline) Task[JsonElement?] {
+        let tracker = deadline.Own(RegisterWait(nil, structured, correlate: false, recordDispatched: true))
+        let call = connection.CallAsync(SdkSendAndWait.CompletionMethod, parameters, deadline.Token, Timeout.Infinite,
+            wrappedResponseSchema: parameters.TryGetProperty("responseFormat", out _))
+        await deadline.WaitAsync(call, tracker).ConfigureAwait(false)
+        if let failure = await SdkClientConnection.CaptureFailureAsync(call).ConfigureAwait(false) {
+            if let error = failure.SourceException as GalaxyRpcException {
+                if error.Code == SdkSendAndWait.MethodNotFound {
+                    connection.MarkServerSendAndWaitUnsupported()
+                    return nil
+                }
+                if let id = SdkSendAndWait.CompletionEventId(error.Data) {
+                    let drain = tracker.DispatchedAsync(id)
+                    await deadline.WaitAsync(drain, tracker).ConfigureAwait(false)
+                    let _ = await drain.ConfigureAwait(false)
+                }
+            } else if LostWhileWaiting(connection, tracker, failure.SourceException) {
+                throw tracker.DisconnectedError()
+            }
+            failure.Throw()
+        }
+        let reply = await call.ConfigureAwait(false)
+        if let id = SdkSendAndWait.CompletionEventId(reply) {
+            // A disconnect faults the drain with S16-015/016; awaiting it surfaces that instead of a success.
+            let drain = tracker.DispatchedAsync(id)
+            await deadline.WaitAsync(drain, tracker).ConfigureAwait(false)
+            let _ = await drain.ConfigureAwait(false)
+        }
+        return reply
+    }
+
+    // Path B: the observer exists before the send, so no event of this request can be missed.
+    private async func CorrelateAsync(connection SdkRpcRequests, parameters JsonElement, structured bool,
+                                      deadline SdkSendAndWaitDeadline) Task[AssistantMessageEvent?] {
+        let wait = deadline.Own(RegisterWait(nil, structured))
+        // The deadline ends only the local wait on path B: the send itself is never cancelled on the wire.
+        let send = connection.CallAsync("session.send", parameters, deadline.Token, Timeout.Infinite,
+            wrappedResponseSchema: parameters.TryGetProperty("responseFormat", out _), notifyCancellation: false)
+        await deadline.WaitAsync(send, wait).ConfigureAwait(false)
+        if let failure = await SdkClientConnection.CaptureFailureAsync(send).ConfigureAwait(false) {
+            if LostWhileWaiting(connection, wait, failure.SourceException) { throw wait.DisconnectedError() }
+            failure.Throw()
+        }
+        wait.Start(SdkSendAndWait.ReadMessageId(await send.ConfigureAwait(false), "session.send"))
+        let completion = wait.Completion
+        await deadline.WaitAsync(completion).ConfigureAwait(false)
+        return (await completion.ConfigureAwait(false)) as AssistantMessageEvent
+    }
+
+    // A transport failure after the connection closed or the session disconnected is a disconnected wait (16 §10.3).
+    private func LostWhileWaiting(connection SdkRpcRequests, wait SdkSessionWait, error Exception) bool {
+        if error is GalaxyRpcException || error is OperationCanceledException { return false }
+        return connection.Termination.IsCompleted || wait.IsFaulted ||
+            Interlocked.CompareExchange(ref disconnected, 0, 0) != 0
+    }
+
     public func On[T SessionEvent](handler Action[T]) IDisposable {
         if handler == nil { throw ArgumentNullException("handler") }
         let next = SessionSubscription(typeof(T) == typeof(SessionEvent), (event SessionEvent) -> {
@@ -152,10 +272,11 @@ public class GalaxySession {
         }
     }
 
-    internal func RegisterWait(messageId string, structured bool = false) SdkSessionWait {
+    internal func RegisterWait(messageId string?, structured bool = false, correlate bool = true,
+                               recordDispatched bool = false) SdkSessionWait {
         lock gate {
             RequireConnected()
-            let wait = SdkSessionWait(messageId, structured, RemoveWait)
+            let wait = SdkSessionWait(messageId, structured, RemoveWait, correlate, recordDispatched)
             let _ = waits.Add(wait)
             return wait
         }
@@ -164,25 +285,10 @@ public class GalaxySession {
     internal func Enqueue(event SessionEvent) {
         lock gate {
             if disconnected != 0 { return }
-            var failure GalaxySessionException? = nil
-            var matched []SdkSessionWait = Array.Empty[SdkSessionWait]()
-            if string.IsNullOrEmpty(event.Envelope.AgentId) {
-                if let error = event as SessionErrorEvent {
-                    if waits.Count != 0 {
-                        let origin = error.Data.OriginatingMessageId
-                        let selected = List[SdkSessionWait]()
-                        for wait in waits {
-                            if origin == nil || string.Equals(origin, wait.MessageId, StringComparison.Ordinal) { selected.Add(wait) }
-                        }
-                        if selected.Count != 0 {
-                            failure = GalaxySessionException(error.Data.Message, error.RawData, error.Data.Stack)
-                            matched = selected.ToArray()
-                        }
-                    }
-                }
-            }
+            // Waits registered before this event observe it after its subscribers have run.
+            let observers = if waits.Count == 0 { Array.Empty[SdkSessionWait]() } else { List[SdkSessionWait](waits).ToArray() }
             if broadcasts.TryGetValue(event.Type, out let handler) { StartBroadcast(handler, event) }
-            let _ = subscriberQueue.Writer.TryWrite(SessionDelivery(event, subscribers, matched, failure))
+            let _ = subscriberQueue.Writer.TryWrite(SessionDelivery(event, subscribers, observers))
         }
     }
 
@@ -220,9 +326,7 @@ public class GalaxySession {
     private func Deliver(delivery SessionDelivery) {
         InvokeSubscribers(delivery, false)
         InvokeSubscribers(delivery, true)
-        if let failure = delivery.Failure {
-            for wait in delivery.Matched { wait.Fail(failure) }
-        }
+        for wait in delivery.Observers { wait.Observe(delivery.Event) }
     }
 
     private func StartBroadcast(broadcast SessionBroadcast, event SessionEvent) {
@@ -310,30 +414,5 @@ public class GalaxySession {
     private data class SessionBroadcast(Start Action[SessionEvent]?, Work Func[SessionEvent, CancellationToken, Task]?,
                                         Claim Func[SessionEvent, Func[CancellationToken, Task]?]?) { }
 
-    private data class SessionDelivery(Event SessionEvent, Subscribers []SessionSubscription,
-                                       Matched []SdkSessionWait, Failure GalaxySessionException?) { }
-}
-
-internal class SdkSessionWait(MessageId string, structured bool, remove Action[SdkSessionWait]) : IDisposable {
-    private let completion TaskCompletionSource[SessionEvent?] =
-        TaskCompletionSource[SessionEvent?](TaskCreationOptions.RunContinuationsAsynchronously)
-    internal prop Completion Task[SessionEvent?] -> completion.Task
-
-    internal func TryComplete(event SessionEvent?) bool {
-        if !string.IsNullOrEmpty(event?.Envelope.AgentId) { return false }
-        if !completion.TrySetResult(event) { return false }
-        remove.Invoke(this)
-        return true
-    }
-
-    internal func Fail(error Exception) {
-        if completion.TrySetException(error) { remove.Invoke(this) }
-    }
-
-    internal func FailDisconnected() { let _ = completion.TrySetException(SdkErrorMessages.DisconnectedWait(structured)) }
-
-    public func Dispose() {
-        let _ = completion.TrySetCanceled()
-        remove.Invoke(this)
-    }
+    private data class SessionDelivery(Event SessionEvent, Subscribers []SessionSubscription, Observers []SdkSessionWait) { }
 }

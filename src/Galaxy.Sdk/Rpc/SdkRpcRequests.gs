@@ -35,6 +35,7 @@ internal class SdkRpcRequests {
     private var nextId int64
     private var started bool
     private var supportsWrappedResponseSchema bool
+    private var supportsServerSendAndWait bool
     private var closed Exception?
     private var lifecycleWritesInvalidated bool
 
@@ -129,19 +130,35 @@ internal class SdkRpcRequests {
         }
     }
 
+    internal prop Clock TimeProvider -> clock
+
+    internal func EnableServerSendAndWait(features IReadOnlyList[string]) {
+        let supported = SdkSessionWire.UseServerSendAndWait(features)
+        lock gate { supportsServerSendAndWait = supported }
+    }
+
+    // A -32601 from a runtime that listed the feature disables the completion RPC for this connection.
+    internal prop UsesServerSendAndWait bool { get { lock gate { return supportsServerSendAndWait } } }
+
+    internal func MarkServerSendAndWaitUnsupported() {
+        lock gate { supportsServerSendAndWait = false }
+    }
+
     internal func CallAsync(method string, parameters JsonElement?, token CancellationToken,
                             timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds,
                             handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil,
-                            wrappedResponseSchema bool = false) Task[JsonElement] ->
-        CallCoreAsync(method, parameters, token, timeoutMilliseconds, handshake, escalation, nil, nil, wrappedResponseSchema)
+                            wrappedResponseSchema bool = false, notifyCancellation bool = true) Task[JsonElement] ->
+        CallCoreAsync(method, parameters, token, timeoutMilliseconds, handshake, escalation, nil, nil,
+            wrappedResponseSchema, notifyCancellation)
 
     internal func CallLifecycleAsync(method string, parameters JsonElement, token CancellationToken,
                                      holdSlot Action[Task], settlement SdkRpcSettlement? = nil) Task[JsonElement] ->
-        CallCoreAsync(method, parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, settlement, holdSlot, false)
+        CallCoreAsync(method, parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, settlement, holdSlot, false, true)
 
     private async func CallCoreAsync(method string, parameters JsonElement?, token CancellationToken, timeoutMilliseconds int32,
                                      handshake SdkConnectDeadline?, escalation SdkStopEscalation?,
-                                     settlement SdkRpcSettlement?, holdSlot Action[Task]?, wrappedResponseSchema bool) Task[JsonElement] {
+                                     settlement SdkRpcSettlement?, holdSlot Action[Task]?, wrappedResponseSchema bool,
+                                     notifyCancellation bool) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let ownedParameters = parameters?.Clone()
         let startedAt = timing == nil ? 0L : SdkDispatchTiming.Start()
@@ -167,7 +184,7 @@ internal class SdkRpcRequests {
                 SdkOutboundRequest(id, method, ownedParameters, wrappedResponseSchema))))
         }
         try {
-            using let registration = token.Register(() -> ScheduleCancellation(call))
+            using let registration = token.Register(() -> ScheduleCancellation(call, notifyCancellation))
             using let timer = handshake != nil || timeoutMilliseconds == Timeout.Infinite ? nil :
                 clock.CreateTimer(_ -> FailRequest(call, timeoutMilliseconds == SdkTimeouts.SendAndWaitMilliseconds ?
                 RpcErrors.SendAndWaitTimeout() : TimeoutException("The runtime did not reply to $method before the deadline."),
@@ -186,10 +203,15 @@ internal class SdkRpcRequests {
         return node
     }
 
-    private func ScheduleCancellation(call PendingSdkRequest) {
+    private func ScheduleCancellation(call PendingSdkRequest, notifyCancellation bool) {
         lock gate {
             if !IsPending(call) || RejectBeforeAdmissionLocked(call) { return }
-            EnqueueCancellationLocked(call)
+            if notifyCancellation {
+                EnqueueCancellationLocked(call)
+            } else {
+                let _ = pending.Remove(call.Id)
+                let _ = call.Completion.TrySetCanceled(call.Token)
+            }
         }
     }
 

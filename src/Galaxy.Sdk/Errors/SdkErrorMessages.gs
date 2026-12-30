@@ -14,6 +14,13 @@ internal shared class SdkErrorMessages {
     internal func S16012(milliseconds int32) string ->
         InterfaceStrings.Format(StringKeys.S16_012, []StringSlot{StringSlot("n", milliseconds.ToString(CultureInfo.InvariantCulture))})
 
+    internal func S16013() string -> InterfaceStrings.Format(StringKeys.S16_013)
+
+    internal func AutopilotFailed() GalaxyError -> GalaxyError(InterfaceStrings.Format(StringKeys.S16_014))
+
+    internal func S16023(problem string) string ->
+        InterfaceStrings.Format(StringKeys.S16_023, []StringSlot{StringSlot("first problem", problem)})
+
     internal func InitializationReentry(id string) GalaxyError ->
         GalaxyError(InterfaceStrings.Format(StringKeys.S16_011, []StringSlot{StringSlot("id", id)}))
 

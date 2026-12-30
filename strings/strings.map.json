@@ -917,6 +917,18 @@
     "testType": "Galaxy.Sdk.Tests.SdkErrorTests",
     "testMethod": "DeadlineMapsToTheStandardTimeoutExceptionAndExactCatalogText"
   },
+  "S16-013": {
+    "sliceId": "P03.93",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkSendAndWaitTests",
+    "testMethod": "AbortedRunThrowsTheExactAbortText"
+  },
+  "S16-014": {
+    "sliceId": "P03.93",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkSendAndWaitTests",
+    "testMethod": "PathBAutopilotErrorThrowsTheExactText"
+  },
   "S16-015": {
     "sliceId": "P03.79",
     "testAssembly": "Galaxy.Sdk.Tests",
@@ -952,6 +964,12 @@
     "testAssembly": "Galaxy.Sdk.Tests",
     "testType": "Galaxy.Sdk.Tests.SdkErrorTests",
     "testMethod": "LocalFeatureAndExperimentalErrorsUseTheExactCatalogMessages"
+  },
+  "S16-023": {
+    "sliceId": "P03.93",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkSendAndWaitTests",
+    "testMethod": "InvalidStructuredOutputThrowsTheExactTextWithTheRawContent"
   },
   "S16-024": {
     "sliceId": "P02.20",

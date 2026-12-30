@@ -95,3 +95,20 @@ current W3C `Activity`.
 Use the generated `SendAttachment` variants for attachments. File attachments
 identify paths for the runtime, not the SDK host. The runtime forwards eligible
 local PNG, JPEG, WebP, and GIF files without resizing.
+
+## Send and wait for a reply
+
+Use `session.SendAndWaitAsync(prompt)` to get the final root assistant message,
+or `null` if the run finishes without one. The default timeout is 60 seconds
+and limits the wait, not the run. A runtime that advertises `sendAndWait` can
+deliver the completion event to local subscribers before the call returns.
+Otherwise the SDK matches the reply to its `session.send` request using
+session events.
+
+`SendAndWaitAsync<TResult>` is experimental (`GALAXY0001`). It sends a
+strict schema generated from `TResult`, validates the response against that
+schema, and deserializes it with the same serializer options. It cannot be
+combined with an explicit `MessageOptions.ResponseSchema` or steering mode.
+A missing or invalid structured response throws `StructuredOutputException`
+with `RawContent` and `Problems`, rather than retrying. An aborted run
+throws `GalaxyRunAbortedException`.

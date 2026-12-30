@@ -33,7 +33,7 @@ async func Main(args []string) Task[int32] {
                 start.RedirectStandardOutput = true
                 try {
                     using let descendant = Process.Start(start) ?? throw InvalidOperationException()
-                    using let childDeadline = CancellationTokenSource(TimeSpan.FromSeconds(4))
+                    using let childDeadline = CancellationTokenSource(FixtureWatchdog.Timeout)
                     let pid = await descendant.StandardOutput.ReadLineAsync(childDeadline.Token)
                     File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-pid"), pid ?? "missing")
                 } catch (error System.ComponentModel.Win32Exception) when OperatingSystem.IsMacOS() &&
@@ -41,11 +41,13 @@ async func Main(args []string) Task[int32] {
                     File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-fork-denied"), "")
                 }
                 File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-root-pid"), Environment.ProcessId.ToString())
-                if mode == "hang" { await Task.Delay(TimeSpan.FromSeconds(35)) }
+                // Outlive the product's probe deadline plus the test's reaping watchdog, so a root
+                // that the product abandons is still live when the test checks it.
+                if mode == "hang" { await Task.Delay(TimeSpan.FromSeconds(120)) }
                 if mode == "host-group" {
                     let directory = AppContext.BaseDirectory
                     File.WriteAllText(Path.Combine(directory, "probe-ready"), "")
-                    using let proceed = CancellationTokenSource(TimeSpan.FromSeconds(5))
+                    using let proceed = CancellationTokenSource(FixtureWatchdog.Timeout)
                     while !File.Exists(Path.Combine(directory, "probe-proceed")) {
                         await Task.Delay(20, proceed.Token)
                     }
@@ -82,7 +84,7 @@ async func Main(args []string) Task[int32] {
             }
             File.WriteAllLines(args[2], lines)
             let _ = ready.Set()
-            if !release.WaitOne(TimeSpan.FromSeconds(5)) { throw TimeoutException() }
+            if !release.WaitOne(FixtureWatchdog.Timeout) { throw TimeoutException("The test did not release the owner.") }
         })
     }
     if args[0] == "probe-socket-owner" {
@@ -342,6 +344,12 @@ func RecordHelperEnvironment(name string) {
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "unexpected-handle"), "")
         }
     }
+}
+
+// The product's probe deadlines and the test's watchdog end these waits first.
+// Matches TestWatchdog.Timeout, which this trimmed fixture cannot reference.
+internal shared class FixtureWatchdog {
+    internal let Timeout TimeSpan = TimeSpan.FromSeconds(30)
 }
 
 internal shared class FixtureNative {

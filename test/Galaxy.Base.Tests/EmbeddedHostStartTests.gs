@@ -34,7 +34,7 @@ import Xunit
 
 @Collection("Process environment")
 public class EmbeddedHostStartTests {
-    private let limit TimeSpan = TimeSpan.FromSeconds(5)
+    private let limit TimeSpan = TestLiveness.Watchdog
 
     @Fact
     public async func InheritedDisplayUpdatesDoesNotReachFlagResolution() Task {
@@ -776,7 +776,7 @@ public class EmbeddedHostStartTests {
                 Assert.True(File.Exists(Path.Combine(directory, "probe-fork-denied")))
                 Assert.False(File.Exists(childFile))
             }
-            using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+            using let deadline = CancellationTokenSource(TestLiveness.Watchdog)
             while ProbeMemberIsLive(root) { await Task.Delay(20, deadline.Token) }
             if OperatingSystem.IsLinux() {
                 Assert.False(Directory.Exists("/proc/$root"), "The owner must reap the probe root.")

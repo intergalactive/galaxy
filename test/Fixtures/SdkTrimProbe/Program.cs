@@ -187,7 +187,7 @@ static async Task<int> ProbeStdioLaunchAsync()
     {
     }
 
-    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    // The test's watchdog bounds this probe, then kills its tree and reports the stage below.
     var configured = new Dictionary<string, string> { ["Galaxy_Test_Configured"] = "configured-value" };
     if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("SYSTEMROOT") is { } systemRoot)
         configured.Add("SYSTEMROOT", systemRoot);
@@ -208,25 +208,26 @@ static async Task<int> ProbeStdioLaunchAsync()
             FileLogging = logging,
             RuntimeMemoryLimitBytes = 268435456,
         });
+        Console.Error.WriteLine($"stdio-launch: reading output (logging {logging}, connection env {connectionEnv}, client env {clientEnv})");
         using var child = client.SpawnStdio();
         using var output = new StreamReader(child.Output, leaveOpen: true);
         using var error = new StreamReader(child.Error, leaveOpen: true);
-        Check("ready", await error.ReadLineAsync(deadline.Token));
-        Check(cwd, await output.ReadLineAsync(deadline.Token));
-        Check("absent", await output.ReadLineAsync(deadline.Token));
-        Check("10000000", await output.ReadLineAsync(deadline.Token));
-        Check(logging == true ? "1" : "0", await output.ReadLineAsync(deadline.Token));
+        Check("ready", await error.ReadLineAsync());
+        Check(cwd, await output.ReadLineAsync());
+        Check("absent", await output.ReadLineAsync());
+        Check("10000000", await output.ReadLineAsync());
+        Check(logging == true ? "1" : "0", await output.ReadLineAsync());
         bool replaced = connectionEnv || clientEnv;
-        Check(replaced ? "absent" : "parent-value", await output.ReadLineAsync(deadline.Token));
-        Check(replaced ? "configured-value" : "absent", await output.ReadLineAsync(deadline.Token));
-        Check(replaced ? "uppercase" : "not-uppercase", await output.ReadLineAsync(deadline.Token));
+        Check(replaced ? "absent" : "parent-value", await output.ReadLineAsync());
+        Check(replaced ? "configured-value" : "absent", await output.ReadLineAsync());
+        Check(replaced ? "uppercase" : "not-uppercase", await output.ReadLineAsync());
         if (OperatingSystem.IsWindows())
         {
-            Check("hidden-private-console", await output.ReadLineAsync(deadline.Token));
+            Check("hidden-private-console", await output.ReadLineAsync());
         }
         else
         {
-            Check(replaced ? "/" : "mixed/upper", await output.ReadLineAsync(deadline.Token));
+            Check(replaced ? "/" : "mixed/upper", await output.ReadLineAsync());
             if (sendSignal)
             {
                 if (StdioSignalProbe.GetGroup(child.Id) != child.Id)
@@ -239,13 +240,15 @@ static async Task<int> ProbeStdioLaunchAsync()
                 });
                 if (StdioSignalProbe.SignalGroup(-Environment.ProcessId) != 0)
                     throw new InvalidOperationException("Could not send SIGINT to the probe's process group.");
-                await delivered.Task.WaitAsync(deadline.Token);
+                Console.Error.WriteLine("stdio-launch: waiting for SIGINT delivery");
+                await delivered.Task;
             }
         }
-        await child.Input.WriteAsync("still running\n"u8.ToArray(), deadline.Token);
-        await child.Input.FlushAsync(deadline.Token);
-        Check("still running", await output.ReadLineAsync(deadline.Token));
-        Check(null, await output.ReadLineAsync(deadline.Token));
+        Console.Error.WriteLine("stdio-launch: waiting for the echo and output EOF");
+        await child.Input.WriteAsync("still running\n"u8.ToArray());
+        await child.Input.FlushAsync();
+        Check("still running", await output.ReadLineAsync());
+        Check(null, await output.ReadLineAsync());
         child.Dispose();
         if (child.StopFailure is { } failure)
             throw new InvalidOperationException("Could not dispose the exiting runtime.", failure);
@@ -267,22 +270,25 @@ static async Task<int> ProbeDisposeLiveChildAsync()
         Connection = RuntimeConnection.ForStdio(Environment.ProcessPath!,
             [Path.Combine(AppContext.BaseDirectory, "SdkTrimProbe.dll"), "--sdk-block-on-stdin"]),
     });
-    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    // The test's watchdog bounds this probe, then kills its tree and reports its output.
     using var child = client.SpawnStdio();
     using var output = new StreamReader(child.Output, leaveOpen: true);
-    if (await output.ReadLineAsync(deadline.Token).AsTask().WaitAsync(deadline.Token) != "ready")
+    Console.Error.WriteLine("dispose-live-child: waiting for the child's ready line");
+    if (await output.ReadLineAsync() != "ready")
         throw new InvalidOperationException("The child did not reach its stdin read.");
 
     // On Windows retain a separate process handle across SDK disposal. Do not let Process reap on Unix.
     using var process = OperatingSystem.IsWindows() ? Process.GetProcessById(child.Id) : null;
     if (process is not null)
         _ = process.SafeHandle;
-    await Task.Run(child.Dispose).WaitAsync(deadline.Token);
+    Console.Error.WriteLine("dispose-live-child: disposing the live child");
+    await Task.Run(child.Dispose);
     if (child.StopFailure is { } failure)
         throw new InvalidOperationException("Could not dispose the live runtime.", failure);
     if (process is not null)
     {
-        await process.WaitForExitAsync(deadline.Token);
+        Console.Error.WriteLine("dispose-live-child: waiting for the child to exit");
+        await process.WaitForExitAsync();
         if (process.ExitCode != 1)
             throw new InvalidOperationException($"Expected Windows termination, got exit code {process.ExitCode}.");
     }

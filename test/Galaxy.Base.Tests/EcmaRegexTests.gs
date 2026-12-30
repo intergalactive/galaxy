@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Patterns
 import Galaxy.Base.Time
+import Galaxy.Testing.Common
 import Galaxy.Testing.Patterns
 import System
 import System.Threading
@@ -12,7 +13,7 @@ public class EcmaRegexTests {
     @Fact
     public async func MatchesTheEcmaScriptTable() Task {
         for row in EcmaRegexCases.All() {
-            let actual = await row.RunAsync()
+            let actual = await row.RunAsync(TestWatchdog.Timeout)
             Assert.True(actual == row.Expected, "${row.Name}: expected ${row.Expected}, got $actual")
         }
     }
@@ -20,20 +21,20 @@ public class EcmaRegexTests {
     @Fact
     public async func BacktrackingReportsNoMatchWithBudgetReasonAndDoesNotPoisonReuse() Task {
         let regex = Compile("^(a+)+$")
-        Assert.Equal(EcmaMatchOutcome.Match, await regex.MatchAsync("a", TimeSpan.FromSeconds(5)))
+        Assert.Equal(EcmaMatchOutcome.Match, await regex.MatchAsync("a", TestWatchdog.Timeout))
         let outcome = await regex.MatchAsync(String('a', 4096) + "!", TimeSpan.FromMilliseconds(2))
         Assert.Equal(EcmaMatchOutcome.BudgetExceeded, outcome)
-        Assert.Equal(EcmaMatchOutcome.Match, await regex.MatchAsync("a", TimeSpan.FromSeconds(5)))
+        Assert.Equal(EcmaMatchOutcome.Match, await regex.MatchAsync("a", TestWatchdog.Timeout))
     }
 
     @Fact
     public async func CancellationStopsAnOutstandingMatch() Task {
         let regex = Compile("^(a+)+$")
         using let cancel = CancellationTokenSource()
-        let pending = regex.MatchAsync(String('a', 4096) + "!", TimeSpan.FromSeconds(5), cancel.Token)
+        let pending = regex.MatchAsync(String('a', 4096) + "!", TestWatchdog.Timeout, cancel.Token)
         await cancel.CancelAsync()
         Assert.Equal(EcmaMatchOutcome.Cancelled, await pending)
-        Assert.Equal(EcmaMatchOutcome.Cancelled, await regex.MatchAsync("a", TimeSpan.FromSeconds(5), cancel.Token))
+        Assert.Equal(EcmaMatchOutcome.Cancelled, await regex.MatchAsync("a", TestWatchdog.Timeout, cancel.Token))
     }
 
     @Theory
@@ -57,7 +58,7 @@ public class EcmaRegexTests {
             clock.Advance(budget)
         }
         let expected = if cancelFirst { EcmaMatchOutcome.Cancelled } else { EcmaMatchOutcome.BudgetExceeded }
-        Assert.Equal(expected, await pending.WaitAsync(TimeSpan.FromSeconds(5)))
+        Assert.Equal(expected, await pending.WaitAsync(TestWatchdog.Timeout))
         release()
         Assert.Equal(expected, await pending)
     }
@@ -71,16 +72,16 @@ public class EcmaRegexTests {
         let pending = regex.MatchAsync(String('a', 4096) + "!", budget,
                                       CancellationToken.None, clock)
         try {
-            await clock.NativeEntered.WaitAsync(TimeSpan.FromSeconds(5))
+            await clock.NativeEntered.WaitAsync(TestWatchdog.Timeout)
             clock.Advance(budget)
             Assert.False(pending.IsCompleted)
         } finally {
             gate.Set()
         }
-        Assert.Equal(EcmaMatchOutcome.BudgetExceeded, await pending.WaitAsync(TimeSpan.FromSeconds(5)))
+        Assert.Equal(EcmaMatchOutcome.BudgetExceeded, await pending.WaitAsync(TestWatchdog.Timeout))
         // Start, caller check, worker check, native interrupt, and post-native check.
         Assert.True(clock.Reads >= 5)
-        Assert.Equal(EcmaMatchOutcome.Match, await regex.MatchAsync("a", TimeSpan.FromSeconds(5)))
+        Assert.Equal(EcmaMatchOutcome.Match, await regex.MatchAsync("a", TestWatchdog.Timeout))
     }
 
     @Fact
@@ -116,7 +117,8 @@ public class EcmaRegexTests {
         public override func GetTimestamp() int64 {
             if Interlocked.Increment(ref reads) == 4 {
                 let _ = entered.TrySetResult()
-                let _ = gate.Wait(TimeSpan.FromSeconds(10))
+                // The test always opens the gate; it waits on the native entry with the watchdog.
+                gate.Wait()
             }
             return clock.GetTimestamp()
         }

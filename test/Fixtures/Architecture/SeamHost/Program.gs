@@ -14,7 +14,8 @@ func Main(args []string) int32 {
         if args.Length == 1 && args[0] == "--ecma-regex" {
             let rows = EcmaRegexCases.All()
             for row in rows {
-                let result = row.RunAsync().GetAwaiter().GetResult()
+                // Matches TestWatchdog.Timeout, which this trimmed fixture cannot reference.
+                let result = row.RunAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult()
                 if result != row.Expected {
                     Console.Error.WriteLine("${row.Name}: expected ${row.Expected}, got $result")
                     return 1

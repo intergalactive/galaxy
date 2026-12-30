@@ -158,7 +158,7 @@ public class RunnerTests {
         clock.Advance(TimeSpan.FromMilliseconds(limit - 1))
         Assert.False(run.IsCompleted)
         clock.Advance(TimeSpan.FromMilliseconds(1))
-        let result = await run.WaitAsync(TimeSpan.FromSeconds(3))
+        let result = await run.WaitAsync(TestWatchdog.Timeout)
         Assert.Contains("observation 2 not received within $limit ms", result.Failure!!, StringComparison.Ordinal)
         Assert.Equal(TimeSpan.FromMilliseconds(limit), result.Duration)
     }
@@ -488,7 +488,7 @@ public class RunnerTests {
                                 "{\"op\":\"client.ping\",\"id\":\"second\",\"args\":{\"echo\":\"$text\"}," +
                                 "\"expect\":{\"result\":\"$text\"}}," +
                                 "{\"op\":\"await\",\"args\":{\"step\":\"first\"}}")
-        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".").WaitAsync(TimeSpan.FromSeconds(10))
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".").WaitAsync(TestWatchdog.Timeout)
         Assert.True(result.Failure == nil, result.Failure)
     }
 
@@ -498,7 +498,7 @@ public class RunnerTests {
         let name = if OperatingSystem.IsWindows() { "ConformanceDriver.exe" } else { "ConformanceDriver" }
         await using let driver = await DriverProcess.StartAsync(Path.Combine(AppContext.BaseDirectory, name), Supervisor(), TimeProvider.System)
         let scenario = Scenario("{\"op\":\"client.ping\",\"id\":\"s\",\"args\":{\"plainText\":true}}")
-        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".").WaitAsync(TimeSpan.FromSeconds(10))
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".").WaitAsync(TestWatchdog.Timeout)
         let file = directory.ChildPath("report.xml")
         Assert.Equal(1, JUnit.Write(file, "dotnet", List[ScenarioResult]{result}))
         let xml = XmlDocument()
@@ -591,7 +591,7 @@ public class RunnerTests {
     @Fact
     public async func PeerCompletion_ForceCleansUpAfterRemainingRunnerBudget() Task {
         using let directory = TestTempDirectory("conformance-peer-grace")
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         let clock = ManualTimeProvider()
         let runner = ScenarioRunner("dotnet", clock)
         let child = await ContainedFixtureAsync(watchdog.Token)
@@ -632,7 +632,7 @@ public class RunnerTests {
     @Fact
     public async func FailedStepWaitsForLaunchedPeersBeforeReporting() Task {
         using let directory = TestTempDirectory("conformance-peer-failed-step")
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         let clock = ManualTimeProvider()
         let runner = ScenarioRunner("dotnet", clock)
         let child = await ContainedFixtureAsync(watchdog.Token)
@@ -675,7 +675,7 @@ public class RunnerTests {
     @Fact
     public async func DriverExitDuringGraceFailsAnOtherwiseSuccessfulScenario() Task {
         using let dir = TestTempDirectory("driver-exits-during-grace")
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         let clock = ManualTimeProvider()
         let child = await ContainedFixtureAsync(watchdog.Token)
         let scenario = SuiteJson.Parse("{\"id\":\"grace-exit\",\"title\":\"driver exits after EOF\",\"tier\":\"wire\"," +
@@ -690,7 +690,7 @@ public class RunnerTests {
     @InlineData(false)
     public async func RootExitDoesNotEndPeerOutcomesBeforeTheReaderDrains(boolReply bool) Task {
         using let directory = TestTempDirectory("conformance-peer-buffered-exit")
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         let clock = ManualTimeProvider()
         let runner = ScenarioRunner("dotnet", clock)
         let child = await ContainedFixtureAsync(watchdog.Token)
@@ -749,7 +749,7 @@ public class RunnerTests {
 
     @Fact
     public async func StderrFailureAfterEarlyStdoutEofIsAReportedCleanupError() Task {
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         let child = await ContainedFixtureAsync(watchdog.Token)
         let grace = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let copy = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

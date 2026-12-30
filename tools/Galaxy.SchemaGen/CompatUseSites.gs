@@ -233,6 +233,9 @@ internal class CompatUseSites {
             SchemaDiffEngine.Experimental(node, experimental)
         }
         let persisted = direction == CompatDirection.Persisted
+        // A registered event union is reached either as a persisted root or through a reference from persisted
+        // data, such as a durable record's `data`. Only the root use may skip arms pinned `ephemeral: true`.
+        let skipsPinned = persisted && !referenced
         if !persisted && (declared == "stable" || ((referenced || underOpaque) && !isExperimental)) {
             let _ = stable.Add(node)
         }
@@ -278,7 +281,7 @@ internal class CompatUseSites {
                     restricted
                 } else { constraints }
                 for branch in field.Value.EnumerateArray() {
-                    if !persisted || !DocumentProof.DirectlyPinned(branch) {
+                    if !skipsPinned || !DocumentProof.DirectlyPinned(branch) {
                         Walk(branch, DocumentProof.ExperimentalEvent(branch), referenced, underOpaque, direction,
                             AdditivePath.Ordinary, branchConstraints)
                     }
@@ -295,7 +298,7 @@ internal class CompatUseSites {
                 for arm in field.Value.EnumerateArray() {
                     // Like an inline arm, a referenced record keeps its own event stability and is not persisted when pinned.
                     let record = index.Resolve(arm, "$$ref") ?? arm
-                    if !persisted || !DocumentProof.DirectlyPinned(record) {
+                    if !skipsPinned || !DocumentProof.DirectlyPinned(record) {
                         let experimental = if referenced || declared == "stable" { isExperimental } else {
                             DocumentProof.ExperimentalEvent(record)
                         }

@@ -161,6 +161,19 @@ follow-ups to the reference scope above:
   markers remain annotations. A stable use that reaches the record still makes
   it stable.
 
+### 2026-12-30 update: ephemeral arms used from durable data
+
+[Issue #728](https://github.com/intergalactive/galaxy/issues/728) found that the
+persistence rule above was applied per arm, not per use. Persistence follows the
+use site. An arm pinned `ephemeral: true` is skipped only where the
+`SessionEvent` union is itself the persisted root. If persisted data reaches the
+union through a reference, every arm counts as persisted at that use, including
+pinned arms. For example, a durable record's `data` may hold an array whose
+`items` is `#/definitions/SessionEvent`. A breaking change to a pinned arm's
+payload, including foreign definitions, then blocks and cannot be waived with
+`schema-break-ok`. This rule applies to inline arms and to referenced records.
+A pinned arm that no persisted data reaches remains waivable.
+
 ## Alternatives considered
 
 - **Infer types from arbitrary schemas:** An evaluator for all JSON Schema

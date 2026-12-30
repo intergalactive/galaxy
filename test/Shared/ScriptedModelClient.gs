@@ -40,6 +40,7 @@ internal sealed class ScriptedModelClient(clock TimeProvider, scripts IEnumerabl
     private let pending ConcurrentQueue[ModelScript] = ConcurrentQueue[ModelScript](scripts)
     private let dispatched ConcurrentQueue[TurnAttemptContext] = ConcurrentQueue[TurnAttemptContext]()
     internal prop Calls []TurnAttemptContext -> dispatched.ToArray()
+    internal var OnDispatch Action[TurnAttemptContext]? = nil
 
     shared {
         internal func Config() TurnLoopConfig ->
@@ -50,6 +51,8 @@ internal sealed class ScriptedModelClient(clock TimeProvider, scripts IEnumerabl
     public async func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
                                    httpToken CancellationToken) Task[ModelAttemptResult] {
         httpToken.ThrowIfCancellationRequested()
+        if let drain = context.DrainImmediate { await drain(context, httpToken).ConfigureAwait(false) }
+        OnDispatch?.Invoke(context)
         if markDispatched { context.DispatchState?.Written.MarkDispatched() }
         dispatched.Enqueue(context)
         if !pending.TryDequeue(out let script) {

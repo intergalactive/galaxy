@@ -360,6 +360,41 @@ public class SendRpcTests {
         }
     }
 
+    // Fires only the provider backoff; advancing the shared clock would also expire connection timers.
+    private sealed class BackoffClock : TimeProvider {
+        private sealed class BackoffTimer(callback TimerCallback, state object?) : ITimer {
+            private var disposed int32
+
+            internal func Fire() {
+                if Interlocked.CompareExchange(ref disposed, 1, 0) == 0 { callback(state) }
+            }
+
+            public func Change(dueTime TimeSpan, period TimeSpan) bool -> Volatile.Read(in disposed) == 0
+            public func Dispose() { Volatile.Write(ref disposed, 1) }
+            public func DisposeAsync() ValueTask {
+                Dispose()
+                return ValueTask.CompletedTask
+            }
+        }
+
+        private let inner ManualTimeProvider = ManualTimeProvider()
+        private var backoff BackoffTimer?
+        internal let BackoffArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        internal func FireBackoff() -> Volatile.Read(in backoff)!!.Fire()
+        public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+        public override func GetTimestamp() int64 -> inner.GetTimestamp()
+        public override prop TimestampFrequency int64 -> inner.TimestampFrequency
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            if dueTime != TimeSpan.FromSeconds(180) { return inner.CreateTimer(callback, state, dueTime, period) }
+            let timer = BackoffTimer(callback, state)
+            Volatile.Write(ref backoff, timer)
+            let _ = BackoffArmed.TrySetResult()
+            return timer
+        }
+    }
+
     private sealed class SuspendedReplayStream(prefix []uint8, suspended TaskCompletionSource) : MemoryStream(prefix) {
         public override async func ReadAsync(buffer Memory[uint8], token CancellationToken) ValueTask[int32] {
             if Position != Length { return await base.ReadAsync(buffer, token) }
@@ -736,6 +771,46 @@ public class SendRpcTests {
             fixture.Capture.Requests.Matches(path, expected)
             Assert.Equal(0, fixture.Outbound)
         } finally { let _ = release.TrySetResult() }
+    }
+
+    @Fact
+    public async func SteeringDuringBackoffJoinsTheRetriedRequestOfTheSameRun() Task {
+        let clock = BackoffClock()
+        await using let fixture = Fixture(Path.Combine(AppContext.BaseDirectory, "steering-anthropic.galaxy-replay.yaml"),
+            transformReply: (index, reply) -> if index != 1 { reply } else {
+                ModelReplayReply(503, Dictionary[string, []string]{["Content-Type"] = []string{"application/json"},
+                    ["Retry-After"] = []string{"180"}},
+                    Encoding.UTF8.GetBytes("{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Retry later\"}}"))
+            }, clock: clock)
+        let session = await fixture.ConnectAsync()
+        let core = session.Route!!.Events
+        let (_, feed) = core.SubscribeForGoldenTest()
+        using let subscription = feed
+        await fixture.Capture.Requests.RunAsync(Path.Combine(directory, "steering-mid-run.requests.golden.json"), async () -> {
+            let first = await fixture.SendAsync("session.send", "{\"sessionId\":\"fixture\",\"prompt\":\"Where should I run the example?\"}")
+            Assert.True(first.TryGetProperty("result", out _), first.GetRawText())
+            await clock.BackoffArmed.Task.WaitAsync(TestWatchdog.Timeout)
+            // Steering joins only a published run task; the drainer publishes it after the driver returns it.
+            Assert.True(SpinWait.SpinUntil(() -> session.Route!!.QueueAndTurn.Drainer.SteeringConsumer != nil, TestWatchdog.Timeout))
+            let steer = await fixture.SendAsync("session.send", "{\"sessionId\":\"fixture\"," +
+                "\"prompt\":\"Run it from the repository root.\",\"mode\":\"immediate\",\"clientTurnId\":\"steer-turn\"}")
+            Assert.True(steer.TryGetProperty("result", out _), steer.GetRawText())
+            Assert.Equal(1, (await session.Route!!.QueueAndTurn.Queue.SnapshotAsync()).Immediate.Length)
+            clock.FireBackoff()
+            let _ = await ReadEventAsync(feed.Reader, "session.idle")
+        })
+        let records = core.Read(nil, 100)
+        let users = records.Where(record -> record.Type == "user.message").Select(record -> record.Snapshot().Data).ToArray()
+        Assert.Equal(2, users.Length)
+        Assert.False(users[0].TryGetProperty("delivery", out _) && users[0].GetProperty("delivery").GetString() == "steering")
+        Assert.Equal("steering", users[1].GetProperty("delivery").GetString())
+        Assert.Equal("steer-turn", users[1].GetProperty("clientTurnId").GetString())
+        Assert.Equal(users[0].GetProperty("interactionId").GetString(), users[1].GetProperty("interactionId").GetString())
+        Assert.Single(records, record -> record.Type == "session.run_started")
+        let snapshot = await session.Route!!.QueueAndTurn.Queue.SnapshotAsync()
+        Assert.Empty(snapshot.Immediate)
+        Assert.Empty(snapshot.InFlight)
+        Assert.Equal(0, fixture.Outbound)
     }
 
     @Fact

@@ -23,12 +23,17 @@ internal sealed class PreRequestPipeline(hooks ModelRequestHooks?) {
         return options with { EffectiveEffort = selected }
     }
 
-    internal func FinalizeMessages(messages ImmutableList[CanonicalMessage]) ImmutableList[CanonicalMessage] {
+    // Stage 5 records steering (F1) before history is read; the pending memory message (F2) has no producer yet.
+    internal async func DrainImmediateAsync(context TurnAttemptContext, token CancellationToken) Task {
         observe?.Invoke("1")
         observe?.Invoke("2")
         observe?.Invoke("3")
         observe?.Invoke("4")
         observe?.Invoke("5")
+        if let drain = context.DrainImmediate { await drain(context, token).ConfigureAwait(false) }
+    }
+
+    internal func FinalizeMessages(messages ImmutableList[CanonicalMessage]) ImmutableList[CanonicalMessage] {
         observe?.Invoke("6")
         observe?.Invoke("7")
         var finalized = OrderHintAndWarning(messages)

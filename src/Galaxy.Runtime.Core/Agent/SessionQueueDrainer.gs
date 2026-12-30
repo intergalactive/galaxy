@@ -539,10 +539,9 @@ internal sealed class SessionQueueDrainer {
         let terminal = CycleResult(ClearedThrough: result.ClearedThrough, Failure: result.Failure)
         if !isCurrent() { return terminal }
         let retire = hooks.Retire
-        var failure = result.Failure
-        var reenter = false
+        var (reenter, failure) = await SalvageSteeringAsync(result.Failure, token).ConfigureAwait(false)
         if retire != nil && (!idleOnly || result.Stop.AbortRequest != nil) {
-            try { reenter = await retire(result.SalvageOrder, token).ConfigureAwait(false) }
+            try { reenter = await retire(result.SalvageOrder, token).ConfigureAwait(false) || reenter }
             catch (error Exception) {
                 token.ThrowIfCancellationRequested()
                 // The idle claim still checks the queue and background leases after a salvage fault.
@@ -555,6 +554,15 @@ internal sealed class SessionQueueDrainer {
             token.ThrowIfCancellationRequested()
             return CycleResult(ClearedThrough: result.ClearedThrough, Failure: CombineFailures(failure, error),
                 PauseBlocked: result.PauseBlocked)
+        }
+    }
+
+    // Late steering left in the lane at retirement re-enters the drain from the FIFO.
+    private async func SalvageSteeringAsync(earlier Exception?, token CancellationToken) Task[(bool, Exception?)] {
+        try { return (await queue.SalvageSteeringAsync(token).ConfigureAwait(false) != nil, earlier) }
+        catch (error Exception) {
+            token.ThrowIfCancellationRequested()
+            return (false, CombineFailures(earlier, error))
         }
     }
 
@@ -729,6 +737,8 @@ internal sealed class SessionQueueDrainer {
             await FlushAsync(flushDetached, token).ConfigureAwait(false)
             await foreground(token).ConfigureAwait(false)
         }
+        // Salvage per run so late steering precedes older queued items in this drain.
+        if run { let _ = await queue.SalvageSteeringAsync(token).ConfigureAwait(false) }
         if step is DrainStep.NotProcessed {
             let restored = await queue.RestoreFifoItemAsync(work).ConfigureAwait(false)
             if !restored { return DrainStep.Continue() }

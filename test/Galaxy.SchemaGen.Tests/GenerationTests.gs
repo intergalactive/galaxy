@@ -194,6 +194,65 @@ public class GenerationTests {
     }
 
     @Fact
+    public func NativeAdmissionSkipsAnnotationFreeSharedReferenceLayers() {
+        using let schema = SchemaFixture()
+        let layers = 30
+        let definitions = JsonObject()
+        var layer = 0
+        while layer < layers {
+            let next = "#/definitions/AdmissionLayer${layer + 1}"
+            definitions["AdmissionLayer$layer"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
+                "\"left\":{\"$$ref\":\"$next\"},\"right\":{\"$$ref\":\"$next\"}}}")
+            layer++
+        }
+        definitions["AdmissionLayer$layers"] = JsonNode.Parse("{\"type\":\"string\"}")
+        AddApiDefinitions(schema, definitions.ToJsonString())
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"root\":{\"$$ref\":\"#/definitions/AdmissionLayer0\"}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        // Expanding each shared reference per path would take 2^30 visits; a linear walk takes milliseconds.
+        let generation = Task.Run(() -> ContractGenerator.Generate(schema.Dir, output))
+        Assert.True(generation.Wait(TimeSpan.FromSeconds(60)), "generation did not finish within 60 seconds")
+        Assert.Empty(generation.Result)
+        let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+        let route = Assert.Single(router.Split('\n'), line -> line.Contains("NativeContractRoute(\"session.choose\"", StringComparison.Ordinal))
+        Assert.DoesNotContain("NativeParamRule", route, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func NativeAdmissionExpandsAnnotatedSharedReferencesOnEveryPath() {
+        using let schema = SchemaFixture()
+        AddApiDefinitions(schema,
+            "{\"SharedPreview\":{\"type\":\"string\",\"x-stability\":\"experimental\",\"x-feature\":\"sessions\"}," +
+            "\"SharedPlain\":{\"type\":\"object\",\"properties\":{\"again\":{\"$$ref\":\"#/definitions/SharedPlain\"}," +
+            "\"text\":{\"$$ref\":\"#/definitions/SharedText\"},\"more\":{\"$$ref\":\"#/definitions/SharedText\"}}}," +
+            "\"SharedText\":{\"type\":\"string\"}," +
+            "\"SharedPair\":{\"type\":\"object\",\"properties\":{\"left\":{\"$$ref\":\"#/definitions/SharedPreview\"}," +
+            "\"plain\":{\"$$ref\":\"#/definitions/SharedPlain\"},\"right\":{\"$$ref\":\"#/definitions/SharedPreview\"}}}}")
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
+            "\"first\":{\"$$ref\":\"#/definitions/SharedPair\"},\"second\":{\"$$ref\":\"#/definitions/SharedPair\"}," +
+            "\"list\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/SharedPair\"}}," +
+            "\"plain\":{\"$$ref\":\"#/definitions/SharedPlain\"}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+        let preview = "NativeParamRule(nil, false, nil, nil, true, \"sessions\")"
+        let pair = "NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(\"left\", false, nil, nil, false, nil, []NativeParamRule{$preview}), " +
+            "NativeParamRule(\"right\", false, nil, nil, false, nil, []NativeParamRule{$preview})})"
+        let expected = ", []NativeParamRule{NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(\"first\", false, nil, nil, false, nil, []NativeParamRule{$pair}), " +
+            "NativeParamRule(\"second\", false, nil, nil, false, nil, []NativeParamRule{$pair}), " +
+            "NativeParamRule(\"list\", false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, true, nil, nil, false, nil, []NativeParamRule{$pair})})})}),"
+        let route = Assert.Single(router.Split('\n'), line -> line.Contains("NativeContractRoute(\"session.choose\"", StringComparison.Ordinal))
+        Assert.EndsWith(expected, route, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func ExplicitRawMembersIgnoreEvenRecognizableInnerTypes() {
         using let schema = SchemaFixture()
         AddApiDefinitions(schema,

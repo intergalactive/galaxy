@@ -85,3 +85,14 @@ whose null-only status the generator cannot prove, for example through a
 reference cycle, counts as non-null. An aliased null arm
 then yields the same `NonNull` rule as the inline form, and an uncertain arm
 still fails generation rather than weakening admission.
+
+Admission-rule generation still expands every path that reaches an
+`x-stability: experimental` or `x-feature` annotation, so emitted rules are
+unchanged. It now caches, per schema node, whether any admission edge
+(property, array item, `$ref`, `allOf`, `anyOf`, `oneOf`) reaches such an
+annotation. Generation skips nodes that reach none. The cache is built once
+per node with reverse-edge propagation, so it stays exact on cycles. A
+shared annotation-free definition is therefore walked once, not once per
+path. Previously, layered shared references took exponential time (#134).
+The lint coverage and union walks already bound their work with visited
+sets, so they need no change.

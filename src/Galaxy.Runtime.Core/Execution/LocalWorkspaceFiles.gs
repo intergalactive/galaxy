@@ -107,21 +107,24 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentF
         return ValueTask[Stream](output)
     }
 
-    public func CreatePrivateAsync(path string, token CancellationToken) ValueTask[Stream] {
+    public func CreatePrivateAsync(path string, token CancellationToken) ValueTask[PrivateFile] {
         token.ThrowIfCancellationRequested()
         let absolute = Absolute(path)
+        let parent = RealPath(Path.GetDirectoryName(absolute)!!, token)
+        let destination = Path.Combine(parent, Path.GetFileName(absolute))
         if OperatingSystem.IsWindows() {
             let security = FileSecurity()
             security.SetAccessRuleProtection(true, false)
             let user = WindowsIdentity.GetCurrent().User ?? throw IOException("The current user has no security identifier.")
             security.SetOwner(user)
             security.AddAccessRule(FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow))
-            return ValueTask[Stream](FileSystemAclExtensions.Create(FileInfo(absolute), FileMode.CreateNew,
-                FileSystemRights.Write | FileSystemRights.Synchronize, FileShare.None, 4096, FileOptions.Asynchronous, security))
+            return ValueTask[PrivateFile](PrivateFile(destination,
+                FileSystemAclExtensions.Create(FileInfo(destination), FileMode.CreateNew,
+                    FileSystemRights.Write | FileSystemRights.Synchronize, FileShare.None, 4096, FileOptions.Asynchronous, security)))
         }
-        return ValueTask[Stream](FileStream(absolute, FileStreamOptions{
+        return ValueTask[PrivateFile](PrivateFile(destination, FileStream(destination, FileStreamOptions{
             Mode: FileMode.CreateNew, Access: FileAccess.Write, Share: FileShare.None, Options: FileOptions.Asynchronous,
-            UnixCreateMode: UnixFileMode.UserRead | UnixFileMode.UserWrite }))
+            UnixCreateMode: UnixFileMode.UserRead | UnixFileMode.UserWrite })))
     }
 
     public func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]] {

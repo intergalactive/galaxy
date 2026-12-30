@@ -55,7 +55,7 @@ public class LargeOutputSpillTests {
         let processor = Processor(Policy(directory.Path))
         let output = String('x', 20481)
         let shaped = await processor.ProcessAsync(TurnToolOutput("spill", "run_program", output, nil), CancellationToken.None)
-        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        let path = Assert.Single(NativeFiles(directory.Path))
         Assert.Equal(LargeOutputMessage.Build(output, 20481L, path, "grep", "full", "Program output"), shaped.Text)
         Assert.StartsWith("Program output too large to read at once (20.0 KB). Saved to: $path\n", shaped.Text)
         Assert.EndsWith("Preview (first 500 chars):\n" + String('x', 500), shaped.Text)
@@ -82,7 +82,7 @@ public class LargeOutputSpillTests {
         let processor = Processor(Policy(directory.Path) with { ThresholdBytes = 10L })
         let json = "  {\"items\":[1,2],\"name\":\"é\"}"
         let shaped = await processor.ProcessAsync(TurnToolOutput("json", "lookup", json, nil), CancellationToken.None)
-        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        let path = Assert.Single(NativeFiles(directory.Path))
         let expected = "{\n  \"items\": [\n    1,\n    2\n  ],\n  \"name\": \"é\"\n}"
         Assert.Equal(expected, File.ReadAllText(path).Replace("\r\n", "\n"))
         let facts = Facts(shaped)
@@ -91,7 +91,7 @@ public class LargeOutputSpillTests {
 
         let notJson = "{not json at all"
         let _ = await processor.ProcessAsync(TurnToolOutput("text", "lookup", notJson, nil), CancellationToken.None)
-        let raw = Assert.Single(Directory.GetFiles(directory.Path).Where(file -> file != path))
+        let raw = Assert.Single(NativeFiles(directory.Path).Where(file -> file != path))
         Assert.Equal(notJson, File.ReadAllText(raw))
     }
 
@@ -134,7 +134,7 @@ public class LargeOutputSpillTests {
 
         let onlyText = await processor.ProcessAsync(TurnToolOutput("text", "lookup", String('c', 30000), log),
             CancellationToken.None)
-        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        let path = Assert.Single(NativeFiles(directory.Path))
         Assert.Contains("Saved to: $path", onlyText.Text)
         Assert.Equal(String('b', 5000) + "\n\n" + suffix, onlyText.SessionLog)
         Assert.DoesNotContain(path, onlyText.SessionLog)
@@ -231,7 +231,7 @@ public class LargeOutputSpillTests {
         let fs = SpillFaultFiles(create: (path string, token CancellationToken) -> {
             partial = path
             File.WriteAllText(path, "partial")
-            return ValueTask.FromResult[Stream](FailingSpillStream(stage, cancellation))
+            return ValueTask.FromResult(PrivateFile(path, FailingSpillStream(stage, cancellation)))
         })
         let registry = LargeOutputRegistry(() -> fs, TimeProvider.System, warnings.Enqueue, () -> true)
         if stage == "cancel" {
@@ -278,21 +278,22 @@ public class LargeOutputSpillTests {
         Assert.Same(foreign, Activity.Current)
 
         let output = Galaxy.Runtime.TurnOutputProcessor.Adapt(Processor(Policy(directory.Path)))!!
-        let spilled = await output.ProcessAsync("ambient", "lookup", String('x', 30000), nil, CancellationToken.None)
+        using let occurrence = output.StartCall("ambient", "lookup")
+        let spilled = await occurrence.ProcessAsync(String('x', 30000), nil, CancellationToken.None)
         Assert.Contains("Saved to:", spilled.Text)
-        output.RecordRead("ambient-reader", Assert.Single(Directory.GetFiles(directory.Path)))
+        occurrence.RecordRead(Assert.Single(NativeFiles(directory.Path)))
         let invoker = SessionToolInvoker(AllowAllFixtureGate(), output)
-        let _ = await Dispatch(invoker, ReadingBackend(output), "ambient-writer", "{\"emit\":30000}")
+        let _ = await Dispatch(invoker, ReadingBackend(), "ambient-writer", "{\"emit\":30000}")
 
         Assert.Same(foreign, Activity.Current)
         Assert.False(foreign.TagObjects.Any(tag -> tag.Key.StartsWith("galaxy.tool.", StringComparison.Ordinal)))
     }
 
     internal sealed class SpillFaultFiles(
-        create Func[string, CancellationToken, ValueTask[Stream]]? = nil,
+        create Func[string, CancellationToken, ValueTask[PrivateFile]]? = nil,
         delete Func[string, CancellationToken, ValueTask]? = nil) : IWorkspaceFiles, IPrivateFileCreation {
         private let local LocalWorkspaceFiles = LocalWorkspaceFiles.Instance
-        public func CreatePrivateAsync(path string, token CancellationToken) ValueTask[Stream] ->
+        public func CreatePrivateAsync(path string, token CancellationToken) ValueTask[PrivateFile] ->
             if let fail = create { fail(path, token) } else { local.CreatePrivateAsync(path, token) }
         public func DeleteAsync(path string, token CancellationToken) ValueTask ->
             if let fail = delete { fail(path, token) } else { local.DeleteAsync(path, token) }
@@ -314,7 +315,7 @@ public class LargeOutputSpillTests {
         let processor = Processor(Policy(directory.Path))
         let log = String('s', 30000)
         let shaped = await processor.ProcessAsync(TurnToolOutput("log", "lookup", "short", log), CancellationToken.None)
-        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        let path = Assert.Single(NativeFiles(directory.Path))
         Assert.Equal("short", shaped.Text)
         Assert.Equal(String('s', 5000) + "\n\n[Truncated — full output (29.3 KB) temporarily saved to $path]", shaped.SessionLog)
         Assert.Equal(log, File.ReadAllText(path))
@@ -330,6 +331,29 @@ public class LargeOutputSpillTests {
         let cappedFailure = await capped.ProcessAsync(
             TurnToolOutput("failed-with-cap", "lookup", "short", "🙂🙂" + log), CancellationToken.None)
         Assert.Equal("🙂", cappedFailure.SessionLog)
+    }
+
+    @OsFact(TestOs.Unix, "Uses a Unix directory symbolic link.")
+    public async func SpillUsesTheResolvedDestinationForDisplayReadsAndCleanup() Task {
+        using let directory = TestTempDirectory("large-output-link")
+        let actual = Directory.CreateDirectory(directory.ChildPath("actual")).FullName
+        let _ = Directory.CreateDirectory(Path.Combine(actual, "nested"))
+        let alias = directory.ChildPath("link")
+        let _ = Directory.CreateSymbolicLink(alias, "actual/nested")
+        let registry = Registry()
+        let processor = LargeOutputProcessor(registry, Policy(alias + "/.."))
+        let text = String('x', 30000)
+        let shaped = await processor.ProcessAsync(TurnToolOutput("linked", "lookup", text, nil), CancellationToken.None)
+        let path = Assert.Single(NativeFiles(actual))
+        Assert.Contains("Saved to: $path", shaped.Text)
+        Assert.EndsWith("temporarily saved to $path]", shaped.SessionLog)
+        Assert.Equal(text, File.ReadAllText(path))
+        Assert.Equal("linked", registry.SpillSource(path))
+        Assert.Empty(Directory.GetFiles(directory.Path))
+
+        await registry.CleanupAsync()
+        Assert.False(File.Exists(path))
+        Assert.Empty(warnings)
     }
 
     @Fact
@@ -396,7 +420,7 @@ public class LargeOutputSpillTests {
         let registry = LargeOutputRegistry(() -> LocalWorkspaceFiles.Instance, TimeProvider.System, warnings.Enqueue, () -> keep)
         let processor = LargeOutputProcessor(registry, Policy(directory.Path))
         let _ = await processor.ProcessAsync(TurnToolOutput("one", "lookup", String('o', 30000), nil), CancellationToken.None)
-        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        let path = Assert.Single(NativeFiles(directory.Path))
         await registry.CleanupAsync()
         Assert.True(File.Exists(path))
         keep = false
@@ -425,10 +449,10 @@ public class LargeOutputSpillTests {
         let output = Galaxy.Runtime.TurnOutputProcessor.Adapt(
             LargeOutputProcessor(Registry(), Policy(directory.Path), sourceName))!!
         let invoker = SessionToolInvoker(AllowAllFixtureGate(), output)
-        let backend = ReadingBackend(output)
+        let backend = ReadingBackend()
 
         let writer = await Dispatch(invoker, backend, "$prefix-writer", "{\"emit\":30000}")
-        let path = Assert.Single(Directory.GetFiles(directory.Path))
+        let path = Assert.Single(NativeFiles(directory.Path))
         Assert.Contains("Saved to: $path", writer.ToolResult.TextResultForLlm)
         let _ = await Dispatch(invoker, backend, "$prefix-reader", JsonSerializer.Serialize(Dictionary[string, string]{["path"] = path}))
         let ordinary = Path.Combine(directory.Path, "plain.txt")
@@ -449,11 +473,58 @@ public class LargeOutputSpillTests {
     }
 
     @Fact
+    public async func OverlappingSameIdOccurrencesTagOnlyTheirOwnReadsAndSpills() Task {
+        using let directory = TestTempDirectory("large-output-occurrences")
+        let registry = Registry()
+        let policy = Policy(directory.Path)
+        let token = CancellationToken.None
+        let first = (await registry.WriteAsync("first-source", "first", policy, token))!!
+        let second = (await registry.WriteAsync("second-source", "second", policy, token))!!
+        let sourceName = "galaxy-test-" + Guid.NewGuid().ToString("N")
+        let spans = ConcurrentQueue[Activity]()
+        using let listener = ActivityListener()
+        listener.ShouldListenTo = source -> source.Name == sourceName
+        listener.Sample = (ref _ ActivityCreationOptions[ActivityContext]) -> ActivitySamplingResult.AllDataAndRecorded
+        listener.ActivityStopped = spans.Enqueue
+        ActivitySource.AddActivityListener(listener)
+
+        let output = Galaxy.Runtime.TurnOutputProcessor.Adapt(LargeOutputProcessor(registry, policy, sourceName))!!
+        let invoker = SessionToolInvoker(AllowAllFixtureGate(), output)
+        let firstStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let secondStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseFirst = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseSecond = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let backend = ReadingBackend(before: (size int32) -> {
+            if size == 30001 {
+                let _ = firstStarted.TrySetResult()
+                return releaseFirst.Task.WaitAsync(TestLiveness.Watchdog)
+            }
+            let _ = secondStarted.TrySetResult()
+            return releaseSecond.Task.WaitAsync(TestLiveness.Watchdog)
+        })
+        let one = Dispatch(invoker, backend, "repeated", "{\"emit\":30001,\"path\":${JsonSerializer.Serialize(first.NativePath)}}")
+        await firstStarted.Task.WaitAsync(TestLiveness.Watchdog)
+        let two = Dispatch(invoker, backend, "repeated", "{\"emit\":31001,\"path\":${JsonSerializer.Serialize(second.NativePath)}}")
+        await secondStarted.Task.WaitAsync(TestLiveness.Watchdog)
+        releaseFirst.SetResult()
+        let _ = await one.WaitAsync(TestLiveness.Watchdog)
+        releaseSecond.SetResult()
+        let _ = await two.WaitAsync(TestLiveness.Watchdog)
+
+        let bySource = spans.ToDictionary(span -> (span.GetTagItem("galaxy.tool.spill_source_call_id") as string) ?? "")
+        Assert.Equal(2, bySource.Count)
+        Assert.Equal("repeated", bySource["first-source"].GetTagItem("gen_ai.tool.call.id"))
+        Assert.Equal("repeated", bySource["second-source"].GetTagItem("gen_ai.tool.call.id"))
+        Assert.Equal(30001L, bySource["first-source"].GetTagItem("galaxy.tool.large_output_original_size_bytes"))
+        Assert.Equal(31001L, bySource["second-source"].GetTagItem("galaxy.tool.large_output_original_size_bytes"))
+    }
+
+    @Fact
     public async func McpInlineBlocksStayVerbatimWhileTheTextSpills() Task {
         using let directory = TestTempDirectory("large-output-mcp")
         let output = Galaxy.Runtime.TurnOutputProcessor.Adapt(Processor(Policy(directory.Path)))!!
         let blocks = "[{\"type\":\"text\",\"text\":\"${String('m', 30000)}\"}]"
-        let result = await Dispatch(SessionToolInvoker(AllowAllFixtureGate(), output), ReadingBackend(output), "mcp",
+        let result = await Dispatch(SessionToolInvoker(AllowAllFixtureGate(), output), ReadingBackend(), "mcp",
             "{\"emit\":30000,\"contents\":$blocks}")
         Assert.StartsWith("Output too large to read at once", result.ToolResult.TextResultForLlm)
         Assert.Equal(blocks, result.ToolResult.Contents!!.GetRawText())
@@ -493,7 +564,7 @@ public class LargeOutputSpillTests {
             .PathSeparator)
         let shaped = await LargeOutputProcessor(registry, policy).ProcessAsync(
             TurnToolOutput("sep", "lookup", String('s', 30000), nil), CancellationToken.None)
-        let native = Assert.Single(Directory.GetFiles(directory.Path))
+        let native = Assert.Single(NativeFiles(directory.Path))
         let rendered = native.Replace(Path.DirectorySeparatorChar, separator[0])
         Assert.NotEqual(native, rendered)
         Assert.Contains("Saved to: $rendered\n", shaped.Text)
@@ -508,12 +579,11 @@ public class LargeOutputSpillTests {
 
     @Fact
     public func WarmResumeKeepsOmittedOverridesAndEmptyObjectRestoresDefaults() {
-        let current = LargeOutputConfig(Enabled: false, MaxSizeBytes: 4096L)
-        Assert.Equal(current, LargeOutputConfig.Resumed(current, JsonElement.Parse("{}")))
-        Assert.Equal(current, LargeOutputConfig.Resumed(current, JsonElement.Parse("{\"largeOutput\":null}")))
-        Assert.Equal(LargeOutputConfig.Unset, LargeOutputConfig.Resumed(current, JsonElement.Parse("{\"largeOutput\":{}}")))
+        Assert.Null(LargeOutputConfig.PrepareOption(JsonElement.Parse("{}")))
+        Assert.Null(LargeOutputConfig.PrepareOption(JsonElement.Parse("{\"largeOutput\":null}")))
+        Assert.Equal(LargeOutputConfig.Unset, LargeOutputConfig.PrepareOption(JsonElement.Parse("{\"largeOutput\":{}}")))
         Assert.Equal(LargeOutputConfig(MaxSizeBytes: 9000L),
-            LargeOutputConfig.Resumed(current, JsonElement.Parse("{\"largeOutput\":{\"maxSizeBytes\":9000}}")))
+            LargeOutputConfig.PrepareOption(JsonElement.Parse("{\"largeOutput\":{\"maxSizeBytes\":9000}}")))
     }
 
     @Fact
@@ -522,12 +592,12 @@ public class LargeOutputSpillTests {
         let output = Galaxy.Runtime.TurnOutputProcessor.Adapt(Processor(Policy(directory.Path)))!!
         let invoker = SessionToolInvoker(AllowAllFixtureGate(), output)
         let big = String('r', 30000)
-        let skipped = await Dispatch(invoker, ReadingBackend(output, skip: true), "skip", "{\"emit\":30000}")
+        let skipped = await Dispatch(invoker, ReadingBackend(skip: true), "skip", "{\"emit\":30000}")
         Assert.Equal(big, skipped.ToolResult.TextResultForLlm)
         Assert.Null(skipped.ToolResult.SessionLog)
         let child = Galaxy.Runtime.Tools.ToolCall("child", FunctionInput("reader", "{\"emit\":30000}"), ProgramCaller("parent"))
         let raw = await invoker.DispatchAsync(child, ToolDispatchRequest(child, ToolDispatchRoute.External, JsonElement.Parse("{\"emit\":30000}"), nil),
-            ReadingBackend(output), CancellationToken.None)
+            ReadingBackend(), CancellationToken.None)
         Assert.Equal(big, raw.ToolResult.TextResultForLlm)
         Assert.Empty(Directory.GetFiles(directory.Path))
     }
@@ -542,6 +612,9 @@ public class LargeOutputSpillTests {
     private func Registry() LargeOutputRegistry ->
         LargeOutputRegistry(() -> LocalWorkspaceFiles.Instance, TimeProvider.System, warnings.Enqueue, () -> false)
 
+    private func NativeFiles(directory string) []string ->
+        Directory.GetFiles(LocalWorkspaceFiles.Instance.RealPathAsync(directory, CancellationToken.None).Result)
+
     private func Processor(policy LargeOutputPolicy) LargeOutputProcessor -> LargeOutputProcessor(Registry(), policy)
 
     private func Policy(directory string) LargeOutputPolicy ->
@@ -551,26 +624,27 @@ public class LargeOutputSpillTests {
         shaped.Facts.ToDictionary(fact -> fact.Key, fact -> fact.Value)
 
     // A fixture reading tool: emits a large result on request, and reports each path it reads to the spill registry.
-    private sealed class ReadingBackend(output IToolOutputProcessor, skip bool = false) : IToolDispatchBackend {
+    private sealed class ReadingBackend(skip bool = false, before Func[int32, Task]? = nil) : IToolDispatchBackend {
         public func PreparePermission(request ToolDispatchRequest) ToolPermissionRequest ->
             CustomToolPermissionRequest("reader", "", request.Arguments)
 
-        public func DispatchAsync(request ToolDispatchRequest, token CancellationToken) Task[ToolBackendResult] {
+        public async func DispatchAsync(request ToolDispatchRequest, token CancellationToken) Task[ToolBackendResult] {
             let arguments = request.Arguments!!
+            let size = if arguments.TryGetProperty("emit", out let count) { count.GetInt32() } else { 0 }
+            if let pause = before { await pause(size) }
             if arguments.TryGetProperty("path", out let path) {
                 let fullPath = Path.GetFullPath(path.GetString()!!)
                 using let reader = File.OpenRead(fullPath)
                 let _ = reader.ReadByte()
-                output.RecordRead(request.Call.Id, fullPath)
-                return Task.FromResult(ToolBackendResult(0L, ToolResult("read", ToolResultType.Success)))
+                request.ReadObserver?.RecordRead(fullPath)
+                if size == 0 { return ToolBackendResult(0L, ToolResult("read", ToolResultType.Success)) }
             }
             if arguments.TryGetProperty("mention", out let mention) {
-                return Task.FromResult(ToolBackendResult(0L, ToolResult(mention.GetString()!!, ToolResultType.Success)))
+                return ToolBackendResult(0L, ToolResult(mention.GetString()!!, ToolResultType.Success))
             }
-            let text = String('r', arguments.GetProperty("emit").GetInt32())
+            let text = String('r', size)
             let contents JsonElement? = if arguments.TryGetProperty("contents", out let blocks) { blocks.Clone() } else { nil }
-            return Task.FromResult(ToolBackendResult(0L, ToolResult(text, ToolResultType.Success, Contents: contents,
-                SkipLargeOutputProcessing: skip)))
+            return ToolBackendResult(0L, ToolResult(text, ToolResultType.Success, Contents: contents, SkipLargeOutputProcessing: skip))
         }
     }
 }

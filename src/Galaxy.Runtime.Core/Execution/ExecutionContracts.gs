@@ -166,9 +166,11 @@ public interface IWorkspaceFiles {
     func ProbeChangeAsync(path string, token CancellationToken) ValueTask[string?];
 }
 
-// Exclusive creation readable and writable only by the current user: mode 0600 at open, or an owner-only DACL.
+internal data class PrivateFile(NativePath string, Stream Stream)
+
+// Returns the resolved path used for exclusive owner-only creation (mode 0600 or an owner-only DACL).
 internal interface IPrivateFileCreation {
-    func CreatePrivateAsync(path string, token CancellationToken) ValueTask[Stream];
+    func CreatePrivateAsync(path string, token CancellationToken) ValueTask[PrivateFile];
 }
 
 public interface IWorkspaceLocalPaths {

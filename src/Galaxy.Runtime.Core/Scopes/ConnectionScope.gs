@@ -614,7 +614,8 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    internal func Dispatch(method string, args JsonElement, session SessionScope?, token CancellationToken) NativeDispatch {
+    internal func Dispatch(method string, args JsonElement, session SessionScope?, token CancellationToken,
+                           rawOptions ReadOnlyMemory[uint8] = default(ReadOnlyMemory[uint8])) NativeDispatch {
         if session != nil && Engine.Router.FindInbound(method)?.Scope != "server" {
             return DispatchResolvedSession(method, args, session, token)
         }
@@ -626,13 +627,14 @@ internal class ConnectionScope : IDisposable {
         }
         if let route = Engine.Router.Resolve(this, method, session) {
             if method == SessionCreate.Method && route.Metadata?.EngineHandled == true && Engine.Queries != nil {
-                return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionCreate.CreateAsync(this, args, token)))
+                return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionCreate.CreateAsync(this, args, token,
+                    rawOptions: rawOptions)))
             }
             if SessionQueries.IsLifecycle(method) && route.Metadata?.EngineHandled == true {
                 return NativeResult(Task.FromResult(SessionQueries.Invoke(this, method, args, token)))
             }
             if method == SessionResume.Method && route.Metadata?.EngineHandled == true && Engine.Queries != nil {
-                return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionResume.ResumeAsync(this, args, token)))
+                return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionResume.ResumeAsync(this, args, token, rawOptions)))
             }
             return route.Invoke(this, session, args, token)
         }

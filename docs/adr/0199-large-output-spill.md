@@ -48,9 +48,12 @@ The session log follows the owner decision in
 
 Spill files are created with owner-only access in one step: mode `0600` on
 Linux and macOS through the create mode, and on Windows a protected ACL whose
-only entry gives the current user full control. The registry on the root
-session attributes a file to its call only after the write, flush and close
-succeed. If any of those steps fails or is cancelled, the partial file is
+only entry gives the current user full control. The filesystem resolves the
+destination directory before opening the file, following
+symlinks before evaluating `..`. The path used at creation is also the path
+used for display, attribution, and cleanup. The root session's registry
+attributes a file to its call only after the write, flush and close succeed.
+If any of those steps fails or is cancelled, the partial file is
 deleted or queued for deletion even when completed spill files are kept. Session
 cleanup, through the large-output hook, deletes the files unless
 `GALAXY_KEEP_TEMP_FILES=true`. A missing file counts as deleted. A file that
@@ -59,10 +62,12 @@ left in the session's attribution registry.
 
 The tool layer sees this work only through `IToolOutputProcessor`, which the
 host implements, so the tool assembly stays free of file, clock and telemetry
-access. A tool that reads a file calls its `RecordRead` with its own call id.
+access. A tool reports a file it actually reads through its dispatch's read observer.
 When the path is a spill file, the call's `execute_tool` span gets
 `galaxy.tool.spill_source_call_id` with the id of the call that wrote it. The
-span also carries the 08 §7.7.1 `large_output_*` and `large_session_log_*`
+span is owned by a call occurrence, so overlapping calls with the same provider
+ID still attribute their reads and output facts to separate spans. Each span
+also carries the 08 §7.7.1 `large_output_*` and `large_session_log_*`
 attributes. These attributes go only on the span that `StartCall` opened for
 that call. When no span was opened, nothing is tagged, so an ambient span
 never receives them.
@@ -82,7 +87,8 @@ The owner settled the open points in
   attribution, cleanup and any future grant use the native path.
 - **Warm resume.** An omitted `largeOutput` keeps the current overrides. A
   supplied object replaces the override layer, so `{}` restores the inherited
-  defaults.
+  defaults. Create and resume decode the override before publishing a reply
+  or changing the session; malformed strings reject the request.
 - **Spans.** The turn tool phase opens `execute_tool` spans on the runtime
   activity source, named by `GALAXY_OTEL_SOURCE_NAME` (default `galaxy`). A
   standalone shaper opens no span. The 08 §7.7.1 attributes are recorded only

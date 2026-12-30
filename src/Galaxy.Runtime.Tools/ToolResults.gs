@@ -32,12 +32,11 @@ public data class ToolProcessedOutput(Text string, SessionLog string?)
 // Large-output processing (step 4), spill attribution (step 5) and the execute_tool span of the session that owns
 // the call. The host implements it, so this assembly stays free of file, clock and telemetry access.
 public interface IToolOutputProcessor {
-    // Opens the call's execute_tool span; the invoker disposes it when the call's result is shaped.
-    func StartCall(callId string, toolName string?) IDisposable?;
-    func ProcessAsync(callId string, toolName string?, text string, sessionLog string?,
-                      token CancellationToken) Task[ToolProcessedOutput];
-    // The registry lookup every reading tool calls with its own call id and the path it reads.
-    func RecordRead(callId string, path string);
+    func StartCall(callId string, toolName string?) IToolOutputCall;
+}
+
+public interface IToolOutputCall : IDisposable, IToolReadObserver {
+    func ProcessAsync(text string, sessionLog string?, token CancellationToken) Task[ToolProcessedOutput];
 }
 
 internal shared class ToolResultShaping {

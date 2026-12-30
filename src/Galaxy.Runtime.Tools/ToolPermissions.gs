@@ -87,14 +87,15 @@ public class SessionToolInvoker(gate IToolPermissionGate? = nil, output IToolOut
     internal async func DispatchAsync(call ToolCall, request ToolDispatchRequest, backend IToolDispatchBackend,
                                      token CancellationToken) Task[ToolExecutionEnvelope] {
         token.ThrowIfCancellationRequested()
-        using let span = output?.StartCall(call.Id, call.Input.Name)
-        let result = await backend.DispatchAsync(request, token).ConfigureAwait(false)
+        using let occurrence = output?.StartCall(call.Id, call.Input.Name)
+        let bound = if occurrence == nil { request } else { request with { ReadObserver = occurrence } }
+        let result = await backend.DispatchAsync(bound, token).ConfigureAwait(false)
         token.ThrowIfCancellationRequested()
         let shaped = ToolResultShaping.Shape(call, result)
-        guard let processor = output else { return shaped }
+        if occurrence == nil { return shaped }
         if ToolResultShaping.Skips(call, result.Result) { return shaped }
-        let processed = await processor.ProcessAsync(call.Id, call.Input.Name, result.Result.TextResultForLlm,
-            result.Result.SessionLog, token).ConfigureAwait(false)
+        let processed = await occurrence.ProcessAsync(result.Result.TextResultForLlm, result.Result.SessionLog, token)
+            .ConfigureAwait(false)
         return ToolResultShaping.Apply(shaped, processed)
     }
 

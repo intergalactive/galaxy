@@ -477,7 +477,7 @@ internal sealed class LiveSession : IDisposable {
 
     internal init(key RegistryKey, session SessionScope, lifecycle SessionLifecyclePin,
                   startedAt DateTimeOffset, metadata SessionRouteMetadata, publisher RecordedEventPublisher,
-                  cwd string?, creatingClientName string?, options JsonElement, streaming bool) {
+                  cwd string?, creatingClientName string?, options JsonElement, streaming bool, largeOutput LargeOutputConfig) {
         Scope = session
         this.lifecycle = lifecycle
         let engine = session.Engine
@@ -522,7 +522,7 @@ internal sealed class LiveSession : IDisposable {
         LargeOutput = LargeOutputRegistry(() -> engine.Execution.Bind(ExecutionPlacement.Host).Files(), engine.Clock,
             (message string) -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.LargeOutput", message, clock: engine.Clock),
             () -> engine.Knobs.ReadExact(LargeOutputPolicy.KeepFilesKnob) == "true", engine.Process.SpillCleanup)
-        LargeOutput.Session = LargeOutputConfig.Read(LargeOutputConfig.Option(options))
+        LargeOutput.Session = largeOutput
         QueueAndTurn = SessionQueueAndTurnState(session, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
                 flags: session.FeatureFlags, activity: activity,

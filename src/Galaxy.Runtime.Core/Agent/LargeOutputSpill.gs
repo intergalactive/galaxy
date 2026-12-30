@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Tokens
 import Galaxy.Base.Tools
@@ -30,22 +31,30 @@ internal data class LargeOutputConfig(Enabled bool? = nil, MaxSizeBytes int64? =
                 flag.ValueKind == JsonValueKind.False) { flag.GetBoolean() } else { nil }
             let size int64? = if config.TryGetProperty("maxSizeBytes", out let bytes) &&
                 bytes.ValueKind == JsonValueKind.Number && bytes.TryGetInt64(out let parsed) && parsed > 0L { parsed } else { nil }
-            let directory = if config.TryGetProperty("outputDir", out let dir) && dir.ValueKind == JsonValueKind.String &&
-                Path.IsPathFullyQualified(dir.GetString()!!) { dir.GetString() } else { nil }
-            let separator = if config.TryGetProperty("pathSeparator", out let sep) && sep.ValueKind == JsonValueKind.String &&
-                (sep.GetString() == "/" || sep.GetString() == "\\") { sep.GetString() } else { nil }
-            return LargeOutputConfig(enabled, size, directory, separator)
+            let directory = ReadString(config, "outputDir")
+            let separator = ReadString(config, "pathSeparator")
+            return LargeOutputConfig(enabled, size,
+                if directory != nil && Path.IsPathFullyQualified(directory) { directory } else { nil },
+                if separator is "/" or "\\" { separator } else { nil })
         }
 
-        // The largeOutput member of session.create or session.resume options; nil when absent or null.
-        internal func Option(options JsonElement) JsonElement? ->
-            if options.ValueKind == JsonValueKind.Object && options.TryGetProperty("largeOutput", out let value) &&
-                value.ValueKind != JsonValueKind.Null { value } else { nil }
+        private func ReadString(config JsonElement, field string) string? ->
+            if config.TryGetProperty(field, out let value) && value.ValueKind == JsonValueKind.String {
+                SessionCreate.Text(config, field)
+            } else { nil }
 
         // Warm resume: an omitted option keeps the current overrides; a supplied object replaces them, so {} restores
         // the inherited defaults.
-        internal func Resumed(current LargeOutputConfig, options JsonElement) LargeOutputConfig ->
-            if let supplied = Option(options) { Read(supplied) } else { current }
+        internal func PrepareOption(options JsonElement?,
+                                    rawOptions ReadOnlyMemory[uint8] = default(ReadOnlyMemory[uint8])) LargeOutputConfig? {
+            guard let supplied = options else { return nil }
+            if supplied.ValueKind != JsonValueKind.Object || !supplied.TryGetProperty("largeOutput", out let value) ||
+                value.ValueKind == JsonValueKind.Null { return nil }
+            if rawOptions.IsEmpty || value.ValueKind != JsonValueKind.Object { return Read(value) }
+            // Framing repairs unpaired escapes for general JSON handling. Validate this option against its original strings.
+            using let original = JsonDocument.Parse(rawOptions, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+            return Read(original.RootElement.GetProperty("largeOutput"))
+        }
 
         internal func FromSettings(settings SettingsSnapshot) LargeOutputConfig {
             guard let tools = settings.Get("tools") else { return Unset }
@@ -183,7 +192,7 @@ internal sealed class LargeOutputRegistry(files Func[IWorkspaceFiles], clock Tim
     private let deletions LargeOutputCleanup = cleanup ?? LargeOutputCleanup(warn)
     internal let Tokens SessionTokenCounts = SessionTokenCounts()
 
-    // The session's largeOutput option layer; see LargeOutputConfig.Resumed for warm resume.
+    // The session's largeOutput option layer; warm resume updates it only when the option is supplied.
     internal var Session LargeOutputConfig = LargeOutputConfig.Unset
 
     internal func SpillSource(path string) string? {
@@ -211,9 +220,10 @@ internal sealed class LargeOutputRegistry(files Func[IWorkspaceFiles], clock Tim
                 throw IOException("The session filesystem cannot create private files.")
             }
             {
-                let stream = await creator.CreatePrivateAsync(native, token).ConfigureAwait(false)
+                let file = await creator.CreatePrivateAsync(native, token).ConfigureAwait(false)
+                native = file.NativePath
                 owned = target
-                await using let handle = stream
+                await using let handle = file.Stream
                 await handle.WriteAsync(body, token).ConfigureAwait(false)
                 await handle.FlushAsync(token).ConfigureAwait(false)
             }

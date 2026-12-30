@@ -25,11 +25,12 @@ internal shared class SessionResume {
         registry.RegisterEngineHandled("server", Method)
     }
 
-    internal func ResumeAsync(connection ConnectionScope, options JsonElement, token CancellationToken) Task[JsonElement] {
+    internal func ResumeAsync(connection ConnectionScope, options JsonElement, token CancellationToken,
+                              rawOptions ReadOnlyMemory[uint8] = default(ReadOnlyMemory[uint8])) Task[JsonElement] {
         if options.ValueKind != JsonValueKind.Object { throw SessionCreate.Invalid("Session options must be an object.") }
         let id = SessionCreate.OptionText(options, "sessionId")
         if !SessionId.IsValid(id) { throw SessionCreate.Invalid("sessionId must be a valid session ID.") }
-        let optionsPlan = WarmResumeOptions(options)
+        let optionsPlan = WarmResumeOptions(options, LargeOutputConfig.PrepareOption(options, rawOptions))
         let engine = connection.Engine
         let dispatch = RuntimeContext.Dispatch.Current
         return engine.Routes.Lifecycle.RunSessionAsync[JsonElement](id!!, true, false,
@@ -171,7 +172,7 @@ internal shared class SessionResume {
                     if generationOverride { route.Events.SetStreaming(streaming) }
                 }
                 route.PromptInputs.CommitResume(prompt)
-                route.LargeOutput.Session = LargeOutputConfig.Resumed(route.LargeOutput.Session, plan.Options)
+                if let largeOutput = plan.LargeOutput { route.LargeOutput.Session = largeOutput }
                 route.Identity.Metadata = route.Identity.Metadata with { Descriptor = descriptor }
                 if target != nil {
                     connection.CommitResumeLocked(target, plan.Options, plan.Features.Callbacks, reply != nil, reference)
@@ -222,7 +223,8 @@ internal shared class SessionResume {
     }
 }
 
-internal sealed class WarmResumeOptions(options JsonElement) {
+internal sealed class WarmResumeOptions(options JsonElement, largeOutput LargeOutputConfig?) {
+    internal let LargeOutput LargeOutputConfig? = largeOutput
     internal let Shells ShellOptions = ShellOptions.Read(options, ShellOptions.PlatformShell)
     internal let Options JsonElement = options
     internal let Available ImmutableArray[string] = SessionCreate.Names(options, "availableTools")

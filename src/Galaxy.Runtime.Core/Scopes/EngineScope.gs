@@ -340,6 +340,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                               operation SessionConstructionOperation? = nil,
                               construction SessionCreatePlan? = nil, dispatch RequestDispatch? = nil) SessionScope {
         caller.ThrowIfCancellationRequested()
+        let largeOutput = construction?.LargeOutput ?? LargeOutputConfig.PrepareOption(sessionOptions) ?? LargeOutputConfig.Unset
         let provider = SessionProviderOptions.Read(sessionOptions)
         let id = publicId ?? nativeId ?? SessionId.Mint()
         let native = nativeId ?? id
@@ -385,7 +386,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             let creatingClientName = if let options = sessionOptions { EventEmissionFields.Text(options, "clientName") } else { nil }
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
                 flags, resolved, repo, loop, selection, cwd, creatingClientName, suppressStart,
-                operation, construction, ref registry, dispatch, sessionOptions)
+                operation, construction, ref registry, dispatch, sessionOptions, largeOutput)
             WriteProviderWarnings(warnings, session.PublicId)
             selection.Report((level, message) -> WriteProviderDiagnostic(level, message, session.PublicId))
             return session
@@ -454,7 +455,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                 resolved SettingsSnapshot, repo RepositorySettings, loop TurnLoopConfig,
                                 selection ModelSelectionResult, cwd string?, creatingClientName string?, suppressStart bool,
                                 operation SessionConstructionOperation?, construction SessionCreatePlan?,
-                                ref registry ProviderRegistry?, dispatch RequestDispatch?, sessionOptions JsonElement?) SessionScope {
+                                ref registry ProviderRegistry?, dispatch RequestDispatch?, sessionOptions JsonElement?,
+                                largeOutput LargeOutputConfig) SessionScope {
         let startedAt = Clock.GetUtcNow()
         using let work = EnterWork()
         using let lockOwner = LockOwnerScope.Enter()
@@ -482,7 +484,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     operation?.Stage(staged, () -> ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction,
                         dispatch, sessionOptions, operation))
                     let route = Routes.Reserve(staged, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd,
-                        creatingClientName, sessionOptions ?? default(JsonElement), streaming: construction?.Streaming ?? true)
+                        creatingClientName, largeOutput, sessionOptions ?? default(JsonElement), streaming: construction?.Streaming ?? true)
                     staged.Route = route
                     if construction != nil && owner != nil && !owner.IsDirect {
                         if dispatch != nil {

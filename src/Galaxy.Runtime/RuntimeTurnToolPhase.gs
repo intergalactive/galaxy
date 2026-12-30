@@ -44,34 +44,26 @@ internal sealed class TurnOutputProcessor(inner ITurnToolOutputProcessor) : IToo
             if let inner = processor { TurnOutputProcessor(inner) } else { nil }
     }
 
-    // Each call's own execute_tool span; a call without one is tagged nowhere, never on the ambient span.
-    private let spans ConcurrentDictionary[string, Activity] = ConcurrentDictionary[string, Activity]()
+    public func StartCall(callId string, toolName string?) IToolOutputCall ->
+        CallOccurrence(inner, callId, toolName, ToolTelemetry.Start(inner.TelemetrySourceName, callId, toolName))
 
-    public func StartCall(callId string, toolName string?) IDisposable? {
-        guard let span = ToolTelemetry.Start(inner.TelemetrySourceName, callId, toolName) else { return nil }
-        spans[callId] = span
-        return CallSpan(this, callId, span)
-    }
-
-    public async func ProcessAsync(callId string, toolName string?, text string, sessionLog string?,
-                                   token CancellationToken) Task[ToolProcessedOutput] {
-        let shaped = await inner.ProcessAsync(TurnToolOutput(callId, toolName, text, sessionLog), token).ConfigureAwait(false)
-        if spans.TryGetValue(callId, out let span) {
-            for fact in shaped.Facts { let _ = span.SetTag(fact.Key, fact.Value) }
+    // The handle owns a single occurrence even when the provider repeats a call ID.
+    private sealed class CallOccurrence(inner ITurnToolOutputProcessor, callId string,
+                                        toolName string?, span Activity?) : IToolOutputCall {
+        public async func ProcessAsync(text string, sessionLog string?, token CancellationToken) Task[ToolProcessedOutput] {
+            let shaped = await inner.ProcessAsync(TurnToolOutput(callId, toolName, text, sessionLog), token).ConfigureAwait(false)
+            if let activity = span {
+                for fact in shaped.Facts { let _ = activity.SetTag(fact.Key, fact.Value) }
+            }
+            return ToolProcessedOutput(shaped.Text, shaped.SessionLog)
         }
-        return ToolProcessedOutput(shaped.Text, shaped.SessionLog)
-    }
 
-    public func RecordRead(callId string, path string) {
-        guard let source = inner.SpillSource(path) else { return }
-        if spans.TryGetValue(callId, out let span) { let _ = span.SetTag(ToolTelemetry.SpillSourceCallIdAttribute, source) }
-    }
-
-    private sealed class CallSpan(owner TurnOutputProcessor, callId string, span Activity) : IDisposable {
-        public func Dispose() {
-            let _ = owner.spans.TryRemove(KeyValuePair[string, Activity](callId, span))
-            span.Dispose()
+        public func RecordRead(path string) {
+            guard let activity = span else { return }
+            if let source = inner.SpillSource(path) { let _ = activity.SetTag(ToolTelemetry.SpillSourceCallIdAttribute, source) }
         }
+
+        public func Dispose() { span?.Dispose() }
     }
 }
 

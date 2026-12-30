@@ -50,7 +50,10 @@ internal data class LargeOutputConfig(Enabled bool? = nil, MaxSizeBytes int64? =
         internal func FromSettings(settings SettingsSnapshot) LargeOutputConfig {
             guard let tools = settings.Get("tools") else { return Unset }
             if tools.ValueKind != JsonValueKind.Object || !tools.TryGetProperty("largeOutput", out let config) { return Unset }
-            return Read(config) with { PathSeparator = nil }
+            let configured = settings.ConfiguredTools
+            let threshold = if configured.ValueKind == JsonValueKind.Object &&
+                configured.TryGetProperty("largeOutput", out let supplied) { Read(supplied).MaxSizeBytes } else { nil }
+            return Read(config) with { MaxSizeBytes = threshold, PathSeparator = nil }
         }
     }
 }
@@ -137,15 +140,47 @@ internal shared class SessionLogDisplay {
 
 internal data class LargeOutputSpillFile(NativePath string, JsonFormatted bool)
 
-internal data class LargeOutputSpillEntry(NativePath string, CallId string)
+internal data class LargeOutputSpillEntry(NativePath string, CallId string, Target IWorkspaceFiles)
+
+// Deletion retries retain only the filesystem and path, never a session or attribution.
+internal sealed class LargeOutputCleanup(warnRetry Action[string]) {
+    private data class Deletion(Target IWorkspaceFiles, Path string)
+    private let gate object = Object()
+    private let pending List[Deletion] = List[Deletion]()
+
+    internal func DeleteAsync(target IWorkspaceFiles, path string, warn Action[string]) Task ->
+        TryDeleteAsync(Deletion(target, path), warn)
+
+    internal async func RetryAsync() Task {
+        var batch = Array.Empty[Deletion]()
+        lock gate {
+            if pending.Count == 0 { return }
+            batch = pending.ToArray()
+            pending.Clear()
+        }
+        for entry in batch { await TryDeleteAsync(entry, warnRetry).ConfigureAwait(false) }
+    }
+
+    private async func TryDeleteAsync(entry Deletion, warn Action[string]) Task {
+        try {
+            await entry.Target.DeleteAsync(entry.Path, CancellationToken.None).ConfigureAwait(false)
+        } catch (FileNotFoundException) {
+        } catch (DirectoryNotFoundException) {
+        } catch (error Exception) {
+            lock gate { pending.Add(entry) }
+            warn("Large output file '${entry.Path}' was not deleted: ${error.Message}")
+        }
+    }
+}
 
 // The root session's spill registry: attribution by call id and cleanup through the large-output hook.
 internal sealed class LargeOutputRegistry(files Func[IWorkspaceFiles], clock TimeProvider, warn Action[string],
-                                          keepFiles Func[bool]) {
+                                          keepFiles Func[bool], cleanup LargeOutputCleanup? = nil) {
     internal const JsonFormatLimitBytes int64 = 5L * 1024L * 1024L
     private let gate object = Object()
     private let entries Dictionary[string, LargeOutputSpillEntry] = Dictionary[string, LargeOutputSpillEntry](StringComparer.Ordinal)
     private let order List[LargeOutputSpillEntry] = List[LargeOutputSpillEntry]()
+    private let deletions LargeOutputCleanup = cleanup ?? LargeOutputCleanup(warn)
     internal let Tokens SessionTokenCounts = SessionTokenCounts()
 
     // The session's largeOutput option layer; see LargeOutputConfig.Resumed for warm resume.
@@ -162,55 +197,53 @@ internal sealed class LargeOutputRegistry(files Func[IWorkspaceFiles], clock Tim
     // Returns nil when the write fails; the failure is logged and the caller keeps the original output.
     internal async func WriteAsync(callId string, content string, policy LargeOutputPolicy,
                                    token CancellationToken) Task[LargeOutputSpillFile?] {
-        let name = clock.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture) +
-            "-galaxy-tool-output-" + Guid.NewGuid().ToString("N") + ".txt"
-        let native = Path.Combine(policy.OutputDir, name)
-        let (body, json) = Pretty(content)
+        var native = policy.OutputDir
+        var owned IWorkspaceFiles? = nil
+        var formatted = false
         try {
-            guard let creator = files() as IPrivateFileCreation else {
+            let name = clock.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture) +
+                "-galaxy-tool-output-" + Guid.NewGuid().ToString("N") + ".txt"
+            native = Path.Combine(policy.OutputDir, name)
+            let (body, json) = Pretty(content)
+            formatted = json
+            let target = files()
+            guard let creator = target as IPrivateFileCreation else {
                 throw IOException("The session filesystem cannot create private files.")
             }
-            await using let stream = await creator.CreatePrivateAsync(native, token).ConfigureAwait(false)
-            await stream.WriteAsync(body, token).ConfigureAwait(false)
-            await stream.FlushAsync(token).ConfigureAwait(false)
-        } catch (error Exception) when (error is not OperationCanceledException) {
+            {
+                let stream = await creator.CreatePrivateAsync(native, token).ConfigureAwait(false)
+                owned = target
+                await using let handle = stream
+                await handle.WriteAsync(body, token).ConfigureAwait(false)
+                await handle.FlushAsync(token).ConfigureAwait(false)
+            }
+            token.ThrowIfCancellationRequested()
+        } catch (error Exception) {
+            if let target = owned { await deletions.DeleteAsync(target, native, warn).ConfigureAwait(false) }
+            if error is OperationCanceledException { rethrow }
+            token.ThrowIfCancellationRequested()
             warn("Large output for tool call $callId was not saved to '$native': ${error.Message}")
             return nil
         }
-        let entry = LargeOutputSpillEntry(native, callId)
+        let entry = LargeOutputSpillEntry(native, callId, owned)
         lock gate {
             entries[native] = entry
             order.Add(entry)
         }
-        return LargeOutputSpillFile(native, json)
+        return LargeOutputSpillFile(native, formatted)
     }
 
-    // Deletes every spill file unless GALAXY_KEEP_TEMP_FILES=true; an entry stays until its deletion succeeds.
+    // At teardown, transfer failed deletions out of the session before the route is removed.
     internal async func CleanupAsync() Task {
         var pending = Array.Empty[LargeOutputSpillEntry]()
-        lock gate { pending = order.ToArray() }
-        if pending.Length == 0 || keepFiles() { return }
-        guard let target = Target() else { return }
-        for entry in pending {
-            try {
-                await target.DeleteAsync(entry.NativePath, CancellationToken.None).ConfigureAwait(false)
-            } catch (error Exception) {
-                warn("Large output file '${entry.NativePath}' was not deleted: ${error.Message}")
-                continue
-            }
-            lock gate {
-                let _ = order.Remove(entry)
-                let _ = entries.Remove(entry.NativePath)
-            }
+        lock gate {
+            if order.Count == 0 || keepFiles() { return }
+            pending = order.ToArray()
+            order.Clear()
+            entries.Clear()
         }
-    }
-
-    private func Target() IWorkspaceFiles? {
-        try {
-            return files()
-        } catch (error Exception) {
-            warn("Large output files were not deleted: ${error.Message}")
-            return nil
+        for entry in pending {
+            await deletions.DeleteAsync(entry.Target, entry.NativePath, warn).ConfigureAwait(false)
         }
     }
 
@@ -226,7 +259,7 @@ internal sealed class LargeOutputRegistry(files Func[IWorkspaceFiles], clock Tim
             document.WriteTo(writer)
             writer.Flush()
             return (buffer.WrittenSpan.ToArray(), true)
-        } catch (JsonException) {
+        } catch (error Exception) when (error is JsonException or InvalidOperationException) {
             return (raw, false)
         }
     }

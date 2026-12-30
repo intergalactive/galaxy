@@ -329,13 +329,15 @@ internal shared class ToolPhaseProjection {
             writer.WriteEndObject()
         }
         if success || result.TextResultForLlm != error || result.Contents != nil ||
-            result.StructuredContent != nil || result.McpResultMeta != nil || references != nil {
+            result.StructuredContent != nil || result.McpResultMeta != nil || references != nil || result.SessionLog != nil {
             writer.WriteStartObject("result")
             WriteBackendText(writer, "content", result.TextResultForLlm)
             if success {
                 WriteBackendText(writer, "detailedContent",
                     if call.Input.Name == "skill" { result.TextResultForLlm } else { result.DetailedContent() })
                 WriteCompletionBinaries(writer, result.BinaryResultsForLlm)
+            } else if let sessionLog = result.SessionLog {
+                WriteBackendText(writer, "detailedContent", sessionLog)
             }
             Write(writer, "contents", result.Contents)
             Write(writer, "structuredContent", result.StructuredContent)

@@ -951,6 +951,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             Task.WhenAll(closing.Sessions.Select(session -> session.DisposeAsync(clock).AsTask())),
             HostEvents.WaitForShutdownAsync(clock)
         ).ConfigureAwait(false)
+        await Process.SpillCleanup.RetryAsync().ConfigureAwait(false)
     }
 
     private async func CaptureCloseFailureAsync(work Task) Task[ExceptionDispatchInfo?] {

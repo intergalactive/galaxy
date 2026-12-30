@@ -654,6 +654,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                 for connection in Attachments.Snapshot() { connection.DetachSession(this) }
             }
             await Engine.Routes.CompleteDisposalAsync(key).ConfigureAwait(false)
+            await Engine.Process.SpillCleanup.RetryAsync().ConfigureAwait(false)
         }
     }
 

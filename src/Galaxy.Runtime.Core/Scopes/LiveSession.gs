@@ -521,7 +521,7 @@ internal sealed class LiveSession : IDisposable {
         PromptInputs = SessionPromptInputs(this, options, engine.Knobs.ReadExact, freezePhaseTools: toolPhase != nil)
         LargeOutput = LargeOutputRegistry(() -> engine.Execution.Bind(ExecutionPlacement.Host).Files(), engine.Clock,
             (message string) -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.LargeOutput", message, clock: engine.Clock),
-            () -> engine.Knobs.ReadExact(LargeOutputPolicy.KeepFilesKnob) == "true")
+            () -> engine.Knobs.ReadExact(LargeOutputPolicy.KeepFilesKnob) == "true", engine.Process.SpillCleanup)
         LargeOutput.Session = LargeOutputConfig.Read(LargeOutputConfig.Option(options))
         QueueAndTurn = SessionQueueAndTurnState(session, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,

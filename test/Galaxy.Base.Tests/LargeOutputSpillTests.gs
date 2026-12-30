@@ -204,6 +204,69 @@ public class LargeOutputSpillTests {
     }
 
     @Fact
+    public async func EscapedLoneSurrogateSpillsVerbatimAndDoesNotBlockTheSeparateLog() Task {
+        using let directory = TestTempDirectory("large-output-surrogate")
+        let text = "{\"value\":\"\\uD800" + String('x', 30000) + "\"}"
+        let log = String('l', 30000)
+        let shaped = await Processor(Policy(directory.Path)).ProcessAsync(
+            TurnToolOutput("surrogate", "lookup", text, log), CancellationToken.None)
+
+        Assert.Contains("Saved to:", shaped.Text)
+        let saved = Directory.GetFiles(directory.Path).Select(path -> File.ReadAllText(path)).ToArray()
+        Assert.Equal(2, saved.Length)
+        Assert.Contains(text, saved)
+        Assert.Contains(log, saved)
+        Assert.Equal(false, Facts(shaped)["galaxy.tool.large_output_json_formatted"])
+    }
+
+    @Theory
+    @InlineData("write")
+    @InlineData("flush")
+    @InlineData("dispose")
+    @InlineData("cancel")
+    public async func AnIncompleteSpillIsDeletedAndNeverAttributed(stage string) Task {
+        using let directory = TestTempDirectory("large-output-partial")
+        using let cancellation = CancellationTokenSource()
+        var partial string? = nil
+        let fs = SpillFaultFiles(create: (path string, token CancellationToken) -> {
+            partial = path
+            File.WriteAllText(path, "partial")
+            return ValueTask.FromResult[Stream](FailingSpillStream(stage, cancellation))
+        })
+        let registry = LargeOutputRegistry(() -> fs, TimeProvider.System, warnings.Enqueue, () -> true)
+        if stage == "cancel" {
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
+                let _ = await registry.WriteAsync("partial", "content", Policy(directory.Path), cancellation.Token)
+            })
+        } else {
+            Assert.Null(await registry.WriteAsync("partial", "content", Policy(directory.Path), cancellation.Token))
+            Assert.Single(warnings)
+        }
+        Assert.NotNull(partial)
+        Assert.Empty(Directory.GetFiles(directory.Path))
+        Assert.Null(registry.SpillSource(partial!!))
+    }
+
+    private sealed class FailingSpillStream(stage string, cancellation CancellationTokenSource) : MemoryStream {
+        public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+            if stage == "write" { throw IOException("Write failed.") }
+            if stage == "cancel" { cancellation.Cancel() }
+            return base.WriteAsync(buffer, token)
+        }
+
+        public override func FlushAsync(token CancellationToken) Task {
+            if stage == "flush" { throw IOException("Flush failed.") }
+            return base.FlushAsync(token)
+        }
+
+        public override func DisposeAsync() ValueTask {
+            let disposed = base.DisposeAsync()
+            if stage == "dispose" { throw IOException("Disposal failed.") }
+            return disposed
+        }
+    }
+
+    @Fact
     public async func SpanFactsNeverLandOnAnAmbientForeignSpan() Task {
         using let directory = TestTempDirectory("large-output-ambient")
         using let source = ActivitySource("large-output-foreign-" + Guid.NewGuid().ToString("N"))
@@ -223,6 +286,26 @@ public class LargeOutputSpillTests {
 
         Assert.Same(foreign, Activity.Current)
         Assert.False(foreign.TagObjects.Any(tag -> tag.Key.StartsWith("galaxy.tool.", StringComparison.Ordinal)))
+    }
+
+    internal sealed class SpillFaultFiles(
+        create Func[string, CancellationToken, ValueTask[Stream]]? = nil,
+        delete Func[string, CancellationToken, ValueTask]? = nil) : IWorkspaceFiles, IPrivateFileCreation {
+        private let local LocalWorkspaceFiles = LocalWorkspaceFiles.Instance
+        public func CreatePrivateAsync(path string, token CancellationToken) ValueTask[Stream] ->
+            if let fail = create { fail(path, token) } else { local.CreatePrivateAsync(path, token) }
+        public func DeleteAsync(path string, token CancellationToken) ValueTask ->
+            if let fail = delete { fail(path, token) } else { local.DeleteAsync(path, token) }
+        public func StatAsync(path string, token CancellationToken) ValueTask[WorkspaceStat?] -> local.StatAsync(path, token)
+        public func OpenReadAsync(path string, token CancellationToken) ValueTask[Stream] -> local.OpenReadAsync(path, token)
+        public func OpenWriteAsync(path string, overwrite bool, token CancellationToken) ValueTask[Stream] ->
+            local.OpenWriteAsync(path, overwrite, token)
+        public func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]] -> local.ListAsync(path, token)
+        public func RenameAsync(source string, destination string, overwrite bool, token CancellationToken) ValueTask ->
+            local.RenameAsync(source, destination, overwrite, token)
+        public func ReadLinkAsync(path string, token CancellationToken) ValueTask[string?] -> local.ReadLinkAsync(path, token)
+        public func RealPathAsync(path string, token CancellationToken) ValueTask[string] -> local.RealPathAsync(path, token)
+        public func ProbeChangeAsync(path string, token CancellationToken) ValueTask[string?] -> local.ProbeChangeAsync(path, token)
     }
 
     @Fact

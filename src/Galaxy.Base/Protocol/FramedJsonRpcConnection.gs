@@ -632,48 +632,50 @@ public class FramedJsonRpcConnection {
             Limits.FatalLimitFlushTimeout, cancellationToken, onFatalClose)
     }
 
-    private func FinishFatalAsync(output OutboundFrameWriter, body ReadOnlyMemory[uint8],
+    private async func FinishFatalAsync(output OutboundFrameWriter, body ReadOnlyMemory[uint8],
                                   timeout TimeSpan, cancellationToken CancellationToken, onFatalClose Action?) Task {
         // Fence new callbacks before arming the timer, but count the close claim against the budget.
         let start = timeProvider.GetTimestamp()
         let steps = fatalTeardown
         steps?.ClaimFatalClose?.Invoke()
-        let remaining = timeout - timeProvider.GetElapsedTime(start)
-        let deadline = CancellationTokenSource(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, timeProvider)
+        using let expired = CancellationTokenSource()
+        using let deadline = BudgetDeadline(timeProvider, start, timeout, () -> CancelFatalDeadline(expired))
+        deadline.Arm()
+        if timeProvider.GetElapsedTime(start) >= timeout { expired.Cancel() }
         Volatile.Write(ref fatalFrame, 1)
         onFatalClose?.Invoke()
         steps?.RejectCallbacks?.Invoke()
-        let wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token)
+        using let wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expired.Token)
         // Start cleanup without delaying a final reply that does not depend on it.
         if steps != nil { fatalCleanup = CleanupAsync(steps) }
         ReleaseReplySlot()
-        return ObserveDeadlineAsync(DrainFatalAsync(output, body, wait.Token), output, deadline, wait, cancellationToken)
+        try {
+            await DrainFatalAsync(output, body, start, timeout, expired, wait.Token).ConfigureAwait(false)
+        } catch (OperationCanceledException) {
+            if !expired.IsCancellationRequested || cancellationToken.IsCancellationRequested { rethrow }
+            // Cancelled requests must not enqueue new frames after the fatal budget expires.
+            if steps?.Tracked == true { let _ = output.Complete() }
+            else { output.Stop() }
+        }
     }
 
     private async func DrainFatalAsync(output OutboundFrameWriter, body ReadOnlyMemory[uint8],
-        cancellationToken CancellationToken) Task {
+        start int64, timeout TimeSpan, expired CancellationTokenSource, cancellationToken CancellationToken) Task {
         await repliesDrained.Task.WaitAsync(cancellationToken).ConfigureAwait(false)
         cancellationToken.ThrowIfCancellationRequested()
         Volatile.Write[OutboundFrameWriter?](ref writer, nil)
-        let _ = output.CompleteWithFinalFrame(body, MarkFatalFrameFlushed)
+        let _ = output.CompleteWithFinalFrame(body, MarkFatalFrameFlushed, () ->
+            !cancellationToken.IsCancellationRequested && timeProvider.GetElapsedTime(start) < timeout)
+        if timeProvider.GetElapsedTime(start) >= timeout { expired.Cancel() }
+        cancellationToken.ThrowIfCancellationRequested()
         await output.WaitForCompletionAsync(cancellationToken).ConfigureAwait(false)
     }
 
     private func MarkFatalFrameFlushed() { Volatile.Write(ref fatalFrame, 2) }
 
-    private async func ObserveDeadlineAsync(operation Task, output OutboundFrameWriter, deadline CancellationTokenSource,
-                                            wait CancellationTokenSource, caller CancellationToken) Task {
-        try {
-            await operation.ConfigureAwait(false)
-        } catch (OperationCanceledException) {
-            if !deadline.IsCancellationRequested || caller.IsCancellationRequested { rethrow }
-            // Cancelled requests must not enqueue new frames after the fatal budget expires.
-            if fatalTeardown?.Tracked == true { let _ = output.Complete() }
-            else { output.Stop() }
-        } finally {
-            wait.Dispose()
-            deadline.Dispose()
-        }
+    private func CancelFatalDeadline(expired CancellationTokenSource) {
+        try { expired.Cancel() }
+        catch (ObjectDisposedException) {} // A timer delivery can race successful completion.
     }
 
     private func DispatchFrame(frame Frame, output OutboundFrameWriter,

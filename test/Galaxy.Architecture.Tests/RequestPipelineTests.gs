@@ -1917,6 +1917,41 @@ public class RequestPipelineTests {
         }
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func FatalDrainTimerRegistrationConsumesTheFlushBudget(entireBudget bool) Task {
+        let budget = Limits.FatalLimitFlushTimeout
+        let registrationTime = entireBudget ? budget : TimeSpan.FromTicks(budget.Ticks / 2L)
+        let clock = FatalDeadlineClock(advanceOnRegistration: registrationTime)
+        let flushStarted = Signal()
+        let releaseFlush = Signal()
+        await using let engine = Open([]NativeContractRoute{}, _ -> {})
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, clock: clock, flush: token -> {
+            if entireBudget { return Task.CompletedTask }
+            flushStarted.SetResult()
+            return releaseFlush.Task.WaitAsync(token)
+        })
+        try {
+            let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
+            await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
+            if !entireBudget {
+                await flushStarted.Task.WaitAsync(HangLimit)
+                Error(await host.ReadAsync(), "null", -32600, "Message id exceeds 4096 bytes",
+                    "{\"limit\":\"id\",\"max\":4096}")
+                clock.Advance(budget - registrationTime - TimeSpan.FromTicks(1))
+                Assert.True(connection.IsOpen())
+                clock.Advance(TimeSpan.FromTicks(1))
+            }
+            await host.Completion.WaitAsync(HangLimit)
+            Assert.False(connection.IsOpen())
+            Assert.False(host.HasFrame())
+        } finally {
+            releaseFlush.SetResult()
+        }
+    }
+
     private let HangLimit TimeSpan = TimeSpan.FromSeconds(15)
 
     shared {
@@ -2397,8 +2432,9 @@ public class RequestPipelineTests {
         Assert.Equal(message, error.Error.Message)
     }
 
-    private class FatalDeadlineClock(onArmed Action? = nil) : TimeProvider {
+    private class FatalDeadlineClock(onRegistration Action? = nil, advanceOnRegistration TimeSpan = default(TimeSpan)) : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider()
+        private var deadlineRegistered int32
         internal let Armed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         internal func Advance(delta TimeSpan) -> clock.Advance(delta)
@@ -2407,12 +2443,28 @@ public class RequestPipelineTests {
         public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
-            let timer = clock.CreateTimer(callback, state, dueTime, period)
-            if dueTime == Limits.FatalLimitFlushTimeout && Armed.TrySetResult() {
-                onArmed?.Invoke()
+            if (dueTime == Timeout.InfiniteTimeSpan || dueTime == Limits.FatalLimitFlushTimeout) &&
+                Interlocked.Exchange(ref deadlineRegistered, 1) == 0 {
+                if advanceOnRegistration != TimeSpan.Zero { clock.Advance(advanceOnRegistration) }
+                let timer = clock.CreateTimer(callback, state, dueTime, period)
+                onRegistration?.Invoke()
+                if dueTime == Timeout.InfiniteTimeSpan { return FatalDeadlineTimer(timer, Armed) }
+                let _ = Armed.TrySetResult()
+                return timer
             }
-            return timer
+            return clock.CreateTimer(callback, state, dueTime, period)
         }
+    }
+
+    private class FatalDeadlineTimer(inner ITimer, armed TaskCompletionSource) : ITimer {
+        public func Change(dueTime TimeSpan, period TimeSpan) bool {
+            let changed = inner.Change(dueTime, period)
+            let _ = armed.TrySetResult()
+            return changed
+        }
+
+        public func Dispose() { inner.Dispose() }
+        public func DisposeAsync() ValueTask -> inner.DisposeAsync()
     }
 
     private class WireHost : IOutboundFrameSink, IAsyncDisposable {

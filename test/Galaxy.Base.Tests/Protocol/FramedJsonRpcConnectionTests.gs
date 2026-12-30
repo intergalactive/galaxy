@@ -586,7 +586,7 @@ public class FramedJsonRpcConnectionTests {
             }, CancellationToken.None)
 
             // Buffered input reaches the fatal drain before RunAsync returns.
-            Assert.True(clock.DrainArmed.Task.IsCompletedSuccessfully)
+            Assert.True(clock.FatalTimerRegistered.Task.IsCompletedSuccessfully)
             clock.Advance(TimeSpan.FromMilliseconds(4999))
             Assert.False(running.IsCompleted)
             Assert.True(original!!.TryReply(Bytes("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true}")))
@@ -1033,6 +1033,7 @@ public class FramedJsonRpcConnectionTests {
         private let clock ManualTimeProvider = ManualTimeProvider()
         internal let GraceArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         internal let DrainArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let FatalTimerRegistered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         internal func Advance(delta TimeSpan) { clock.Advance(delta) }
         public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
@@ -1043,6 +1044,7 @@ public class FramedJsonRpcConnectionTests {
             let timer = clock.CreateTimer(callback, state, dueTime, period)
             if dueTime == Limits.RequestCloseGrace { let _ = GraceArmed.TrySetResult() }
             if dueTime == Limits.RequestDrainTimeout { let _ = DrainArmed.TrySetResult() }
+            if dueTime == Timeout.InfiniteTimeSpan { let _ = FatalTimerRegistered.TrySetResult() }
             return timer
         }
     }

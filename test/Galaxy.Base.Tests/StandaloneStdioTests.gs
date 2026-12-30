@@ -735,6 +735,9 @@ internal sealed class StdioChild : IDisposable {
         private func MacKill(pid int32, signal int32) int32;
     }
 
+    // Restarts the liveness budget after verified progress. An expired watchdog stays cancelled.
+    internal func RenewWatchdog() { watchdog.CancelAfter(TestLiveness.Watchdog) }
+
     internal func CloseInput() { process.StandardInput.Close() }
 
     internal func CloseOutput() { process.StandardOutput.Close() }

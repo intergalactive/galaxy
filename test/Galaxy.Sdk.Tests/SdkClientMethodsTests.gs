@@ -293,6 +293,44 @@ public class SdkClientMethodsTests {
     }
 
     @Fact
+    public async func UnansweredDetachRejectsQueuedAndLaterSessionOperations() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let clock = LifecycleClock(SdkTimeouts.SendAndWaitMilliseconds)
+        let client = await ConnectAsync(data, peer, clock: clock)
+        try {
+            let session = client.RegisterSession("known")
+            let disconnect = session.DisconnectAsync()
+            let _ = await ReadAsync(peer, "session.detach")
+            await clock.Armed.Task.WaitAsync(timeout)
+
+            let parameters = SessionResumeParams{SessionId: "known"}
+            let queued = client.Rpc.SessionResumeAsync(parameters, CancellationToken.None)
+            await BarrierAsync(client, peer)
+            Assert.False(queued.IsCompleted)
+            clock.Advance(SdkTimeouts.SendAndWaitMilliseconds)
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> disconnect.WaitAsync(timeout))
+
+            let rejected = await Assert.ThrowsAsync[GalaxyError](() -> queued.WaitAsync(timeout))
+            Assert.Contains("Reconnect", rejected.Message, StringComparison.Ordinal)
+            let second = await Assert.ThrowsAsync[GalaxyError](() -> session.DisconnectAsync().WaitAsync(timeout))
+            Assert.Equal(rejected.Message, second.Message)
+            let resume = await Assert.ThrowsAsync[GalaxyError](
+                () -> client.Rpc.SessionResumeAsync(parameters, CancellationToken.None).WaitAsync(timeout))
+            Assert.Equal(rejected.Message, resume.Message)
+            let create = await Assert.ThrowsAsync[GalaxyError](
+                () -> client.CreateSessionAsync(SessionConfig{SessionId: "known", AvailableTools: []string{}}).WaitAsync(timeout))
+            Assert.Equal(rejected.Message, create.Message)
+
+            let unrelated = client.Rpc.SessionResumeAsync(SessionResumeParams{SessionId: "other"}, CancellationToken.None)
+            let request = await ReadAsync(peer, "session.resume")
+            Assert.Equal("other", request.GetProperty("params").GetProperty("sessionId").GetString())
+            await ReplyAsync(peer, request, "{\"sessionId\":\"other\"}")
+            let _ = await unrelated.WaitAsync(timeout)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
     public async func LateDetachSuccessSealsTheSessionAndReleasesTheInitializationSlot() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
@@ -307,9 +345,9 @@ public class SdkClientMethodsTests {
             let error = await Assert.ThrowsAsync[TimeoutException](() -> disconnect.WaitAsync(timeout))
             Assert.Equal(RpcErrors.SendAndWaitTimeout().Message, error.Message)
 
-            let resume = client.Rpc.SessionResumeAsync(SessionResumeParams{SessionId: "known"}, CancellationToken.None)
-            await BarrierAsync(client, peer)
             await ReplyAsync(peer, detach, "{\"success\":true}")
+            await BarrierAsync(client, peer)
+            let resume = client.Rpc.SessionResumeAsync(SessionResumeParams{SessionId: "known"}, CancellationToken.None)
             let resuming = await ReadAsync(peer, "session.resume")
             await ReplyAsync(peer, resuming, "{\"sessionId\":\"known\"}")
             let _ = await resume.WaitAsync(timeout)

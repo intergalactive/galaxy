@@ -270,6 +270,7 @@ internal class SdkRpcRequests {
                 RemoveQueuedWriteLocked(call)
             }
         }
+        if retained { call.Settlement?.OnAdmittedTimeout?.Invoke() }
         call.Fail(error)
         if !retained { call.FinishWire() }
     }
@@ -683,7 +684,9 @@ internal class SdkRpcRequests {
     }
 }
 
-internal data class SdkRpcSettlement(Gate object, Apply Action[JsonElement?], ApplyLate bool = false)
+internal data class SdkRpcSettlement(Gate object, Apply Action[JsonElement?], OnAdmittedTimeout Action? = nil) {
+    internal prop ApplyLate bool -> OnAdmittedTimeout != nil
+}
 
 internal class PendingSdkRequest {
     internal prop Id int64 { get; }

@@ -60,8 +60,10 @@ runtime answers `success: false`, it sends the request once more.
 Concurrent callers share the in-flight disconnect, using the first caller's
 options. Canceling a caller's wait does not cancel the shared detach.
 Detach and initialization for the same ID use the same lock until the
-runtime replies. A timed-out detach can still seal the session on late
-success without changing the caller's timeout result.
+runtime replies. If an admitted detach times out, queued and later
+lifecycle calls for the same ID fail with a reconnect-required error until
+the detach settles. A late success still seals the session without changing
+the caller's timeout result.
 
 Graceful client stop detaches sessions before runtime teardown. Each stop
 attempt includes the immediate retry on `success: false`, within the shared

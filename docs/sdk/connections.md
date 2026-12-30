@@ -182,9 +182,10 @@ runtime answers `success: false`. After a success the session object is
 dead: `On`, every wrapper and `session.Rpc` throw
 `SessionDisconnectedException` with the message `Session is disconnected`.
 Concurrent disconnects share one operation; canceling a caller's wait does
-not cancel the detach. A late successful reply can still disconnect the
-session after a timeout. Already-queued events are still delivered, and
-disconnect does not wait for subscribers to finish.
+not cancel the detach. After a detach times out, same-ID lifecycle calls
+fail with a reconnect-required error while its reply is outstanding. A
+late successful reply can still disconnect the session. Queued events are
+still delivered, and disconnect does not wait for subscribers to finish.
 The session stays on disk and can be resumed. See
 [ADR-0219](../adr/0219-sdk-client-session-methods.md).
 

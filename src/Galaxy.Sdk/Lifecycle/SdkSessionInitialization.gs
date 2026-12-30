@@ -13,36 +13,68 @@ internal sealed class SdkSessionInitialization {
     private let callback AsyncLocal[CallbackContext?] = AsyncLocal[CallbackContext?]()
 
     internal async func RunAsync[T](id string, token CancellationToken,
-                                   initialize Func[Action[Task], Task[T]]) Task[T] {
+                                    initialize Func[Action[Task], Task[T]]) Task[T] {
+        let entry = Enqueue(id, token)
+        try {
+            await AdmitAsync(entry, token).ConfigureAwait(false)
+            return await initialize.Invoke(settlement -> { entry.WireSettlement = settlement }).ConfigureAwait(false)
+        } finally { SdkClientConnection.Observe(ReleaseAsync(entry)) }
+    }
+
+    internal async func RunDetachAsync(id string, token CancellationToken,
+                                       detach Func[Action[Task], Action, Task[bool]]) Task[bool] {
+        let entry = Enqueue(id, token)
+        try {
+            await AdmitAsync(entry, token).ConfigureAwait(false)
+            return await detach.Invoke(settlement -> { entry.WireSettlement = settlement },
+                () -> RejectOverlapping(entry)).ConfigureAwait(false)
+        } finally { SdkClientConnection.Observe(ReleaseAsync(entry)) }
+    }
+
+    private func Enqueue(id string, token CancellationToken) Entry {
         token.ThrowIfCancellationRequested()
-        var entry Entry
         lock gate {
             let predecessors = List[Entry]()
             for prior in pending {
-                if Overlaps(prior.Id, id) { predecessors.Add(prior) }
+                if !Overlaps(prior.Id, id) { continue }
+                if prior.Unsettled && prior.WireSettlement?.IsCompleted != true {
+                    throw SdkErrorMessages.DetachReconnectRequired(id)
+                }
+                predecessors.Add(prior)
             }
             if callback.Value?.Blocks(predecessors) == true {
                 throw SdkErrorMessages.InitializationReentry(id)
             }
-            entry = Entry(id, predecessors)
+            let entry = Entry(id, predecessors)
             pending.Add(entry)
+            return entry
         }
-        try {
-            await entry.Ready.WaitAsync(Timeout.InfiniteTimeSpan, TimeProvider.System, token).ConfigureAwait(false)
-            token.ThrowIfCancellationRequested()
-            lock gate {
-                entry.Predecessors.Clear()
-                entry.Running = true
+    }
+
+    private async func AdmitAsync(entry Entry, token CancellationToken) Task {
+        await entry.Admission.WaitAsync(Timeout.InfiniteTimeSpan, TimeProvider.System, token).ConfigureAwait(false)
+        token.ThrowIfCancellationRequested()
+        lock gate {
+            if entry.Rejected.Task.IsCompleted { throw SdkErrorMessages.DetachReconnectRequired(entry.Id) }
+            entry.Predecessors.Clear()
+            entry.Running = true
+        }
+    }
+
+    private func RejectOverlapping(detach Entry) {
+        lock gate {
+            if detach.WireSettlement?.IsCompleted == true { return }
+            // Keep the unresolved detach as a blocker, but wake waiters without admitting their requests.
+            detach.Unsettled = true
+            for entry in pending {
+                if !entry.Running && Overlaps(entry.Id, detach.Id) { let _ = entry.Rejected.TrySetResult(true) }
             }
-            return await initialize.Invoke(settlement -> { entry.WireSettlement = settlement }).ConfigureAwait(false)
-        } finally {
-            // Caller completion does not release a slot that is still waiting on its predecessor or the runtime.
-            SdkClientConnection.Observe(ReleaseAsync(entry))
         }
     }
 
     private async func ReleaseAsync(entry Entry) Task {
-        await entry.Ready.ConfigureAwait(false)
+        // Caller completion does not release a slot still waiting on its predecessor or the runtime.
+        await entry.Admission.ConfigureAwait(false)
         if let settlement = entry.WireSettlement { await settlement.ConfigureAwait(false) }
         lock gate {
             entry.Predecessors.Clear()
@@ -84,15 +116,18 @@ internal sealed class SdkSessionInitialization {
     internal sealed class Entry {
         internal let Id string
         internal let Predecessors List[Entry]
-        internal let Ready Task
+        internal let Admission Task
         internal let Completion TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Rejected TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         internal var Running bool
+        internal var Unsettled bool
         internal var WireSettlement Task?
 
         internal init(id string, predecessors List[Entry]) {
             Id = id
             Predecessors = predecessors
-            Ready = Task.WhenAll(predecessors.Select(entry -> entry.Completion.Task))
+            let ready Task = Task.WhenAll(predecessors.Select(entry -> entry.Completion.Task))
+            Admission = Task.WhenAny(ready, Rejected.Task)
         }
     }
 

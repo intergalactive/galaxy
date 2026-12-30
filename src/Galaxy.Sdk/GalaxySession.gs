@@ -152,8 +152,9 @@ public class GalaxySession {
                                     completion TaskCompletionSource[bool]) Task {
         var failure Exception? = nil
         try {
-            let _ = await initialization.RunAsync(Id, token,
-                holdSlot -> DisconnectCoreAsync(closeIfIdle, token, stopping, holdSlot)).ConfigureAwait(false)
+            let _ = await initialization.RunDetachAsync(Id, token,
+                (holdSlot, onAdmittedTimeout) -> DisconnectCoreAsync(closeIfIdle, token, stopping, holdSlot,
+                    onAdmittedTimeout)).ConfigureAwait(false)
         }
         catch (error Exception) { failure = error }
         lock gate {
@@ -169,19 +170,20 @@ public class GalaxySession {
     }
 
     private async func DisconnectCoreAsync(closeIfIdle bool?, token CancellationToken, stopping bool,
-                                          holdSlot Action[Task]) Task[bool] {
+                                          holdSlot Action[Task], onAdmittedTimeout Action) Task[bool] {
         if stopping && RoutingClosed { return true }
         let payload = JsonSerializer.SerializeToElement(SessionDetachParams{SessionId: Id, CloseIfIdle: closeIfIdle},
             RpcJsonContext.Default.SessionDetachParams)
-        var result = await DetachAsync(payload, token, holdSlot).ConfigureAwait(false)
-        if !result.Success { result = await DetachAsync(payload, token, holdSlot).ConfigureAwait(false) }
+        var result = await DetachAsync(payload, token, holdSlot, onAdmittedTimeout).ConfigureAwait(false)
+        if !result.Success { result = await DetachAsync(payload, token, holdSlot, onAdmittedTimeout).ConfigureAwait(false) }
         if !result.Success {
             throw GalaxyError(if string.IsNullOrEmpty(result.Error) { "The session.detach request did not succeed." } else { result.Error!! })
         }
         return true
     }
 
-    private async func DetachAsync(payload JsonElement, token CancellationToken, holdSlot Action[Task]) Task[SessionDetachResult] {
+    private async func DetachAsync(payload JsonElement, token CancellationToken, holdSlot Action[Task],
+                                   onAdmittedTimeout Action) Task[SessionDetachResult] {
         var decoded SessionDetachResult? = nil
         let settlement = SdkRpcSettlement(gate, (reply JsonElement?) -> {
             if let value = reply {
@@ -190,7 +192,7 @@ public class GalaxySession {
                 decoded = result
                 if result.Success { SealDetached() }
             }
-        }, ApplyLate: true)
+        }, OnAdmittedTimeout: onAdmittedTimeout)
         let _ = await RequireRpc().CallDetachAsync(payload, token, holdSlot, settlement).ConfigureAwait(false)
         return decoded!!
     }

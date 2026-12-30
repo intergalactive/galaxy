@@ -830,6 +830,37 @@ public class SdkLifecycleTests {
         }
     }
 
+    @Fact
+    public async func StdinFailureClaimedWhilePublishingFailsStartLikeAnEarlierClose() Task {
+        using let data = SdkPrivateDirectory()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(30))
+        let claimed = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let peer = LifecyclePeer()
+        let clock = LifecycleClock(SdkTimeouts.StartupExitObservationMilliseconds)
+        // The readiness fence probes native exit first, while PublishConnection holds the lifecycle lock.
+        // Fail stdin there and wait until the writer has claimed the loss and is blocked recording it.
+        let failStdinWhilePublishing Action = () -> {
+            peer.Stdin.BreakPipe()
+            peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"test.unhandled\"}").GetAwaiter().GetResult()
+            claimed.Task.Wait(deadline.Token)
+        }
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock, spawn: () -> peer,
+            beforeReadiness: () -> peer.BeforeNextExitProbe(failStdinWhilePublishing),
+            beforeRecordWriteLoss: () -> { let _ = claimed.TrySetResult(true) })
+        let start = client.StartAsync()
+        let _ = await peer.ReadAsync()
+        await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")
+        let first = await Task.WhenAny(start, clock.Armed.Task).WaitAsync(deadline.Token)
+        Assert.True(claimed.Task.IsCompleted)
+        Assert.NotSame(start, first)
+        clock.Advance(SdkTimeouts.StartupExitObservationMilliseconds)
+        let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> start.WaitAsync(deadline.Token))
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_008), error.Message)
+        Assert.Equal(GalaxyClientState.Error, client.State)
+        let loss = Assert.IsType[SdkTransportWriteException](client.TransportError)
+        Assert.IsType[IOException](loss.InnerException)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -1026,6 +1057,7 @@ internal class LifecyclePeer : ISdkStdioChild {
     private var outputClosed int32
     private var nativeExit SdkObservedExit?
     private var exitProbeFailure Exception?
+    private var beforeNextProbe Action?
     private var exitSignal SdkChildExitSignal?
     internal prop ReplyGate LifecycleReadGate? { get; }
     internal let Exited TaskCompletionSource[SdkObservedExit] = TaskCompletionSource[SdkObservedExit](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -1059,6 +1091,7 @@ internal class LifecyclePeer : ISdkStdioChild {
     }
 
     public func ProbeExit() SdkObservedExit? {
+        Interlocked.Exchange(ref beforeNextProbe, nil)?.Invoke()
         if let failure = Interlocked.Exchange(ref exitProbeFailure, nil) { throw failure }
         let observed = Volatile.Read(in nativeExit)
         if observed != nil { PublishExit(observed) }
@@ -1066,6 +1099,8 @@ internal class LifecyclePeer : ISdkStdioChild {
     }
 
     internal func FailNextExitProbe(error Exception) { let _ = Interlocked.Exchange(ref exitProbeFailure, error) }
+
+    internal func BeforeNextExitProbe(action Action) { let _ = Interlocked.Exchange(ref beforeNextProbe, action) }
 
     public func Kill(force bool) {
         Kills += 1

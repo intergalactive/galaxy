@@ -157,6 +157,11 @@ internal shared class WrapperProbe {
     internal func BeforeRead() {
         if Fails("worker") { throw InvalidOperationException() }
         if Fails("hung-host-after-io") { throw IOException("injected read failure") }
+        if Fails("read-full-stderr") {
+            FillStderrPipe()
+            Stage("stdio-stderr-full")
+        }
+        if Fails("read") || Fails("read-full-stderr") { throw IOException("injected read failure") }
     }
 
     internal func BeforeFirstRead() {

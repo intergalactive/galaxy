@@ -149,3 +149,19 @@ S01-019 on stderr and exits 1. A flushed frame keeps the exit 0 above. The
 deadline starts at the fault, and the check adds no wait. The TCP listener
 does not use this exit path: a peer's fatal framing fault ends only that
 connection.
+
+## Amendment — 2026-12-30: bounded final fatal diagnostic
+
+Per [#740](https://github.com/intergalactive/galaxy/issues/740), when no
+shutdown reply was flushed, the final fatal diagnostic (for example a
+transport I/O failure or S01-019) no longer blocks the entry thread on
+stderr. As for the [TCP listener](0061-standalone-tcp-listener.md), a
+dedicated writer gets the five-second exit budget on the runtime clock,
+measured from the start of the handoff. If the line is written first, the
+executable returns exit status 1 through its normal cleanup. If stderr is
+still blocked at the cutoff, it uses native process exit with status 1, as at
+the reply deadline; delivery is then best-effort and startup-directory cleanup
+is skipped. The exit status never depends on stderr. A flushed reply keeps its
+existing single five-second deadline. The test build fills a real, undrained
+stderr pipe before a fatal stdin read error and checks the exact cutoff on the
+manual clock.

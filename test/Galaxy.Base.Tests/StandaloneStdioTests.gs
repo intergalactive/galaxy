@@ -648,6 +648,28 @@ public class StandaloneStdioTests {
         await child.AssertExitCodeAsync(1)
     }
 
+    @OsTheory(TestOs.Linux, "Uses Linux pipe readiness to fill stderr without reading it.")
+    @InlineData(false)
+    @InlineData(true)
+    public async func FatalDiagnosticHandoffIsBoundedWhenStderrIsFull(full bool) Task {
+        using let dir = TestTempDirectory("stdio-fatal-full-stderr")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let fault = if full { "read-full-stderr" } else { "read" }
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-fault=" + fault},
+            observe: true, drainStderr: !full)
+        if !full {
+            // Writable stderr receives the line without any time passing on the runtime clock.
+            await child.AssertDiagnosticAsync("S01-020", "transport I/O failed: injected read failure")
+            return
+        }
+        await child.ExpectStageAsync("stdio-stderr-full")
+        await child.ExpectStageAsync("shutdown-diagnostic")
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(4999))
+        Assert.False(child.HasExited)
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(1))
+        await child.AssertExitCodeAsync(1)
+    }
+
     @Fact
     public async func ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures() Task {
         using let dir = TestTempDirectory("stdio-diagnostics")
@@ -686,7 +708,11 @@ public class StandaloneStdioTests {
                 await child.ExpectStageAsync("write-error")
             }
             await child.AssertDiagnosticAsync(id, text)
-            if fault == "connection-close" { await child.ExpectStageAsync(nil) }
+            if fault == "connection-close" {
+                // The final diagnostic is handed to the dedicated writer before exit.
+                await child.ExpectStageAsync("shutdown-diagnostic")
+                await child.ExpectStageAsync(nil)
+            }
             let bytes = await child.ReadUnframedAsync()
             Assert.Empty(bytes)
         }

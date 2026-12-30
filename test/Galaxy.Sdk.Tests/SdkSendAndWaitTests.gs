@@ -8,6 +8,7 @@ import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.Text.Json
+import System.Text.Json.Serialization.Metadata
 import System.Threading
 import System.Threading.Tasks
 import Xunit
@@ -560,30 +561,131 @@ public class SdkSendAndWaitTests {
     @InlineData(true)
     public async func PublishedDisconnectWinsOverReplyWithoutCompletionEventIdBeforeTrackerFaults(structured bool) Task {
         using let data = SdkPrivateDirectory()
-        using let resume = ManualResetEventSlim(false)
-        let published = Signal()
         let peer = LifecyclePeer()
         let client = await ConnectAsync(data, peer, "\"sendAndWait\",\"sendResponseSchemaEnvelope\"")
-        var stop Task? = nil
         try {
             let session = client.RegisterSession("known")
-            session.BeforeFaultingDisconnectedWaits = () -> {
-                let _ = published.TrySetResult(true)
-                resume.Wait()
-            }
             let send Task = if structured { session.SendAndWaitAsync[StructuredAnswer]("hello") } else { session.SendAndWaitAsync("hello") }
             let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
             Assert.Equal("session.sendAndWait", request.GetProperty("method").GetString())
-            stop = Task.Run(() -> client.ForceStopAsync())
-            let _ = await published.Task.WaitAsync(timeout)
-            Assert.False(send.IsCompleted)
+            await WhileDisconnectPublishedAsync(client, session, async () -> {
+                Assert.False(send.IsCompleted)
+                await ReplyAsync(peer, request, "{\"messageId\":\"m-1\",\"aborted\":false,\"response\":" +
+                    AssistantEvent("a-1", "m-1", "{\\\"answer\\\":\\\"final\\\",\\\"count\\\":1}") + "}")
+                let failure = await Assert.ThrowsAsync[GalaxyError](() -> send.WaitAsync(timeout))
+                Assert.Equal(InterfaceStrings.Format(if structured { StringKeys.S16_016 } else { StringKeys.S16_015 }), failure.Message)
+            })
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, true)
+    public async func PublishedDisconnectWinsOverBufferedPathBCompletion(fallback bool, structured bool) Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, if fallback { "\"sendAndWait\",\"sendResponseSchemaEnvelope\"" } else { "" })
+        try {
+            let session = client.RegisterSession("known")
+            let buffered = Signal()
+            // A later subscriber runs only after the tracker has observed the preceding idle.
+            using let marker = session.On[SessionWarningEvent](_ -> { let _ = buffered.TrySetResult(true) })
+            let send Task = if structured { session.SendAndWaitAsync[StructuredAnswer]("hello") } else { session.SendAndWaitAsync("hello") }
+            if fallback {
+                let first = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+                Assert.Equal("session.sendAndWait", first.GetProperty("method").GetString())
+                await peer.ErrorAsync(first.GetProperty("id").GetInt32(), -32601, "null")
+            }
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.send", request.GetProperty("method").GetString())
+            await EventAsync(peer, "u-1", "user.message", "{\"content\":\"hello\",\"messageId\":\"m-1\"}")
+            await EventAsync(peer, "a-1", "assistant.message", AssistantData("a-1", "m-1", "{\\\"answer\\\":\\\"final\\\",\\\"count\\\":1}"))
+            await EventAsync(peer, "idle-1", "session.idle", "{}")
+            await EventAsync(peer, "w-1", "session.warning", "{\"warningType\":\"mcp\",\"message\":\"marker\"}")
+            let _ = await buffered.Task.WaitAsync(timeout)
+            await WhileDisconnectPublishedAsync(client, session, async () -> {
+                Assert.False(send.IsCompleted)
+                await ReplyAsync(peer, request, "{\"messageId\":\"m-1\"}")
+                let failure = await Assert.ThrowsAsync[GalaxyError](() -> send.WaitAsync(timeout))
+                Assert.Equal(InterfaceStrings.Format(if structured { StringKeys.S16_016 } else { StringKeys.S16_015 }), failure.Message)
+            })
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func PublishedDisconnectPreventsStartingTheRpcFallback() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "\"sendAndWait\"")
+        try {
+            let session = client.RegisterSession("known")
+            let send = session.SendAndWaitAsync("hello")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.sendAndWait", request.GetProperty("method").GetString())
+            let writes = peer.Stdin.Writes
+            await WhileDisconnectPublishedAsync(client, session, async () -> {
+                await peer.ErrorAsync(request.GetProperty("id").GetInt32(), -32601, "null")
+                let failure = await Assert.ThrowsAsync[GalaxyError](() -> send.WaitAsync(timeout))
+                Assert.Equal(InterfaceStrings.Format(StringKeys.S16_015), failure.Message)
+                Assert.Equal(writes, peer.Stdin.Writes)
+            })
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func PublishedDisconnectWinsOverPlainSendAcknowledgement() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "")
+        try {
+            let session = client.RegisterSession("known")
+            let send = session.SendAsync("hello")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.send", request.GetProperty("method").GetString())
+            await WhileDisconnectPublishedAsync(client, session, async () -> {
+                await ReplyAsync(peer, request, "{\"messageId\":\"m-1\"}")
+                let failure = await Assert.ThrowsAsync[InvalidOperationException](() -> send.WaitAsync(timeout))
+                Assert.Equal("The SDK session is disconnected.", failure.Message)
+            })
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func DisconnectDuringStructuredConversionPreventsReturningTheResult() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, "\"sendAndWait\",\"sendResponseSchemaEnvelope\"")
+        try {
+            let session = client.RegisterSession("known")
+            let resolver = DefaultJsonTypeInfoResolver()
+            resolver.Modifiers.Add(info -> {
+                if info.Type == typeof(StructuredAnswer) { info.OnDeserialized = _ -> session.MarkDisconnected() }
+            })
+            let options = JsonSerializerOptions{PropertyNamingPolicy: JsonNamingPolicy.CamelCase, TypeInfoResolver: resolver}
+            let send = session.SendAndWaitAsync[StructuredAnswer]("hello", serializerOptions: options)
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.sendAndWait", request.GetProperty("method").GetString())
             await ReplyAsync(peer, request, "{\"messageId\":\"m-1\",\"aborted\":false,\"response\":" +
                 AssistantEvent("a-1", "m-1", "{\\\"answer\\\":\\\"final\\\",\\\"count\\\":1}") + "}")
             let failure = await Assert.ThrowsAsync[GalaxyError](() -> send.WaitAsync(timeout))
-            Assert.Equal(InterfaceStrings.Format(if structured { StringKeys.S16_016 } else { StringKeys.S16_015 }), failure.Message)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_016), failure.Message)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    private async func WhileDisconnectPublishedAsync(client GalaxyClient, session GalaxySession, work Func[Task]) Task {
+        using let resume = ManualResetEventSlim(false)
+        let published = Signal()
+        session.BeforeFaultingDisconnectedWaits = () -> {
+            let _ = published.TrySetResult(true)
+            resume.Wait()
+        }
+        let stop = Task.Run(() -> client.ForceStopAsync())
+        try {
+            let _ = await published.Task.WaitAsync(timeout)
+            await work.Invoke()
         } finally {
             resume.Set()
-            await (stop ?? client.ForceStopAsync()).WaitAsync(timeout)
+            await stop.WaitAsync(timeout)
         }
     }
 

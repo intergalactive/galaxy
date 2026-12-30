@@ -80,9 +80,13 @@ Every session wait's completion is observed, even when no caller awaits it.
 Path A awaits the completion drain itself, not only its end, so a drain that
 the disconnect faults surfaces S16-015/016 instead of returning the reply. A
 drain requested after the disconnect fails at once rather than waiting for an
-event that can no longer arrive. Before accepting a successful RPC reply,
-path A checks the published session disconnect state, even if the reply has no
-completion event ID and the tracker has not faulted yet.
+event that can no longer arrive. Both paths check the published session
+disconnect state before returning success, even if the tracker has not yet
+faulted. This covers path A replies with or without a completion event ID,
+path B completion by live or buffered events, and path B after RPC fallback.
+Wait registration also checks that state before starting the fallback send.
+`SendAsync` checks it before returning a message ID and uses its existing
+disconnected-session error.
 
 ### Structured output
 
@@ -94,7 +98,8 @@ additional properties disallowed. It sends the schema as
 (16 §19b, 16 §12.3). The SDK parses the final message's content and
 validates it against the generated schema, including required properties,
 nested constraints, enums and disallowed additional properties. It then
-deserializes with the same serializer options and rejects `null`. Parse,
+deserializes with the same serializer options and rejects `null`. The SDK
+checks the published disconnect state again after successful conversion. Parse,
 validation and conversion failures throw `StructuredOutputException`
 (S16-023) with `RawContent` and `Problems`; nothing is retried.
 

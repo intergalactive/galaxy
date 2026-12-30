@@ -77,10 +77,13 @@ public class GalaxySession {
 
     public func SendAsync(options MessageOptions, cancellationToken CancellationToken = default(CancellationToken)) Task[string] {
         let parameters = SdkMessageSend.Parameters(Id, options)
-        if rpc == nil || Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 {
-            throw InvalidOperationException("The SDK session is disconnected.")
-        }
-        return SdkMessageSend.SendAsync(rpc, parameters, cancellationToken)
+        return SendCoreAsync(RequireRpc(), parameters, cancellationToken)
+    }
+
+    private async func SendCoreAsync(connection SdkRpcRequests, parameters JsonElement, token CancellationToken) Task[string] {
+        let id = await SdkMessageSend.SendAsync(connection, parameters, token).ConfigureAwait(false)
+        RequireSendConnected()
+        return id
     }
 
     public func SendAndWaitAsync(prompt string, timeout TimeSpan? = nil,
@@ -118,21 +121,30 @@ public class GalaxySession {
                                                      schema JsonElement, json JsonSerializerOptions,
                                                      token CancellationToken) Task[TResult] {
         let message = await SendAndWaitCoreAsync(connection, parameters, true, milliseconds, token).ConfigureAwait(false)
-        return SdkSendAndWait.ReadResult[TResult](message, schema, json)
+        let result = SdkSendAndWait.ReadResult[TResult](message, schema, json)
+        RequireSendConnected(true)
+        return result
     }
 
     private func RequireRpc() SdkRpcRequests {
         guard let connection = rpc else { throw InvalidOperationException("The SDK session is disconnected.") }
-        if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 {
-            throw InvalidOperationException("The SDK session is disconnected.")
-        }
+        RequireSendConnected()
         return connection
     }
 
-    private func SendAndWaitCoreAsync(connection SdkRpcRequests, parameters JsonElement, structured bool,
-                                      milliseconds int32, token CancellationToken) Task[AssistantMessageEvent?] {
+    // Disconnect is published before its trackers are faulted. Check it at the success boundary.
+    private func RequireSendConnected(structured bool? = nil) {
+        if Interlocked.CompareExchange(ref disconnected, 0, 0) == 0 { return }
+        if let typed = structured { throw SdkErrorMessages.DisconnectedWait(typed) }
+        throw InvalidOperationException("The SDK session is disconnected.")
+    }
+
+    private async func SendAndWaitCoreAsync(connection SdkRpcRequests, parameters JsonElement, structured bool,
+                                            milliseconds int32, token CancellationToken) Task[AssistantMessageEvent?] {
         let deadline = SdkSendAndWaitDeadline(connection.Clock, token, milliseconds)
-        return deadline.DisposeAfterAsync(SendAndWaitPathsAsync(connection, parameters, structured, deadline))
+        let message = await deadline.DisposeAfterAsync(SendAndWaitPathsAsync(connection, parameters, structured, deadline)).ConfigureAwait(false)
+        RequireSendConnected(structured)
+        return message
     }
 
     private async func SendAndWaitPathsAsync(connection SdkRpcRequests, parameters JsonElement, structured bool,
@@ -170,8 +182,7 @@ public class GalaxySession {
         if let id = SdkSendAndWait.CompletionEventId(reply) {
             await DrainCompletionEventAsync(tracker, id, deadline).ConfigureAwait(false)
         }
-        // Disconnect is published before its trackers are faulted.
-        if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 { throw tracker.DisconnectedError() }
+        RequireSendConnected(structured)
         return reply
     }
 
@@ -283,7 +294,7 @@ public class GalaxySession {
     internal func RegisterWait(messageId string?, structured bool = false, correlate bool = true,
                                recordDispatched bool = false) SdkSessionWait {
         lock gate {
-            RequireConnected()
+            RequireSendConnected(structured)
             let wait = SdkSessionWait(messageId, structured, RemoveWait, correlate, recordDispatched)
             let _ = waits.Add(wait)
             return wait

@@ -339,6 +339,59 @@ esac
                 self.assertIn("0 report(s)", summary.read_text())
 
 
+class JobBudgetTests(unittest.TestCase):
+    @staticmethod
+    def budget_expressions():
+        workflow = (ROOT / ".github/workflows/ci-target.yml").read_text()
+        expressions = []
+        for key in ("    timeout-minutes: >-\n", "      CI_JOB_TIMEOUT_MINUTES: >-\n"):
+            body = workflow.split(key, 1)[1].split("}}", 1)[0]
+            expressions.append(" ".join(body.split()).removeprefix("${{ "))
+        return expressions
+
+    @staticmethod
+    def evaluate(expression, rid, event, r2r):
+        # Python's and/or return operands like GitHub's &&/||, so a token rewrite is a faithful evaluator here.
+        python = expression.replace("&&", " and ").replace("||", " or ")
+        target = type("Target", (), {"rid": rid})
+        scope = {"fromJSON": lambda value: target if value is None else json.loads(value),
+                 "contains": lambda items, item: item in items,
+                 "inputs": type("Inputs", (), {"target": None, "run_publish_r2r": r2r}),
+                 "github": type("GitHub", (), {"event_name": event})}
+        return eval(python, scope)
+
+    def test_job_ceiling_and_advisory_budget_agree_for_every_target(self):
+        timeout, advisory = self.budget_expressions()
+        self.assertEqual(timeout, advisory)
+        expected = {
+            "linux-x64": (55, 55, 55), "linux-musl-x64": (55, 55, 55),
+            "linux-arm64": (45, 45, 45), "linux-musl-arm64": (45, 45, 45),
+            "osx-arm64": (45, 55, 55), "win-arm64": (45, 45, 55), "win-x64": (55, 55, 70),
+        }
+        self.assertEqual(set(RIDS), set(expected))
+        for rid, (pull_request, without_r2r, with_r2r) in expected.items():
+            for event, r2r, minutes in (("pull_request", True, pull_request), ("pull_request", False, pull_request),
+                                        ("push", False, without_r2r), ("push", True, with_r2r),
+                                        ("merge_group", True, with_r2r), ("schedule", True, with_r2r)):
+                with self.subTest(rid=rid, event=event, r2r=r2r):
+                    self.assertEqual(minutes, self.evaluate(timeout, rid, event, r2r))
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "Unix shell fixture unavailable")
+    def test_advisory_cutoffs_follow_the_selected_budget(self):
+        workflow = (ROOT / ".github/workflows/ci-target.yml").read_text()
+        step = workflow.split("and advisory cutoffs\n", 1)[1]
+        script = dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(prefix="ci-budget-test-", dir=ROOT / "artifacts") as directory:
+            env_file = Path(directory) / "env"
+            start = int(time.time())
+            subprocess.run(["bash", "-e", "-c", script], check=True, timeout=10,
+                           env={**os.environ, "CI_JOB_TIMEOUT_MINUTES": "70", "GITHUB_ENV": str(env_file)})
+            cutoffs = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+        self.assertAlmostEqual(start + 63 * 60, int(cutoffs["STARTUP_PROBE_CUTOFF"]), delta=5)
+        self.assertAlmostEqual(start + 67 * 60, int(cutoffs["CI_METRICS_CUTOFF"]), delta=5)
+
+
 class HistoryTests(unittest.TestCase):
     run_info = {"id": 42, "event": "pull_request", "created_at": "2026-12-24T05:00:00Z", "head_sha": HEAD}
 

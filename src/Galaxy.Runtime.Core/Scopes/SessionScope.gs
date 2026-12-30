@@ -335,8 +335,11 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         lock Engine.SessionGate {
             token.ThrowIfCancellationRequested()
             if !CanTimeOutLocked(observed) || Engine.Clock.GetElapsedTime(LastActivity) < timeout { return false }
-            // Busy sessions count as active; admission retires only when no routed request is in flight.
-            if TurnCancellation.HasActiveRun || Route!!.QueueAndTurn.Queue.HasIdleBlockingWork || !requests.TryRetireIfIdle() {
+            // Busy sessions, including background agents and shells (04 §7.9), count as active; admission
+            // retires only when no routed request is in flight.
+            let queueAndTurn = Route!!.QueueAndTurn
+            if TurnCancellation.HasActiveRun || queueAndTurn.Queue.HasIdleBlockingWork || queueAndTurn.Drainer.HasBackground ||
+                !requests.TryRetireIfIdle() {
                 TouchActivityLocked()
                 return false
             }

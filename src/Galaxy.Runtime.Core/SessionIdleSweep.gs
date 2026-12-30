@@ -38,20 +38,41 @@ internal sealed class SessionIdleSweep : IDisposable {
     internal func Start() {
         lock gate {
             if disposed || timer != nil { return }
-            timer = engine.Clock.CreateTimer(_ -> Sweep(), nil, Period, Period)
+            timer = CreateTimerWithoutInheritedContext()
         }
+    }
+
+    // Ticks must not inherit, or keep alive, the async-local values of whatever code started the engine.
+    private func CreateTimerWithoutInheritedContext() ITimer {
+        if ExecutionContext.IsFlowSuppressed() { return engine.Clock.CreateTimer(_ -> Sweep(), nil, Period, Period) }
+        using let _ = ExecutionContext.SuppressFlow()
+        return engine.Clock.CreateTimer(_ -> Sweep(), nil, Period, Period)
     }
 
     // Each tick observes the generation it sweeps; a later replacement under the same id is never closed.
     internal func Sweep() {
+        var due List[(SessionScope, RegistryKey)]
+        // An exception must not escape the timer callback; the next tick tries again.
+        try {
+            due = DueSessions()
+        } catch (error Exception) {
+            engine.Process.Logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.SessionIdleSweep",
+                "Idle sweep failed: ${error.Message}", engine: engine)
+            return
+        }
+        // TryTimeOut never throws; it reports each failed attempt through its task.
+        let attempts = Task.WhenAll(due.Select(candidate -> TryTimeOut(candidate.Item1, candidate.Item2)))
+        Volatile.Write(ref lastSweep, attempts)
+    }
+
+    private func DueSessions() List[(SessionScope, RegistryKey)] {
         let due = List[(SessionScope, RegistryKey)]()
         for session in engine.Routes.SnapshotScopes() {
             guard let route = session.Route else { continue }
             if engine.Clock.GetElapsedTime(session.LastActivity) < Timeout { continue }
             due.Add((session, route.Key))
         }
-        let attempts = Task.WhenAll(due.Select(candidate -> TryTimeOut(candidate.Item1, candidate.Item2)))
-        Volatile.Write(ref lastSweep, attempts)
+        return due
     }
 
     internal func TryTimeOut(session SessionScope, observed RegistryKey) Task[bool] {

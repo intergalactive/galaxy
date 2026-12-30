@@ -124,6 +124,48 @@ public class SessionIdleTimeoutTests {
     }
 
     @Fact
+    public async func BackgroundWorkIsTouchedAndSkipped() Task {
+        let clock = ManualTimeProvider()
+        await using let engine = Open(timeout, clock)
+        await using let owner = Served(engine)
+        let closes = ConcurrentQueue[string]()
+        let session = await Settled(engine, owner.Connection, "background", closes)
+        let lease = session.Route!!.QueueAndTurn.Drainer.BeginBackgroundWork(BackgroundWorkSource.Shell)
+        try {
+            clock.Advance(timeout)
+            await engine.IdleSweep!!.LastSweep.WaitAsync(watchdog)
+            Assert.False(session.IsClosing)
+            Assert.Equal(TimeSpan.Zero, clock.GetElapsedTime(session.LastActivity))
+            Assert.Empty(closes)
+        } finally {
+            lease.Dispose()
+        }
+        clock.Advance(timeout)
+        await engine.IdleSweep!!.LastSweep.WaitAsync(watchdog)
+        await session.CloseCompletion.WaitAsync(watchdog)
+        Assert.Equal[string]([]string{"background:TimedOut"}, closes)
+    }
+
+    @Fact
+    public async func SweepTicksDoNotInheritTheStartersAsyncLocals() Task {
+        let clock = ManualTimeProvider()
+        let marker = AsyncLocal[string?]()
+        let observed = ConcurrentQueue[string?]()
+        marker.Value = "starter"
+        await using let engine = Open(timeout, clock)
+        marker.Value = "ticker"
+        await using let owner = Served(engine)
+        let session = await Settled(engine, owner.Connection, "context", ConcurrentQueue[string](), disposeResource: () -> {
+            observed.Enqueue(marker.Value)
+        })
+        // With flow suppressed the fake clock runs the tick in the advancing caller's context.
+        clock.Advance(timeout)
+        await engine.IdleSweep!!.LastSweep.WaitAsync(watchdog)
+        await session.CloseCompletion.WaitAsync(watchdog)
+        Assert.Equal[string?]([]string?{"ticker"}, observed)
+    }
+
+    @Fact
     public async func OwnerlessAndRetainedSessionsAreExcluded() Task {
         let clock = ManualTimeProvider()
         await using let engine = Open(timeout, clock, keepOwnerless: TimeSpan.FromMinutes(10.0))
@@ -208,15 +250,17 @@ public class SessionIdleTimeoutTests {
 
         // Event delivery fails a session whose publications miss the writer deadline, so let them reach it before time jumps.
         private async func Settled(engine EngineScope, owner ConnectionScope, id string,
-                                   closes ConcurrentQueue[string]) Task[SessionScope] {
-            let session = Open(engine, owner, id, closes)
+                                   closes ConcurrentQueue[string], disposeResource Action? = nil) Task[SessionScope] {
+            let session = Open(engine, owner, id, closes, disposeResource)
             await session.Route!!.Events.DrainAsync().WaitAsync(TestLiveness.Watchdog)
             await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(TestLiveness.Watchdog)
             return session
         }
 
-        private func Open(engine EngineScope, owner ConnectionScope?, id string, closes ConcurrentQueue[string]) SessionScope ->
+        private func Open(engine EngineScope, owner ConnectionScope?, id string, closes ConcurrentQueue[string],
+                          disposeResource Action? = nil) SessionScope ->
             engine.OpenSession(CancellationToken.None, owner: owner, publicId: id, disposeResource: (kind, _) -> {
+                disposeResource?.Invoke()
                 closes.Enqueue("$id:$kind")
                 return Task.CompletedTask
             })

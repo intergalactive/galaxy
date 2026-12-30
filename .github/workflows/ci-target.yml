@@ -50,13 +50,17 @@ jobs:
     if: ${{ inputs.enabled }}
     runs-on: ${{ fromJSON(inputs.target).runner }}
     timeout-minutes: >-
-      ${{ (contains(fromJSON('["linux-x64","linux-musl-x64","win-x64"]'), fromJSON(inputs.target).rid)
+      ${{ (fromJSON(inputs.target).rid == 'win-x64' && inputs.run_publish_r2r && github.event_name != 'pull_request')
+      && 70
+      || (contains(fromJSON('["linux-x64","linux-musl-x64","win-x64"]'), fromJSON(inputs.target).rid)
       || (fromJSON(inputs.target).rid == 'osx-arm64' && github.event_name != 'pull_request')
       || (fromJSON(inputs.target).rid == 'win-arm64' && inputs.run_publish_r2r && github.event_name != 'pull_request'))
       && 55 || 45 }}
     env:
       CI_JOB_TIMEOUT_MINUTES: >-
-        ${{ (contains(fromJSON('["linux-x64","linux-musl-x64","win-x64"]'), fromJSON(inputs.target).rid)
+        ${{ (fromJSON(inputs.target).rid == 'win-x64' && inputs.run_publish_r2r && github.event_name != 'pull_request')
+        && 70
+        || (contains(fromJSON('["linux-x64","linux-musl-x64","win-x64"]'), fromJSON(inputs.target).rid)
         || (fromJSON(inputs.target).rid == 'osx-arm64' && github.event_name != 'pull_request')
         || (fromJSON(inputs.target).rid == 'win-arm64' && inputs.run_publish_r2r && github.event_name != 'pull_request'))
         && 55 || 45 }}

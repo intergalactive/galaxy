@@ -11,6 +11,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.IO
 import System.IO.Pipelines
@@ -636,6 +637,75 @@ public class RequestPipelineTests {
         let text = InterfaceStrings.Format("SX-009", []StringSlot{StringSlot("method", "fixture.unencodable")})
         Error(replies[0], "\"a\"", -32603, text)
         Assert.Equal("next", replies[1].GetProperty("result").GetProperty("origin").GetString())
+    }
+
+    @Fact
+    public func ErrorMessageAboveTheWriterStringLimitKeepsItsFullReply() {
+        // WriteString rejects more than 166,666,666 characters; an echoed request value can exceed that.
+        let length = 166_666_667
+        let error = RequestErrorEnvelope(RequestErrorCode.InvalidParams, String('x', length), nil)
+        using let message = ReplyTarget()
+        var failures = 0
+        let dispatch = RequestDispatch() { OnReplyFailure = () -> failures++ }
+        let (body, encoded) = dispatch.WriteReply(message, default(JsonElement), error)
+        Assert.True(encoded)
+        Assert.Equal(0, failures)
+        // Check the bytes in place; decoding the message again would hold another large copy.
+        let prefix = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"")
+        let suffix = Encoding.UTF8.GetBytes("\"}}")
+        Assert.Equal(prefix.Length + length + suffix.Length, body.Length)
+        Assert.True(body.Span.StartsWith(ReadOnlySpan[uint8](prefix)))
+        Assert.True(body.Span.EndsWith(ReadOnlySpan[uint8](suffix)))
+        Assert.Equal(-1, body.Span.Slice(prefix.Length, length).IndexOfAnyExcept(uint8('x')))
+    }
+
+    @Theory
+    @InlineData(1)
+    @InlineData(3)
+    public func SegmentedErrorMessagesMatchASingleWrite(segmentChars int32) {
+        let high = String(Convert.ToChar(0xD83D), 1)
+        let low = String(Convert.ToChar(0xDE00), 1)
+        let texts = []string{
+            "say \"hi\" \\ back\\",
+            String(Convert.ToChar(0), 1) + "\u0001\b\t\n\u001f\u007f",
+            "caf\u00e9 \u2028 line",
+            // With three-character segments the pair starts at offset 2, so both sizes split it.
+            "ab" + high + low + "\u00e9",
+            "a" + high + "b",
+            "a" + low + "b",
+            "end" + high,
+            low
+        }
+        using let message = ReplyTarget()
+        let dispatch = RequestDispatch() { MessageSegmentChars = segmentChars }
+        for text in texts {
+            let error = RequestErrorEnvelope(RequestErrorCode.InvalidParams, text, nil)
+            Assert.Equal(Outcome(() -> SingleWrite(text)), Outcome(() -> dispatch.WriteResponse(message, default(JsonElement), error)))
+        }
+    }
+
+    private func ReplyTarget() JsonRpcMessage ->
+        Assert.IsType[Request](JsonRpcClassifier.Classify(
+            ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(RequestBody("7", "fixture.reply"))))).Message
+
+    private func SingleWrite(text string) ReadOnlyMemory[uint8] {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WriteString("jsonrpc", "2.0")
+        writer.WriteNumber("id", 7)
+        writer.WriteStartObject("error")
+        writer.WriteNumber("code", RequestErrorCode.InvalidParams)
+        writer.WriteString("message", text)
+        writer.WriteEndObject()
+        writer.WriteEndObject()
+        writer.Flush()
+        return buffer.WrittenMemory
+    }
+
+    // Any encoding failure takes the same internal-error fallback, so only success bytes must match.
+    private func Outcome(write Func[ReadOnlyMemory[uint8]]) string {
+        try { return Convert.ToHexString(write().Span) } catch (Exception) { return "throws" }
     }
 
     @Theory

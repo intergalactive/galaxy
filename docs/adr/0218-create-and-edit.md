@@ -66,8 +66,10 @@ entries. Each `edits` call must plan, prompt, diff, write and capture once.
   value through the driver. The `core-exposed.txt` signature changes to
   match.
 - **Descriptions.** `BuiltinToolPlan` holds the description, the
-  instructions and the parameter texts for both tools. The `edit` schema requires only `path`, and
-  `edits` has `minItems` 1 and `maxItems` 50.
+  instructions and the parameter texts for both tools. The `edit` schema
+  requires only `path`, and `edits` has `minItems` 1 and `maxItems` 50.
+  The JSON guard exceptions cover only parsing these fixed schemas, not
+  parsing tool arguments.
 - **Ablation.** `BuiltinToolFacts.EditBatchingAblation` (default `false`)
   swaps the `edit` instructions for one sentence with no examples. A live
   session sets it from the session's `EDIT_BATCHING_EXAMPLES_ABLATION`

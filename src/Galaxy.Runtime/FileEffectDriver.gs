@@ -16,7 +16,14 @@ internal class FileEffectFailure(id string, timedOut bool = false)
     internal let TimedOut bool = timedOut
 }
 
-internal data class FileEffectPlan(Changes IReadOnlyList[FileTextChange], SuccessText string)
+// A tool-level failure whose text is already formatted and whose result error may differ from that text.
+internal class FileToolFailure(message string, error string? = nil) : IOException(message) {
+    internal let Error string? = error
+}
+
+// SuccessFor, when set, formats the success text from the written text after line-ending normalization.
+internal data class FileEffectPlan(Changes IReadOnlyList[FileTextChange], SuccessText string,
+    SuccessFor Func[string, string, string]? = nil)
 
 internal sealed class FileEffectDriver[TCall, TEdit class, TResult class](paths IFileEffectPaths,
     invocation IFileEffectInvocation[TCall, TEdit, TResult], clock TimeProvider,
@@ -34,7 +41,7 @@ internal sealed class FileEffectDriver[TCall, TEdit class, TResult class](paths 
     internal async func WriteAsync(call TCall, path string, intention string,
         plan Func[FileEffectText?, FileEffectPlan], token CancellationToken,
         recordEdit Action[TEdit]? = nil, rewind IFileChangeCapture[IWorkspaceFiles]? = nil,
-        canOfferSessionApproval bool = false) Task[TResult] {
+        canOfferSessionApproval bool = false, existing Func[WorkspaceEntryKind, Exception]? = nil) Task[TResult] {
         let started = clock.GetTimestamp()
         try {
             token.ThrowIfCancellationRequested()
@@ -43,6 +50,12 @@ internal sealed class FileEffectDriver[TCall, TEdit class, TResult class](paths 
             using let lease = FileEffectLocks.Reserve(resolved.Target.LockDomain, resolved.LockPath)
             using let io = FileEffectIo(clock, lease)
             await io.RunAsync(cancellation -> lease.EnterAsync(cancellation, onLockContended), token).ConfigureAwait(false)
+            if existing != nil {
+                // A path that must not exist is checked before the read, so a directory is named rather than unreadable.
+                let stat = await io.RunAsync(cancellation -> resolved.Target.Files.StatAsync(resolved.Path, cancellation).AsTask(),
+                    token).ConfigureAwait(false)
+                if stat != nil { throw existing(stat.Kind) }
+            }
             let original = await ReadTextAsync(resolved.Target.Files, resolved.Path, io, token).ConfigureAwait(false)
             if original == nil && resolved.NeedsExistenceCheck { throw FileEffectFailure(StringKeys.S08_170) }
             let planned = plan(original)
@@ -76,13 +89,16 @@ internal sealed class FileEffectDriver[TCall, TEdit class, TResult class](paths 
                 rethrow
             }
             recordEdit?.Invoke(fact)
-            return invocation.Success(call, ElapsedMs(started), planned.SuccessText, patch, fact)
+            let text = planned.SuccessFor?.Invoke(edited.Text, patch) ?? planned.SuccessText
+            return invocation.Success(call, ElapsedMs(started), text, patch, fact)
+        } catch (failure FileToolFailure) {
+            return invocation.Failure(call, ElapsedMs(started), failure.Message, false, failure.Error)
         } catch (failure FileEffectFailure) {
-            return invocation.Failure(call, ElapsedMs(started), failure.Message, failure.TimedOut)
+            return invocation.Failure(call, ElapsedMs(started), failure.Message, failure.TimedOut, nil)
         } catch (IOException) {
-            return invocation.Failure(call, ElapsedMs(started), InterfaceStrings.Format(StringKeys.S08_174), false)
+            return invocation.Failure(call, ElapsedMs(started), InterfaceStrings.Format(StringKeys.S08_174), false, nil)
         } catch (UnauthorizedAccessException) {
-            return invocation.Failure(call, ElapsedMs(started), InterfaceStrings.Format(StringKeys.S08_174), false)
+            return invocation.Failure(call, ElapsedMs(started), InterfaceStrings.Format(StringKeys.S08_174), false, nil)
         }
     }
 

@@ -15,6 +15,7 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
     private var readerDone int32
     private var inputEnded int32
     private var connectionDone int32
+    private var finalFrameLost int32
     private var readerError WrapperDiagnostic?
     private var writeError WrapperDiagnostic?
     private var stopped int32
@@ -26,7 +27,7 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
         try {
             let output = StandalonePlatform.OpenStdout()
             connectionId = WrapperProbe.OpenConnection(runtime, serverId, framing, bytes -> Write(output, bytes),
-                OnReplyFlushed, () -> Volatile.Write(ref inputEnded, 1), OnConnectionDone)
+                OnReplyFlushed, OnInputEnded, OnConnectionDone, () -> Volatile.Write(ref finalFrameLost, 1))
             if connectionId == 0U {
                 failure = WrapperDiagnostic("S01-017")
             } else {
@@ -50,7 +51,10 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
         if hostTimedOut { WrapperDiagnostic.ShutdownFailure(serverStopped, false).ReportHostTimeoutAndExit(stderr) }
         if !reply.HasArrived {
             failure ??= Volatile.Read(in writeError)
-            if failure == nil && !drained { failure = WrapperDiagnostic("S01-019") }
+            // A fatal framing error succeeds only if its final error frame reached stdout.
+            if failure == nil && (!drained || Volatile.Read(in finalFrameLost) != 0) {
+                failure = WrapperDiagnostic("S01-019")
+            }
             if failure != nil { return failure }
         }
         return if serverStopped && hostStopped { nil } else { WrapperDiagnostic.ShutdownFailure(serverStopped, hostStopped) }
@@ -88,6 +92,11 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
     private func OnReplyFlushed(timestamp int64) {
         reply.Mark(timestamp)
         let _ = wake.Set()
+    }
+
+    private func OnInputEnded() {
+        Volatile.Write(ref inputEnded, 1)
+        WrapperProbe.InputEnded()
     }
 
     private func OnConnectionDone() {

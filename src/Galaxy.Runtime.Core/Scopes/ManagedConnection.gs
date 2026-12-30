@@ -28,7 +28,8 @@ internal class ManagedConnection {
     private var phase ManagedConnectionPhase = ManagedConnectionPhase.Open
     private var callbackThread int32
     internal init(connection ConnectionScope, callback Action[ReadOnlyMemory[uint8]]?, framing FramingKind, tracked bool,
-                  inputEnded Action?, completed Action?, sink IOutboundFrameSink?, report Action[TeardownDiagnostic]?) {
+                  inputEnded Action?, completed Action?, sink IOutboundFrameSink?, report Action[TeardownDiagnostic]?,
+                  finalFrameLost Action? = nil) {
         clock = connection.Engine.Clock
         asyncSink = sink != nil
         this.tracked = tracked
@@ -45,7 +46,7 @@ internal class ManagedConnection {
         }
         let running = connection.RunFramedAsync(pipe.Reader, framing, sink ?? InProcessFrameSink(Deliver),
             clock, end, CancellationToken.None, report: report, onInputEnd: end, onWriter: BindWriter,
-            tracked: tracked, onQuiesced: MarkQuiesced, quiescence: quiesced.Task)
+            tracked: tracked, onQuiesced: MarkQuiesced, quiescence: quiesced.Task, onFinalFrameLost: finalFrameLost)
         running.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
             let _ = running.Exception
             completed?.Invoke()

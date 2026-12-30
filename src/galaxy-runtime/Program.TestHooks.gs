@@ -28,6 +28,8 @@ internal shared class WrapperProbe {
     private var combinedReady int32
     private var combinedTimerReported int32
     private var finalizerReady int32
+    private var outputBlocked int32
+    private var fatalInputHeld int32
     private let hostPublished ManualResetEventSlim = ManualResetEventSlim(false)
     private let gate object = Object()
 
@@ -147,9 +149,9 @@ internal shared class WrapperProbe {
 
     internal func OpenConnection(runtime StandaloneRuntime, serverId uint32, framing FramingKind,
                                  deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64],
-                                 inputEnded Action, completed Action) uint32 ->
+                                 inputEnded Action, completed Action, finalFrameLost Action) uint32 ->
         if Fails("connection-open") { 0U } else {
-            runtime.ConnectionOpenTracked(serverId, framing, deliver, replyFlushed, inputEnded, completed)
+            runtime.ConnectionOpenTracked(serverId, framing, deliver, replyFlushed, inputEnded, completed, finalFrameLost)
         }
 
     internal func BeforeRead() {
@@ -167,6 +169,17 @@ internal shared class WrapperProbe {
 
     internal func BeforeWrite() {
         if Fails("output") { throw IOException("injected write failure") }
+        if Fails("blocked-output") && Interlocked.Exchange(ref outputBlocked, 1) == 0 {
+            Stage("output-blocked")
+            AwaitObserverRelease()
+        }
+    }
+
+    internal func InputEnded() {
+        if !Fails("blocked-output") { return }
+        Stage("input-ended")
+        // Hold the first end, a fatal fault, after its flush deadline is armed and before its final frame is queued.
+        if Interlocked.Exchange(ref fatalInputHeld, 1) == 0 { AwaitObserverRelease() }
     }
 
     internal func WriteInputAsync(runtime StandaloneRuntime, connectionId uint32, bytes ReadOnlyMemory[uint8]) Task[bool] ->

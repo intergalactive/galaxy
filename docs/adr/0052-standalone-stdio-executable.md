@@ -78,8 +78,9 @@ initialization and miss Darwin's per-process ceiling.
   transport-neutral in [ADR-0061](0061-standalone-tcp-listener.md).
 - A fatal framing fault that successfully drains is reported by the final
   protocol error frame, not a second stderr diagnostic. Exit 0 if teardown
-  succeeds. A write failure or a connection that does not drain still fails
-  the transport.
+  succeeds. A write failure, a connection that does not drain, or a final
+  error frame that is never flushed still fails the transport (see the #157
+  amendment below).
 - Ungated stdio accepts `runtime.shutdown` before `connect`, as decided in
   [#152](https://github.com/intergalactive/galaxy/issues/152) and documented
   in [ADR-0058](0058-connection-token-admission.md).
@@ -136,3 +137,15 @@ precedes the host cutoff; a later trigger cannot revive expired work.
 The [TCP listener](0061-standalone-tcp-listener.md) shares this finalization
 step after a signal or fatal listener error. EOF from one TCP peer still only
 ends that connection. Embedded hosts do not inherit this executable policy.
+
+## Amendment — 2026-12-29: undelivered fatal error frame
+
+Per [#157](https://github.com/intergalactive/galaxy/issues/157), writer
+quiescence alone no longer counts as a successful fatal-framing drain. The
+framed connection records whether its final `-32700` error frame was
+flushed. If the five-second flush deadline expires first, for example while
+stdout stays blocked, the frame is discarded. The executable then reports
+S01-019 on stderr and exits 1. A flushed frame keeps the exit 0 above. The
+deadline starts at the fault, and the check adds no wait. The TCP listener
+does not use this exit path: a peer's fatal framing fault ends only that
+connection.

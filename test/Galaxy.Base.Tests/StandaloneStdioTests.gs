@@ -342,6 +342,38 @@ public class StandaloneStdioTests {
         Assert.IsType[EndOfStream](await child.ReadNextAsync())
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func FatalFramingFailsTheTransportOnlyWhenBlockedStdoutDiscardsTheFinalFrame(blockedPastDeadline bool) Task {
+        using let dir = TestTempDirectory("stdio-fatal-blocked")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-fault=blocked-output"},
+            observe: true)
+        await child.SendAsync(1, "connect")
+        await child.ExpectStageAsync("output-blocked")
+        await child.SendWireAsync("Content-Length: abc\r\n\r\n")
+        // The fixture holds the fatal fault after arming its five-second flush deadline and before queueing the frame.
+        await child.ExpectStageAsync("input-ended")
+        if blockedPastDeadline { await child.AdvanceAsync(Limits.ParseErrorAndPostShutdownFlushTimeout) }
+        // Release the fatal fault and the blocked stdout write; either order is equivalent.
+        child.ReleaseObserverCheckpoint()
+        child.ReleaseObserverCheckpoint()
+        let connect = Assert.IsType[Frame](await child.ReadNextAsync())
+        Assert.Equal(1, JsonElement.Parse(connect.Body.Span).GetProperty("id").GetInt32())
+        if blockedPastDeadline {
+            Assert.IsType[EndOfStream](await child.ReadNextAsync())
+            await child.AssertDiagnosticAsync("S01-019", "runtime connection did not drain before the shutdown deadline")
+        } else {
+            let frame = Assert.IsType[Frame](await child.ReadNextAsync())
+            let error = JsonElement.Parse(frame.Body.Span).GetProperty("error")
+            Assert.Equal(-32700, error.GetProperty("code").GetInt32())
+            Assert.Equal("Invalid Content-Length header.", error.GetProperty("message").GetString())
+            await child.AssertExitAsync(0, "")
+            Assert.IsType[EndOfStream](await child.ReadNextAsync())
+        }
+    }
+
     @Fact
     public async func PrintSchemaMatchesWireBytesAndDoesNotTouchDataDirectory() Task {
         using let dir = TestTempDirectory("stdio-schema")

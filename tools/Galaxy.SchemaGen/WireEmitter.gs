@@ -820,10 +820,13 @@ internal enum NullRule {
 
 // Track explicit null arms of the supported wire shapes, not validation of
 // arbitrary schemas (an untyped object declaration is not a nullable marker).
+// Opaque (x-raw-json) schemas are Unspecified unless throughRaw asks for the
+// assertions they still apply to the JSON value.
 func AnalyzeNull(
-    references ApiReferences, schema JsonElement, inheritedAnchor JsonElement?, active HashSet[(JsonElement, JsonElement?)]
+    references ApiReferences, schema JsonElement, inheritedAnchor JsonElement?, active HashSet[(JsonElement, JsonElement?)],
+    throughRaw bool = false
 ) NullRule {
-    if IsRawJson(schema) {
+    if !throughRaw && IsRawJson(schema) {
         return NullRule.Unspecified
     }
     let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
@@ -851,7 +854,7 @@ func AnalyzeNull(
     let reference = ReferenceKeyword(schema)
     if reference != "" {
         if let target = AssertionTarget(references, schema, reference, anchor) {
-            rule = IntersectNull(rule, AnalyzeNull(references, target, anchor, active))
+            rule = IntersectNull(rule, AnalyzeNull(references, target, anchor, active, throughRaw))
         }
     }
     for keyword in []string{"allOf", "oneOf", "anyOf"} {
@@ -863,7 +866,7 @@ func AnalyzeNull(
         var only = true
         var unspecified = false
         for branch in branches.EnumerateArray() {
-            let part = AnalyzeNull(references, branch, anchor, active)
+            let part = AnalyzeNull(references, branch, anchor, active, throughRaw)
             if keyword == "allOf" {
                 rule = IntersectNull(rule, part)
             } else {

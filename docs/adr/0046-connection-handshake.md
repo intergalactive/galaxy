@@ -72,3 +72,16 @@ would lose redaction when a client disconnected.
   and existing token-admission seam, not this handshake handler.
 - Policy sources stay empty; daemon configuration, client task execution,
   and MCP server-purpose effects belong to their owning slices.
+
+## Update (2026-12-29)
+
+When it chooses a union discriminator, generation sets aside every arm that
+admits only `null`, not just an inline `type: "null"` arm. An arm is
+null-only when its own assertions, or those reached through `$ref` chains,
+`allOf`, or unions whose arms are all null-only, admit nothing but `null`.
+Examples are `type: "null"`, `const: null`, `enum: [null]`, or a reference
+chain to one of them, including through `x-raw-json` definitions. An arm
+whose null-only status the generator cannot prove, for example through a
+reference cycle, counts as non-null. An aliased null arm
+then yields the same `NonNull` rule as the inline form, and an uncertain arm
+still fails generation rather than weakening admission.

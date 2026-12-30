@@ -3,7 +3,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System.Threading.Tasks;
 using Galaxy.ProcessSupport;
 using Galaxy.Sdk;
@@ -28,12 +27,14 @@ internal static class WindowsInheritAllProbe
             child = SdkStdioChild.Start(SdkStdioLaunch.Prepare(client.Configuration),
                 beforeWindowsDuplicate: () => unrelated = StartSuspendedInheritingAll(host));
             using var runtime = Process.GetProcessById(child.Id);
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            // The test's watchdog bounds this probe, then kills its tree and reports this stage.
             child.Input.WriteByte((byte)'\n');
-            await runtime.WaitForExitAsync(deadline.Token);
+            Console.Error.WriteLine("inherit-all: waiting for the runtime to exit");
+            await runtime.WaitForExitAsync();
             using var stdout = new StreamReader(child.Output, leaveOpen: true);
             using var stderr = new StreamReader(child.Error, leaveOpen: true);
-            var output = await Task.WhenAll(stdout.ReadToEndAsync(), stderr.ReadToEndAsync()).WaitAsync(deadline.Token);
+            Console.Error.WriteLine("inherit-all: waiting for runtime pipe EOF");
+            var output = await Task.WhenAll(stdout.ReadToEndAsync(), stderr.ReadToEndAsync());
             if (runtime.ExitCode != 0 || output[0] != "stdout\r\n" || output[1] != "stderr\r\n" ||
                 WaitForSingleObject(unrelated, 0) != 258)
                 throw new InvalidOperationException("Expected both pipe EOFs while the unrelated process was still alive.");

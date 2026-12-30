@@ -434,7 +434,7 @@ public class WireTierIntegrationTests {
             return completeExitWait.Task.WaitAsync(token)
         })
         let run = driver.RunAsync()
-        let watchdog = TimeSpan.FromSeconds(30)
+        let watchdog = TestWatchdog.Timeout
         try {
             let exit = await observingExit.Task.WaitAsync(watchdog)
             await exit.WaitAsync(watchdog)
@@ -510,19 +510,19 @@ public class WireTierIntegrationTests {
         let bundleJson = JsonSerializer.Serialize(BundlePath())
 
         await stepWriter.WriteLineAsync("{\"id\":\"s1\",\"op\":\"client.new\",\"async\":false,\"args\":{\"connection\":{\"kind\":\"stdio\",\"path\":$peerPathJson,\"args\":[\"--script\",$scriptJson,\"--state-file\",$stateJson,\"--schema-bundle\",$bundleJson]}}}")
-        let o1 = SuiteJson.Parse((await obsReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)))!!)
+        let o1 = SuiteJson.Parse((await obsReader.ReadLineAsync().WaitAsync(TestWatchdog.Timeout))!!)
         Assert.Equal("result", SuiteJson.Text(o1, "kind"))
 
         await stepWriter.WriteLineAsync("{\"id\":\"s2\",\"op\":\"client.start\",\"async\":false,\"args\":{}}")
-        let o2 = SuiteJson.Parse((await obsReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)))!!)
+        let o2 = SuiteJson.Parse((await obsReader.ReadLineAsync().WaitAsync(TestWatchdog.Timeout))!!)
         Assert.Equal("result", SuiteJson.Text(o2, "kind"))
 
         await stepWriter.WriteLineAsync("{\"id\":\"s3\",\"op\":\"rpc\",\"async\":false,\"args\":{\"method\":\"ping\",\"params\":{\"message\":\"one\"}}}")
-        let o3 = SuiteJson.Parse((await obsReader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)))!!)
+        let o3 = SuiteJson.Parse((await obsReader.ReadLineAsync().WaitAsync(TestWatchdog.Timeout))!!)
         Assert.Equal("result", SuiteJson.Text(o3, "kind"))
 
         // Wait until incarnation 1 exits and respawn has spawned incarnation 2 right before publication!
-        let _ = await enteredPublish.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        let _ = await enteredPublish.Task.WaitAsync(TestWatchdog.Timeout)
 
         // Issue client.stop while respawn is mid-flight.
         await stepWriter.WriteLineAsync("{\"id\":\"s4\",\"op\":\"client.stop\",\"async\":false,\"args\":{}}")
@@ -532,12 +532,12 @@ public class WireTierIntegrationTests {
         Assert.False(stopLineTask.IsCompleted)
 
         let _ = allowPublish.TrySetResult(true)
-        let o4 = SuiteJson.Parse((await stopLineTask.WaitAsync(TimeSpan.FromSeconds(5)))!!)
+        let o4 = SuiteJson.Parse((await stopLineTask.WaitAsync(TestWatchdog.Timeout))!!)
         Assert.Equal("result", SuiteJson.Text(o4, "kind"))
         Assert.Equal("s4", SuiteJson.Text(o4, "step"))
 
         inPipe.Writer.Complete()
-        let exitCode = await driverRun.WaitAsync(TimeSpan.FromSeconds(5))
+        let exitCode = await driverRun.WaitAsync(TestWatchdog.Timeout)
         outPipe.Writer.Complete()
         Assert.Equal(0, exitCode)
 
@@ -586,7 +586,7 @@ public class WireTierIntegrationTests {
             await stepWriter.WriteLineAsync("{\"id\":\"lost\",\"op\":\"rpc\",\"args\":{\"method\":\"ping\",\"params\":{}}}")
             let lost = await ReadStepAsync(obsReader, "lost")
             Assert.Equal("runtimeRestarted", SuiteJson.Text(lost, "errorKind"))
-            let _ = await enteredPublish.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            let _ = await enteredPublish.Task.WaitAsync(TestWatchdog.Timeout)
 
             await stepWriter.WriteLineAsync("{\"id\":\"stale-cancel\",\"op\":\"cancel\",\"args\":{\"step\":\"lost\"}}")
             let stale = await ReadStepAsync(obsReader, "stale-cancel")
@@ -604,14 +604,14 @@ public class WireTierIntegrationTests {
         } finally {
             let _ = allowPublish.TrySetResult(true)
             inPipe.Writer.Complete()
-            let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+            let _ = await run.WaitAsync(TestWatchdog.Timeout)
             outPipe.Writer.Complete()
         }
     }
 
     private async func ReadStepAsync(reader StreamReader, step string) Task[JsonElement] {
         while true {
-            let observation = SuiteJson.Parse((await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)))!!)
+            let observation = SuiteJson.Parse((await reader.ReadLineAsync().WaitAsync(TestWatchdog.Timeout))!!)
             if SuiteJson.Text(observation, "kind") == "recovery" {
                 continue
             }
@@ -655,7 +655,7 @@ public class WireTierIntegrationTests {
             "\"peer\":[{\"expect\":{\"method\":\"ping\",\"as\":\"p\"}},{\"reply\":{\"to\":\"p\",\"result\":{\"ok\":true,\"message\":\"last\"}}}," +
             "{\"wait\":{\"step\":\"last\"}},{\"wait\":{\"ms\":3000}},{\"exit\":{\"code\":0}}]}")
         let result = await ScenarioRunner("selftest", TimeProvider.System, PeerLaunchOptions(PeerPath(), BundlePath()))
-            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data")).WaitAsync(TimeSpan.FromSeconds(15))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data")).WaitAsync(TestWatchdog.Timeout)
         Assert.Null(result.Error)
         Assert.True(result.Failure == nil, result.Failure)
     }

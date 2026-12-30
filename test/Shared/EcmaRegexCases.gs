@@ -9,11 +9,12 @@ internal sealed class EcmaRegexCase(name string, pattern string, input string, e
     internal prop Name string -> name
     internal prop Expected string -> expected
 
-    internal async func RunAsync() Task[string] {
+    // Callers pass a budget for a deterministic outcome; it must not race a busy thread pool.
+    internal async func RunAsync(budget TimeSpan) Task[string] {
         if !EcmaRegex.TryCompile(pattern, flags, caseSensitive, out let compiled, out let error, out _) || compiled == nil {
             return error.ToString()
         }
-        let outcome = await compiled.MatchAsync(input, TimeSpan.FromSeconds(5))
+        let outcome = await compiled.MatchAsync(input, budget)
         return outcome.ToString()
     }
 }

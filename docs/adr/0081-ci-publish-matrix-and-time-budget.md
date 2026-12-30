@@ -521,3 +521,49 @@ subprocess scenarios, the SDK inherit-all probe, the containment fixture and
 the native regex worker. Use the same three-green acceptance bar.
 
 [overlap-fail]: https://github.com/intergalactive/galaxy/actions/runs/52303134353/job/161754808000
+
+## Update (2026-12-29): Completion waits for the Windows test bounds
+
+This change replaces the short real-time bounds that the 2026-12-28 update
+lists. Each test now waits for its completion signal. The shared 30-second
+`TestWatchdog` is only a backstop for a hang. Windows x64 and Windows ARM64
+still run serially; this change does not alter the overlap setting.
+
+| Site | Old bound | Now |
+| --- | --- | --- |
+| `EmbeddedHostStartTests` default startup wait | 5 s | Watchdog |
+| `EmbeddedHostStartTests` version-probe descendant reaping | 5 s | Watchdog |
+| Wire-tier stop-race and cancel-recovery observation waits | 5 s | Watchdog |
+| Wire-tier teardown driver run and suite watchdog | 15 s, 30 s | Watchdog |
+| Runner subprocess scenarios (driver drain, malformed line) | 10 s | Watchdog |
+| Runner peer-cleanup scenario watchdogs | 15 s | Watchdog |
+| Runner manual-clock observation deadline | 3 s | Watchdog |
+| SDK inherit-all probe | 8 s | Outer watchdog; the probe names its stage |
+| SDK stdio-launch and live-child dispose probes | 10 s, 5 s | Outer watchdog; stdio-launch names its stage |
+| Containment fixture descendant read, host-group wait and owner release | 4–5 s | 30 s fixture constant |
+| Native regex match budgets and worker waits | 5–10 s | Watchdog; the gate waits for the test |
+
+The SDK probes and the containment fixture cannot reference the test
+library. The SDK test's outer watchdog bounds each probe, kills its process
+tree and reports its output. The containment fixture uses its own 30-second
+constant that matches the watchdog. The product's probe deadlines still end
+its waits first. The regex cases shared with the NativeAOT seam host take the
+budget as a parameter.
+
+These bounds stay, because they assert a product deadline or an intended
+outcome:
+
+- The peer deadline tests in `PeerEntryTests` check the peer's own
+  `--timeout-ms` deadline.
+- The regex budget test uses a 2 ms budget to expect `BudgetExceeded`.
+- The containment hang mode sleeps past the product's probe deadline, and the
+  version-probe tests pass an explicit 20-second start deadline.
+
+Other short bounds remain in tests that do not appear in the cited failures.
+Examples are the `DotnetDriverTests` child-process timeouts, the Linux-only
+host-group termination waits and the Unix SDK pipe probes. Convert them if
+they fail under load.
+
+Overlap stays off until hosted CI meets the same acceptance bar: three green
+full workflow attempts on one head, each with a `win-x64` log that shows two
+MSBuild test workers.

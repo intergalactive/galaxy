@@ -105,13 +105,18 @@ internal sealed class SessionCreatePlan(
     }
 
     shared {
+        // The descriptor nests client JSON (ambient features, context tier) a few levels below its root.
+        internal let DescriptorDocument JsonDocumentOptions = JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4}
+
         internal func Describe(route LiveSession, ambient JsonElement = default(JsonElement),
                                capabilities ImmutableArray[string] = default(ImmutableArray[string]),
                                elicitation bool = false) JsonElement ->
-            DescribeConfiguration(route, ambient, capabilities, elicitation, route.Tools.Configuration, route.Model.InitialSelection)
+            DescribeConfiguration(route, ambient, capabilities, elicitation, route.Tools.Configuration, route.Model.InitialSelection,
+                route.Scope.ModelSelection.Identity, route.Scope.TurnLoop)
 
         internal func DescribeConfiguration(route LiveSession, ambient JsonElement, capabilities ImmutableArray[string],
-                                            elicitation bool, tools SessionToolConfiguration, selection EventModelSelection?) JsonElement {
+                                            elicitation bool, tools SessionToolConfiguration, selection EventModelSelection?,
+                                            identity ModelIdentity?, loop TurnLoopConfig) JsonElement {
             let config = JsonObject()
             config["availableTools"] = Names(tools.Policy.Available)
             config["excludedTools"] = Names(tools.Policy.Excluded)
@@ -119,7 +124,7 @@ internal sealed class SessionCreatePlan(
             config["sessionCapabilities"] = if capabilities.IsDefault { JsonArray() } else { Names(capabilities) }
             config["ambientFeatures"] = JsonNode.Parse((if ambient.ValueKind == JsonValueKind.Undefined {
                 SessionCreate.ReadAmbientFeatures(default(JsonElement))
-            } else { ambient }).GetRawText())
+            } else { ambient }).GetRawText(), nil, DescriptorDocument)
             if route.Scope.Engine.Fetch.Admission.Offline {
                 let offline = JsonObject()
                 let removed = JsonArray()
@@ -131,6 +136,10 @@ internal sealed class SessionCreatePlan(
                 offline["unreachableProviders"] = Names(route.Model.Providers.UnreachableProviders())
                 offline["unreachableMcpServers"] = JsonArray()
                 config["offline"] = offline
+            }
+            if let seed = loop.SamplingSeed { config["samplingSeed"] = JsonValue.Create(seed) }
+            if let sampling = EffectiveSampling(route, identity, selection?.ReasoningEffort, loop) {
+                config["effectiveSampling"] = sampling
             }
             let descriptor = JsonObject()
             descriptor["sessionId"] = JsonValue.Create(route.Key.Id)
@@ -152,11 +161,29 @@ internal sealed class SessionCreatePlan(
                 if let provider = selection?.ProviderId { state["providerId"] = JsonValue.Create(provider) }
                 if let effort = selection?.ReasoningEffort { state["reasoningEffort"] = JsonValue.Create(effort) }
                 if let tier = selection?.ContextTier {
-                    if tier.ValueKind != JsonValueKind.Undefined { state["contextTier"] = JsonNode.Parse(tier.GetRawText()) }
+                    if tier.ValueKind != JsonValueKind.Undefined { state["contextTier"] = JsonNode.Parse(tier.GetRawText(), nil, DescriptorDocument) }
                 }
                 descriptor["modelState"] = state
             }
-            return JsonElement.Parse(descriptor.ToJsonString())
+            return JsonElement.Parse(descriptor.ToJsonString(), DescriptorDocument)
+        }
+
+        // Builds the root model's next request body without sending it, then reads its sampling members.
+        private func EffectiveSampling(route LiveSession, identity ModelIdentity?, effort string?,
+                                       loop TurnLoopConfig) JsonObject? {
+            if identity == nil { return nil }
+            let providers = route.Model.Providers
+            try {
+                guard let bound = providers.BindRunModel(identity, loop.Model) else { return nil }
+                if bound.Provider == nil { return nil }
+                using let turn = route.Scope.Engine.Fetch.CreateProviderTurn(providers, bound, SessionRunDriver.Converter)
+                let reasoning = if let parsed = ReasoningPolicy.ParseEffort(effort) { ProviderReasoningOptions(parsed) } else { nil }
+                return turn.EffectiveSampling(reasoning, loop)
+            } catch (ProviderHttpConfigurationException) {
+                return nil
+            } catch (ModelReplayFailure) {
+                return nil
+            }
         }
 
         internal func RefreshToolDescriptor(descriptor JsonElement, tools SessionToolConfiguration) JsonElement {

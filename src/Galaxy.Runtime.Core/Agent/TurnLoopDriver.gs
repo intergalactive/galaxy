@@ -75,7 +75,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                     toolPhase ITurnToolPhase? = nil,
                                     invokeTool Func[TurnAttemptContext, TurnToolCall, SessionEventCore.RunWriter,
                                         CancellationToken, Task[TurnToolEffect]]? = nil,
-                                    steering SessionQueue? = nil) {
+                                    steering SessionQueue? = nil,
+                                    readEffort Func[string?]? = nil) {
     private data class PreparedRun(Capture PromptCapture?, Prompt PreparedPromptContext?, Skip bool = false)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -310,6 +311,10 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         }
         if work.ContinuationRun && work.Effort == nil {
             work = work with { Effort = conversation?.ContinuationEffort(model?.WireModel ?? work.Config.Model) }
+        }
+        // Without a per-send effort, a root run uses the session's reasoning effort.
+        if work.Effort == nil && work.AgentId == nil {
+            if let read = readEffort { work = work with { Effort = read() } }
         }
         var prompt = preparedRun.Prompt
         let refresh Func[CancellationToken, Task[PreparedPromptContext]]? = if captured == nil { nil } else {

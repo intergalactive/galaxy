@@ -11,6 +11,7 @@ import System.Collections.Generic
 import System.Collections.Immutable
 import System.Net.Http
 import System.Text.Json
+import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Tasks
 
@@ -33,7 +34,8 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
                                       hasBinaryParts bool = false, originalInput JsonElement = default(JsonElement),
                                       freshConnection bool = false, imageParts int32 = 0,
                                       preparedCredential FetchHeader? = nil, originalMessages ImmutableList[CanonicalMessage]? = nil,
-                                      sentBinding bool = false, chatProjection ChatRequestProjection? = nil) {
+                                      sentBinding bool = false, chatProjection ChatRequestProjection? = nil,
+                                      sentThinkingControl ChatThinkingControl = ChatThinkingControl.None) {
     internal let Metadata ProviderAttemptMetadata = metadata
     internal let Url Uri = url
     internal let Method HttpMethod = method
@@ -49,6 +51,7 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
     internal let Messages ImmutableList[CanonicalMessage]? = originalMessages
     internal let SentThinkingBinding bool = sentBinding
     internal let ChatProjection ChatRequestProjection? = chatProjection
+    internal let SentThinkingControl ChatThinkingControl = sentThinkingControl
     private var opened int32
 
     internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
@@ -64,7 +67,8 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
         return ProviderAttempt(Metadata with { RequestId = requestId, CorrelationId = Guid.NewGuid().ToString("N") },
             Url, Method, repeatedHeaders, body, CanonicalBody, send, InlineSystemIndices, state, ProjectedTools,
             HasBinaryParts, Input, freshConnection: true, imageParts: ImageParts, preparedCredential: credential,
-            originalMessages: Messages, sentBinding: SentThinkingBinding, chatProjection: ChatProjection)
+            originalMessages: Messages, sentBinding: SentThinkingBinding, chatProjection: ChatProjection,
+            sentThinkingControl: SentThinkingControl)
     }
 }
 
@@ -75,7 +79,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                    anthropicBudget int32?,
                                    rejectedThinkingBindings ConcurrentDictionary[(ProviderKey, string), bool],
                                    redaction RedactionFilter? = nil, modelDisplayName string? = nil,
-                                   maxPromptTokens int64? = nil, replayProxy ModelReplayProxy? = nil) : IDisposable {
+                                   maxPromptTokens int64? = nil, replayProxy ModelReplayProxy? = nil,
+                                   thinkingControls ChatThinkingControlSupport? = nil) : IDisposable {
     internal let Route ProviderRoute = route
     internal let Model ModelIdentity = model
     internal let MaxOutputTokens float64? = maxOutputTokens
@@ -94,6 +99,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     internal let MaxPromptTokens int64? = maxPromptTokens
     internal let ReplayProxy ModelReplayProxy? = replayProxy
     private let callId string = Guid.NewGuid().ToString("N")
+    private let chatThinking ChatThinkingControlSupport = thinkingControls ?? ChatThinkingControlSupport()
     private var turnClient ProviderHttpClient? = client
     private var credentialRefreshAttempted bool
     private var refreshedCredential AcquiredProviderCredential?
@@ -119,6 +125,13 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     internal func RecordThinkingBindingRejection() {
         rejectedThinkingBindings[(provider.Key, Model.WireModel)] = true
     }
+
+    internal func RecordThinkingControlRejection(control ChatThinkingControl) {
+        chatThinking.Reject(ThinkingServer, control)
+    }
+
+    private prop ThinkingServer string ->
+        ChatThinkingControlSupport.ServerIdentity(provider.Configuration.BaseUrl, provider.Configuration.ServerKind)
 
     internal func RefreshCredentialAsync(token CancellationToken) Task[AcquiredProviderCredential?] {
         if replay || provider.Configuration.ApiKeyCommand == nil { return Task.FromResult[AcquiredProviderCredential?](nil) }
@@ -214,14 +227,13 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                 defaults, wireHeaders.ToArray(), requestId, messages, interactionType)
         }
         observe?.Invoke(ModelRequestStep.Convert)
-        let (wire, chatProjection) = ConvertBody(request, options, forcedChoice, verbosity, hostedWebSearch, reasoning)
+        let (wire, chatProjection, control) = ConvertBody(request, options, forcedChoice, verbosity, hostedWebSearch, reasoning,
+            turnOptions, stream)
         if !stream && (mode != ProviderAttemptMode.MessagesCacheKeepAlive || Route.ClientKind != ClientKind.Anthropic ||
             !wire.TryGetProperty("max_tokens", out let maxTokens) || !ProviderRequestJson.IsZeroNumber(maxTokens)) {
             throw ProviderHttpConfigurationException("Buffered attempts require a Messages cache keep-alive with max_tokens set to zero.")
         }
-        let sentEffort = if messages { ProjectionField.Text(ProjectionField.Member(wire, "output_config"), "effort") }
-            else { ProjectionField.Text(wire, "reasoning_effort") ??
-                ProjectionField.Text(ProjectionField.Member(wire, "reasoning"), "effort") }
+        let sentEffort = SentEffort(wire, messages)
         let resolvedEffort = reasoning?.Effort ?? Policy.Reasoning.AgentDefault
         let seed = ProjectionField.Member(wire, "seed")
         let metadata = ProviderAttemptMetadata(logicalCallId ?? callId,
@@ -236,7 +248,28 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         return ProviderAttempt(metadata, target, endpoint.Method, headers, body, request, SendAsync, inlineSystem,
             dispatchState, ProjectionField.Member(wire, "tools"), hasBinaries, originalInput, freshConnection, images,
             refreshedCredential, originalMessages, messages && AnthropicRequest.SendsThinkingBinding(wire, headers),
-            chatProjection)
+            chatProjection, control)
+    }
+
+
+    // The sampling a generation request would carry, derived from the request body that would be sent.
+    internal func EffectiveSampling(reasoning ProviderReasoningOptions?, turnOptions TurnLoopConfig?) JsonObject? {
+        let messages = Route.ClientKind == ClientKind.Anthropic
+        if !messages && Route.ClientKind != ClientKind.Chat { return nil }
+        let effective = reasoning ?? ProviderReasoningOptions()
+        let resolved = effective with { EffectiveEffort = ResolveEffort(effective) }
+        let probe = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}")
+        let (request, forcedChoice) = BuildCanonicalRequest(probe, nil, nil, turnOptions)
+        let options = WireOptions(resolved, true, true, nil)
+        let (wire, _, _) = ConvertBody(request, options, forcedChoice, nil, false, resolved, turnOptions, true)
+        let result = JsonObject()
+        let temperature = ProjectionField.Member(wire, "temperature")
+        if temperature.ValueKind == JsonValueKind.Number { result["temperature"] = temperature.GetDouble() }
+        if let effort = SentEffort(wire, messages) { result["effort"] = effort }
+        let think = ProjectionField.Member(wire, "think")
+        let enableThinking = ProjectionField.Member(ProjectionField.Member(wire, "chat_template_kwargs"), "enable_thinking")
+        if think.ValueKind == JsonValueKind.False || enableThinking.ValueKind == JsonValueKind.False { result["think"] = false }
+        return result
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,
@@ -245,7 +278,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                 betas List[string]? = nil) JsonElement {
         let (request, forcedChoice) = BuildCanonicalRequest(canonicalRequest, allowedTools, nil, nil)
         let options = WireOptions(reasoning, generation, allowInlineSystem, betas)
-        let (wire, _) = ConvertBody(request, options, forcedChoice, verbosity, hostedWebSearch, reasoning)
+        let (wire, _, _) = ConvertBody(request, options, forcedChoice, verbosity, hostedWebSearch, reasoning, nil, generation)
         return wire
     }
 
@@ -268,18 +301,42 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     }
 
     private func ConvertBody(request JsonElement, options ProviderWireOptions, forcedChoice ForcedToolChoice?,
-                             verbosity string?, hostedWebSearch bool, reasoning ProviderReasoningOptions?)
-        (JsonElement, ChatRequestProjection?) {
+                             verbosity string?, hostedWebSearch bool, reasoning ProviderReasoningOptions?,
+                             turnOptions TurnLoopConfig?, stream bool)
+        (JsonElement, ChatRequestProjection?, ChatThinkingControl) {
         let chat = Route.ClientKind == ClientKind.Chat
         let projected = if chat && Converter is ChatCompletionsConverter chatConverter { chatConverter.Project(request) }
                         else { nil }
         let wire = projected?.Body ?? Converter.ToWireRequest(request, options)
-        let prepared = if chat {
-                           ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId,
-                               ResolveEffort(reasoning) == CatalogEffort.None, provider.Configuration.ServerKind)
-                       } else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }
+        let facts = if chat { ChatFacts(reasoning, turnOptions, stream) } else { nil }
+        let prepared = if facts != nil { ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId, facts) }
+                       else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }
         if forcedChoice != nil { RequestToolOptions.ValidateWireChoice(forcedChoice, prepared, Route.ClientKind) }
-        return (prepared, projected)
+        let control = if facts?.Effort == CatalogEffort.None { facts?.ThinkingControl ?? ChatThinkingControl.None }
+                      else { ChatThinkingControl.None }
+        return (prepared, projected, control)
+    }
+
+    private func ChatFacts(reasoning ProviderReasoningOptions?, turnOptions TurnLoopConfig?, stream bool) ChatCompletionFacts {
+        let config = provider.Configuration
+        let custom = ChatThinkingControlSupport.IsCustomProvider(config.Type, config.BaseUrl,
+            config.ServerKind != nil || config.Origin.Class == ProviderOriginClass.Local)
+        let budget = if Policy.Policy.ClientOptions.TryGetValue("thinkingBudget", out let value) &&
+            value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let parsed) { parsed } else { nil }
+        let server = ThinkingServer
+        return ChatCompletionFacts(ResolveEffort(reasoning), budget, turnOptions?.Temperature, turnOptions?.SamplingSeed,
+            config.ServerKind, custom, !custom && ChatThinkingControlSupport.IsHostedOpenAi(config.Type),
+            ChatThinkingControlSupport.IsOpenRouter(config.Type), Model.WireModel, stream,
+            chatThinking.Select(server, config.ServerKind),
+            config.ServerKind == "llama-server" && chatThinking.IsRejected(server, ChatThinkingControl.TemplateKwargs))
+    }
+
+    shared {
+        private func SentEffort(wire JsonElement, messages bool) string? ->
+            if messages { ProjectionField.Text(ProjectionField.Member(wire, "output_config"), "effort") }
+            else { ProjectionField.Text(wire, "reasoning_effort") ??
+                ProjectionField.Text(ProjectionField.Member(wire, "reasoning"), "effort") }
+
     }
 
     private func WireOptions(requested ProviderReasoningOptions?, generation bool,

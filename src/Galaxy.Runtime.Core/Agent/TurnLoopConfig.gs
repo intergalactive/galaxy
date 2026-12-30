@@ -16,7 +16,7 @@ internal data class TurnLoopConfig(
     InitialTurnCount uint32? = nil, MaxSlowStreamRetries uint32? = nil, ResponseFormat JsonElement? = nil,
     Model string? = nil, ModelInfoJson string? = nil, MaxRetries uint32 = 5U,
     MaxLengthContinuations uint32 = 2U, MaxReasoningOnlyContinuations uint32 = 2U, MaxEmptyResponseRetries uint32 = 3U,
-    RequestHeaders ImmutableDictionary[string, string]? = nil) {
+    RequestHeaders ImmutableDictionary[string, string]? = nil, Temperature float64? = nil, SamplingSeed int64? = nil) {
     internal prop FirstTurn uint64 -> if InitialTurnCount == nil { 0UL } else { uint64(InitialTurnCount.Value) + 1UL }
 
     internal func AllowsExtraStatus(status int32) bool {
@@ -48,7 +48,23 @@ internal data class TurnLoopConfig(
                 ImmutableArray[RetryStatusRange].Empty
             return TurnLoopConfig(ranges, ReadBoolean(sessionOptions, "streaming", false),
                 ReadBoolean(sessionOptions, "allowMultipleToolCalls", true), RatePolicy(wireApi),
-                TerminalToolNames: ImmutableHashSet[string].Empty)
+                TerminalToolNames: ImmutableHashSet[string].Empty,
+                Temperature: ReadTemperature(Member(Member(settings.Get("service"), "agent"), "temperature")),
+                SamplingSeed: ReadSamplingSeed(sessionOptions))
+        }
+
+        private func ReadTemperature(value JsonElement?) float64? ->
+            if value?.ValueKind == JsonValueKind.Number && value.Value.TryGetDouble(out let number) &&
+                float64.IsFinite(number) { number } else { nil }
+
+        internal func ReadSamplingSeed(sessionOptions JsonElement?) int64? {
+            let value = Member(sessionOptions, "samplingSeed")
+            if value == nil { return nil }
+            if value.Value.ValueKind != JsonValueKind.Number || !value.Value.TryGetInt64(out let seed) ||
+                seed < 0L || seed > int64(int32.MaxValue) {
+                throw InvalidOption("samplingSeed must be an integer from 0 to 2147483647.")
+            }
+            return seed
         }
 
         internal func ReadRetryCodes(sessionOptions JsonElement?) ImmutableArray[RetryStatusRange]? ->

@@ -117,7 +117,11 @@ public class ProviderPlanningTests {
         using let turn = fetch.CreateProviderTurn(providers, key, "provider/" + id, id, id, limit, CreateChat)
         let request = JsonElement.Parse("{\"model\":\"fixture\",\"max_tokens\":100}")
         Assert.Equal(expectedLimit, turn.MaxOutputTokens)
-        Assert.Equal(expected, JsonElement.Parse(turn.SerializeRequest(request)).GetRawText())
+        // The completion options are covered by ChatCompletionOptionsTests; this checks only the output cap.
+        let body = ProviderRequestJson.RewriteMembers(JsonElement.Parse(turn.SerializeRequest(request)),
+            []KeyValuePair[string, string?]{KeyValuePair[string, string?]("reasoning_effort", nil),
+                KeyValuePair[string, string?]("stream_options", nil)})
+        Assert.Equal(expected, body.GetRawText())
     }
 
     @Fact
@@ -129,7 +133,7 @@ public class ProviderPlanningTests {
         using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
         using let turn = fetch.CreateProviderTurn(providers, key, "provider/fixture", "fixture", "fixture", 42.0,
             _ -> TestWireConverter(wire))
-        Assert.Equal("{\"max_tokens\":128,\"temperature\":1,\"model\":\"fixture\"}",
+        Assert.Equal("{\"max_tokens\":128,\"temperature\":1,\"stream_options\":{\"include_usage\":true},\"model\":\"fixture\"}",
             Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
     }
 

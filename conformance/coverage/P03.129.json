@@ -1,0 +1,21 @@
+{
+  "06-1-U021": [
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.CreateAndResumeReportEffectiveSamplingAndSeedWithoutProviderTraffic",
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.EffectiveSamplingEqualsTheFirstRealRequestWithoutCallingTheProvider",
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.ExactlyOneBranchShapesTheChatBody",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.NoneEffortUsesProviderThinkingOffShape"
+  ],
+  "06-1-U022": [
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.EquivalentBaseUrlSpellingsShareTheRejectionMemo",
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.OllamaRejectingReasoningEffortRetriesWithThinkAndRemembersIt",
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.ProviderWithAnEquivalentBaseUrlSkipsTheRejectedControlOnItsFirstRequest",
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.RejectedThinkingSwitchIsDroppedOnceAndRemembered",
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.ServerKindSeparatesTheRejectionMemoForOneUrl",
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.UnrelatedBadRequestDoesNotDisableTheThinkingSwitch",
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.UnrelatedBadRequestMentioningThinkIsNotRemembered"
+  ],
+  "06-1-U023": [
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.CommonFieldsCarrySeedStreamUsageAndParallelCallsOnlyWhenSet",
+    "xunit:Galaxy.Base.Tests.ChatCompletionOptionsTests.SamplingSeedAcceptsOnlyThe31BitRange"
+  ]
+}

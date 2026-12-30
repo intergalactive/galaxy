@@ -28,6 +28,7 @@ internal class SdkRpcRequests {
     private let termination TaskCompletionSource[Exception?] = TaskCompletionSource[Exception?](TaskCreationOptions.RunContinuationsAsynchronously)
     private let suppressWrites CancellationTokenSource = CancellationTokenSource()
     private let childExited Func[bool]?
+    private let connectionExit Task?
     private let describeWriteLoss Func[Exception, Exception]?
     private let recordWriteLoss Action[Exception]?
     private let initialization SdkSessionInitialization?
@@ -53,7 +54,7 @@ internal class SdkRpcRequests {
                   beforeMemberCompare Action[JsonProperty]? = nil, notify Action[string, JsonElement?]? = nil,
                   childExited Func[bool]? = nil, clock TimeProvider? = nil,
                   describeWriteLoss Func[Exception, Exception]? = nil, recordWriteLoss Action[Exception]? = nil,
-                  initialization SdkSessionInitialization? = nil) {
+                  initialization SdkSessionInitialization? = nil, connectionExit Task? = nil) {
         this.transport = transport
         this.clock = clock ?? TimeProvider.System
         this.serializeRequest = serializeRequest
@@ -65,6 +66,7 @@ internal class SdkRpcRequests {
         this.resolveCallback = resolveCallback
         this.notify = notify
         this.childExited = childExited
+        this.connectionExit = connectionExit
         this.describeWriteLoss = describeWriteLoss
         this.recordWriteLoss = recordWriteLoss
         this.initialization = initialization
@@ -73,6 +75,10 @@ internal class SdkRpcRequests {
 
     internal let Termination Task[Exception?]
     internal prop ClosedError Exception? { get { lock gate { return closed } } }
+    // A write failure can claim closed before it publishes Termination; stop fences writes before detaching sessions.
+    internal prop SessionTrafficEnded bool {
+        get { lock gate { return Termination.IsCompleted || connectionExit?.IsCompleted == true || LifecycleWritesUnavailableLocked() } }
+    }
     internal prop WriterCompletion Task? { get; private set; }
 
     internal func InvalidateLifecycleWrites() {

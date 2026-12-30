@@ -128,13 +128,16 @@ public class GalaxySession {
 
     private func RequireRpc() SdkRpcRequests {
         guard let connection = rpc else { throw InvalidOperationException("The SDK session is disconnected.") }
-        RequireSendConnected()
+        RequireConnected()
         return connection
     }
 
-    // Disconnect is published before its trackers are faulted. Check it at the success boundary.
+    private prop IsDisconnected bool -> Interlocked.CompareExchange(ref disconnected, 0, 0) != 0
+    private prop SendHasEnded bool -> IsDisconnected || rpc?.SessionTrafficEnded == true
+
+    // Terminal signals can be published before observers are faulted or queued subscribers finish draining.
     private func RequireSendConnected(structured bool? = nil) {
-        if Interlocked.CompareExchange(ref disconnected, 0, 0) == 0 { return }
+        if !SendHasEnded { return }
         if let typed = structured { throw SdkErrorMessages.DisconnectedWait(typed) }
         throw InvalidOperationException("The SDK session is disconnected.")
     }
@@ -173,7 +176,7 @@ public class GalaxySession {
                 if let id = SdkSendAndWait.CompletionEventId(error.Data) {
                     await DrainCompletionEventAsync(tracker, id, deadline).ConfigureAwait(false)
                 }
-            } else if LostWhileWaiting(connection, tracker, failure.SourceException) {
+            } else if LostWhileWaiting(tracker, failure.SourceException) {
                 throw tracker.DisconnectedError()
             }
             failure.Throw()
@@ -202,7 +205,7 @@ public class GalaxySession {
             wrappedResponseSchema: parameters.TryGetProperty("responseFormat", out _), notifyCancellation: false)
         await deadline.WaitAsync(send, wait).ConfigureAwait(false)
         if let failure = await SdkClientConnection.CaptureFailureAsync(send).ConfigureAwait(false) {
-            if LostWhileWaiting(connection, wait, failure.SourceException) { throw wait.DisconnectedError() }
+            if LostWhileWaiting(wait, failure.SourceException) { throw wait.DisconnectedError() }
             failure.Throw()
         }
         wait.Start(SdkSendAndWait.ReadMessageId(await send.ConfigureAwait(false), "session.send"))
@@ -212,10 +215,9 @@ public class GalaxySession {
     }
 
     // A transport failure after the connection closed or the session disconnected is a disconnected wait (16 §10.3).
-    private func LostWhileWaiting(connection SdkRpcRequests, wait SdkSessionWait, error Exception) bool {
+    private func LostWhileWaiting(wait SdkSessionWait, error Exception) bool {
         if error is GalaxyRpcException || error is OperationCanceledException { return false }
-        return connection.Termination.IsCompleted || wait.IsFaulted ||
-            Interlocked.CompareExchange(ref disconnected, 0, 0) != 0
+        return SendHasEnded || wait.IsFaulted
     }
 
     public func On[T SessionEvent](handler Action[T]) IDisposable {
@@ -372,7 +374,7 @@ public class GalaxySession {
     }
 
     private func RequireConnected() {
-        if disconnected != 0 { throw InvalidOperationException("The SDK session is disconnected.") }
+        if IsDisconnected { throw InvalidOperationException("The SDK session is disconnected.") }
     }
 
     private func RemoveSubscriber(subscriber SessionSubscription) {

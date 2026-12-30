@@ -529,6 +529,88 @@ public class SdkSendAndWaitTests {
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_015), failure.Message)
     }
 
+    @Theory
+    @InlineData("eof", false)
+    @InlineData("eof", true)
+    @InlineData("exit", false)
+    @InlineData("write", false)
+    @InlineData("stop", false)
+    public async func TerminalConnectionWinsOverQueuedCompletion(ending string, structured bool) Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let recordingWriteLoss = Signal()
+        let resumeWriteLoss = Signal()
+        let client = await ConnectAsync(data, peer, "\"sendAndWait\",\"sendResponseSchemaEnvelope\"",
+            ManualTimeProvider(), beforeRecordWriteLoss: () -> {
+                let _ = recordingWriteLoss.TrySetResult(true)
+                resumeWriteLoss.Task.GetAwaiter().GetResult()
+            })
+        let idleEntered = Signal()
+        let resumeIdle = Signal()
+        let queuedEntered = Signal()
+        let resumeQueued = Signal()
+        let detaching = Signal()
+        let detached = Signal()
+        try {
+            let session = client.RegisterSession("known", detach: _ -> {
+                let _ = detaching.TrySetResult(true)
+                return detached.Task
+            })
+            let connection = client.ActiveConnection!!
+            let draining = Signal()
+            session.SendAndWaitDrainStarted = () -> { let _ = draining.TrySetResult(true) }
+            using let idle = session.On[SessionIdleEvent](_ -> {
+                let _ = idleEntered.TrySetResult(true)
+                resumeIdle.Task.GetAwaiter().GetResult()
+            })
+            // Hold the next callback so the SDK cannot mark the session disconnected after delivering idle.
+            using let queued = session.On[SessionWarningEvent](_ -> {
+                let _ = queuedEntered.TrySetResult(true)
+                resumeQueued.Task.GetAwaiter().GetResult()
+            })
+            let send Task = if structured { session.SendAndWaitAsync[StructuredAnswer]("hello") } else { session.SendAndWaitAsync("hello") }
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            Assert.Equal("session.sendAndWait", request.GetProperty("method").GetString())
+            await ReplyAsync(peer, request, "{\"messageId\":\"m-1\",\"aborted\":false,\"completionEventId\":\"idle-1\",\"response\":" +
+                AssistantEvent("a-1", "m-1", "{\\\"answer\\\":\\\"final\\\",\\\"count\\\":1}") + "}")
+            let _ = await draining.Task.WaitAsync(timeout)
+            await EventAsync(peer, "idle-1", "session.idle", "{}")
+            let _ = await idleEntered.Task.WaitAsync(timeout)
+            await EventAsync(peer, "w-1", "session.warning", "{\"warningType\":\"mcp\",\"message\":\"marker\"}")
+            await RoundTripAsync(client, peer)
+
+            if ending == "eof" {
+                peer.CloseOutput()
+                let _ = await connection.Rpc.Termination.WaitAsync(timeout)
+            } else if ending == "exit" {
+                peer.Exit(0, close: false)
+                let _ = await connection.Exit.WaitAsync(timeout)
+            } else if ending == "write" {
+                peer.Stdin.BreakPipe()
+                SdkClientConnection.Observe(client.CallAsync("ping"))
+                let _ = await recordingWriteLoss.Task.WaitAsync(timeout)
+                Assert.IsType[SdkTransportWriteException](connection.Rpc.ClosedError)
+            } else {
+                SdkClientConnection.Observe(client.StopAsync())
+                let _ = await detaching.Task.WaitAsync(timeout)
+            }
+            Assert.Equal(ending == "eof", connection.Rpc.Termination.IsCompleted)
+            Assert.False(send.IsCompleted)
+            let _ = resumeIdle.TrySetResult(true)
+            let _ = await queuedEntered.Task.WaitAsync(timeout)
+            let failure = await Assert.ThrowsAsync[GalaxyError](() -> send.WaitAsync(timeout))
+            Assert.Equal(InterfaceStrings.Format(if structured { StringKeys.S16_016 } else { StringKeys.S16_015 }), failure.Message)
+            Assert.False(session.DispatchStopped.IsCompleted)
+        } finally {
+            let _ = resumeIdle.TrySetResult(true)
+            let _ = resumeQueued.TrySetResult(true)
+            let _ = resumeWriteLoss.TrySetResult(true)
+            let _ = detached.TrySetResult(true)
+            try { await client.ForceStopAsync().WaitAsync(timeout) }
+            catch (SdkTransportWriteException) { if ending != "write" { rethrow } }
+        }
+    }
+
     @Fact
     public async func ForceStopWhileDrainingAStructuredCompletionEventThrowsTheStructuredDisconnectedText() Task {
         let failure = await DisconnectWhileDrainingAsync("\"sendAndWait\",\"sendResponseSchemaEnvelope\"",
@@ -744,8 +826,9 @@ public class SdkSendAndWaitTests {
     }
 
     private async func ConnectAsync(data SdkPrivateDirectory, peer LifecyclePeer, features string,
-                                   clock TimeProvider? = nil) Task[GalaxyClient] {
-        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock ?? TimeProvider.System, spawn: () -> peer)
+                                   clock TimeProvider? = nil, beforeRecordWriteLoss Action? = nil) Task[GalaxyClient] {
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock ?? TimeProvider.System,
+            spawn: () -> peer, beforeRecordWriteLoss: beforeRecordWriteLoss)
         let startup = client.StartAsync()
         let _ = await peer.ReadAsync()
         await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1,\"features\":[" + features + "]}")

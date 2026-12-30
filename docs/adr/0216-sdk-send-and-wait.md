@@ -80,9 +80,12 @@ Every session wait's completion is observed, even when no caller awaits it.
 Path A awaits the completion drain itself, not only its end, so a drain that
 the disconnect faults surfaces S16-015/016 instead of returning the reply. A
 drain requested after the disconnect fails at once rather than waiting for an
-event that can no longer arrive. Both paths check the published session
-disconnect state before returning success, even if the tracker has not yet
-faulted. This covers path A replies with or without a completion event ID,
+event that can no longer arrive. Both paths check for a published session
+disconnect or terminal connection state before returning success, even if the
+tracker has not yet faulted. Terminal connection state includes reader
+termination, a claimed close, observed process exit, and the stop fence.
+The check does not discard queued subscriber callbacks on transport loss.
+This covers path A replies with or without a completion event ID,
 path B completion by live or buffered events, and path B after RPC fallback.
 Wait registration also checks that state before starting the fallback send.
 `SendAsync` checks it before returning a message ID and uses its existing

@@ -360,14 +360,12 @@ internal class ConnectionScope : IDisposable {
                 output -> {
                     BindWriter(output)
                     onWriter?.Invoke(output)
-                }, IsDuplicateInbound, () -> {
-                    BeginFatalDrain()
-                    onInputEnd?.Invoke()
-                }, ConnectionTeardown{
+                }, IsDuplicateInbound, () -> { onInputEnd?.Invoke() }, ConnectionTeardown{
                     Begin: clean -> {
                         BeginTransportClose(clean)
                         onInputEnd?.Invoke()
                     },
+                    ClaimFatalClose: BeginFatalDrain,
                     WriterFailed: ClaimWriterFailure,
                     Cleanup: CleanupAsync, CreateCleanupOwner: Engine.CreateOwnedTaskScope,
                     OwnCleanup: completion -> { cleanupCompletion = completion },

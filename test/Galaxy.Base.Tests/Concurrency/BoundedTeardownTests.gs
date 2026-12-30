@@ -697,11 +697,10 @@ public class BoundedTeardownTests {
     public async func CompletedOrFaultedStepBeforeBudgetExpiryIsNeverOverwrittenByDelayedContinuation() Task {
         // Reproduce delayed continuation scheduling: the budget timer fires AFTER the step
         // wins StepCompleted and BEFORE ExecuteStepsAsync disposes the timer and constructs the report.
-        // Timestamp reads in ExecuteStepsAsync/RunStepObservedAsync:
-        // The eighth timestamp read builds the report, after the worker's deadline
-        // check and completion claim but while the budget timer is still armed.
+        // The ninth read (including the post-arm check) builds the report, after
+        // the worker's completion claim but while the budget timer is still armed.
         let baseClock = ManualTimeProvider()
-        let racingClock = AdvanceOnNthTimestampTimeProvider(baseClock, 8, TimeSpan.FromSeconds(4))
+        let racingClock = AdvanceOnNthTimestampTimeProvider(baseClock, 9, TimeSpan.FromSeconds(4))
         let expectedFault = InvalidOperationException("disk full")
         let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -731,6 +730,7 @@ public class BoundedTeardownTests {
         Assert.Equal(1, faultReport.FaultedSteps.Count)
         Assert.Same(expectedFault, faultReport.FaultedSteps[0].Fault)
         Assert.Equal(TimeSpan.FromSeconds(2), faultReport.FaultedSteps[0].Elapsed)
+        Assert.Equal(TimeSpan.FromSeconds(6), faultReport.Elapsed)
 
     }
 }

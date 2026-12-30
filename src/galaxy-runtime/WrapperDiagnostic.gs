@@ -75,7 +75,21 @@ internal class WrapperDiagnostic {
         finally { StandalonePlatform.ExitImmediately(1) }
     }
 
-    private func StartShutdownReport(stderr TextWriter?) Thread? {
+    // Returns false while the writer is still blocked when the budget expires.
+    internal func ReportWithin(stderr TextWriter?, clock TimeProvider, budget TimeSpan) bool {
+        let settled = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let cutoff = BudgetDeadline(clock, clock.GetTimestamp(), budget, () -> { let _ = settled.TrySetResult(false) })
+        try {
+            cutoff.Arm()
+            if StartShutdownReport(stderr, () -> { let _ = settled.TrySetResult(true) }) == nil { return true }
+            return settled.Task.GetAwaiter().GetResult()
+        } catch (Exception) {
+            // Without a deadline the handoff cannot be bounded; the exit code is still decided.
+            return false
+        }
+    }
+
+    private func StartShutdownReport(stderr TextWriter?, settled Action? = nil) Thread? {
         try {
             let text = Render()
             return DedicatedThreadFactory.Start("runtime-shutdown-diagnostic", ThreadStart(() -> {
@@ -90,6 +104,8 @@ internal class WrapperDiagnostic {
                     }
                 } catch (Exception) {
                     // The decided exit code does not depend on stderr.
+                } finally {
+                    settled?.Invoke()
                 }
             }))
         } catch (Exception) { return nil }

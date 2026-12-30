@@ -196,6 +196,30 @@ public class StandaloneTcpTests {
         Assert.Null(await tcp.ReadStdoutLineAsync())
     }
 
+    @OsTheory(TestOs.Linux, "Uses Linux pipe readiness to fill stderr without reading it.")
+    @InlineData(false)
+    @InlineData(true)
+    public async func FatalDiagnosticHandoffIsBoundedWhenStderrIsFull(full bool) Task {
+        using let dir = TestTempDirectory("tcp-fatal-full-stderr")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let fault = if full { "tcp-accept-full-stderr" } else { "tcp-accept" }
+        using let tcp = await StdioChild.StartAsync([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=" + fault},
+            observe: true, drainStderr: !full, connectionToken: nil)
+        let _ = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        if !full {
+            // Writable stderr receives the line without any time passing on the runtime clock.
+            await tcp.AssertDiagnosticAsync("S01-020", "transport I/O failed: injected tcp-accept failure")
+            return
+        }
+        await tcp.ExpectStageAsync("tcp-stderr-full")
+        await tcp.ExpectStageAsync("shutdown-diagnostic")
+        await tcp.AdvanceAsync(TimeSpan.FromMilliseconds(4999))
+        Assert.False(tcp.HasExited)
+        await tcp.AdvanceAsync(TimeSpan.FromMilliseconds(1))
+        await tcp.AssertExitCodeAsync(1)
+    }
+
     @Fact
     public async func BrokenReadinessStdoutClosesListenerBeforeExit() Task {
         using let dir = TestTempDirectory("tcp-broken-stdout")

@@ -74,9 +74,10 @@ three known violations:
 
 | Issue | Finding |
 |---|---|
-| #708 | Client opaque JSON in external tool definitions, tool metadata, and the response-format schema is re-serialized with `WriteTo`, which throws on escaped lone surrogates. `ToolSchemas.WriteSchema` reads `$ref` and `$anchor` with `GetString`, which throws on the same input (for example `"$ref":"#\uD800"`). |
+| #708 | Client opaque JSON in external tool definitions, tool metadata, and the response-format schema is re-serialized with `WriteTo`, which throws on escaped lone surrogates. `ToolSchemas.WriteSchema` reads `$ref` and `$anchor` with `GetString`, which throws on the same input (for example `"$ref":"#\uD800"`). `ToolMetadata.FromRuntimeSurface` re-serializes the client tool definition the same way. |
 | #709 | Generated contract helpers (`ContractWire`, `EventDataTransform`) read opaque params and event data at the default depth of 64. |
 | #710 | `NamedProviderRows` and `ModelQueries` round-trip client JSON through `JsonNode` at the default depth. |
+| #713 | The tool phase (`SessionEventCore` tool-call rewrite and the `RuntimeTurnToolPhase` validator) parses model tool-call arguments at the default depth. |
 
 The fixture
 `test/Fixtures/Architecture/OpaqueJsonFixture` covers each flagged pattern

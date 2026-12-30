@@ -294,7 +294,11 @@ public class DriverProcess : IDriver, IAsyncDisposable {
         // The lifetime owns lifecycle requests, even if the root exited while
         // a descendant still holds the pipes or the scenario stopped reading.
         let inputError = CloseDriverInput()
+        var earlyDrain string? = nil
         if let grace = beforeTerminate {
+            if code.HasValue && !stop.IsCancellationRequested {
+                earlyDrain = await DrainAfterEarlyExitAsync(code).ConfigureAwait(false)
+            }
             await AwaitPeerGraceAsync(grace).ConfigureAwait(false)
             if !code.HasValue {
                 code = await FinalExitSnapshotAsync(child.TryGetExitCodeAsync()).ConfigureAwait(false)
@@ -306,7 +310,7 @@ public class DriverProcess : IDriver, IAsyncDisposable {
         await pumps.CancelAsync().ConfigureAwait(false)
         let stdoutError = await stdout.ConfigureAwait(false)
         let stderrError = await stderr.ConfigureAwait(false)
-        let outputError = Combine(drain, Combine(stdoutError, stderrError))
+        let outputError = Combine(earlyDrain, Combine(drain, Combine(stdoutError, stderrError)))
         let cleanup = DriverCleanup(termination, outputError, inputError)
         let error = Combine(failure, outputError)
         let completion Exception? = if let message = error { IOException(message) } else { nil }
@@ -316,6 +320,19 @@ public class DriverProcess : IDriver, IAsyncDisposable {
 
     private func ExitFailure(code int32?) string? ->
         if code.HasValue && code.Value != 0 { "driver exited with code ${code.Value}" } else { nil }
+
+    // A descendant can hold stdout open after the root exits. End the observations
+    // (queued replies stay readable) so Execution can publish peer EOF during the grace.
+    private async func DrainAfterEarlyExitAsync(code int32?) Task[string?] {
+        let drain = await DrainResultAsync(child.DrainOutputAsync(stdout, Task.CompletedTask, TimeSpan.FromSeconds(5), clock))
+            .ConfigureAwait(false)
+        if let detail = drain {
+            if observations.Writer.TryComplete(IOException(Combine(ExitFailure(code), detail)!!)) {
+                return detail
+            }
+        }
+        return nil
+    }
 
     private async func AwaitPeerGraceAsync(grace Func[Task]) Task {
         try {

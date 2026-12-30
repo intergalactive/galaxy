@@ -782,6 +782,62 @@ public class RunnerTests {
     }
 
     @Fact
+    public async func EarlyExitDrainIsBoundedWhenADescendantHoldsStdout() Task {
+        using let directory = TestTempDirectory("conformance-peer-held-stdout")
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let clock = DrainObservingClock()
+        let runner = ScenarioRunner("dotnet", clock)
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let ready = directory.ChildPath("ready")
+        let gate = directory.ChildPath("exit")
+        let tree = "{\"treeReadyFile\":${JsonSerializer.Serialize(ready)},\"earlyExit\":true,\"exitGate\":${JsonSerializer.Serialize(gate)}}"
+        let scenario = SuiteJson.Parse("{\"id\":\"grace-held\",\"title\":\"descendant holds stdout\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.ping\",\"id\":\"last\",\"args\":$tree}],\"peer\":[{\"wait\":{\"step\":\"last\"}}]}")
+        using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
+        let log = PeerResultLog(peer.VerdictsDirectory)
+        await log.WriteStartedAsync(0)
+        let start = clock.GetTimestamp()
+        // The peer waits for the end of outcomes before it reports, as a real peer does.
+        let driver = DriverProcess(child, clock, waitForExit: token -> ObserveBeforeExitAsync(child, ready, gate, token),
+            beforeTerminate: () -> runner.AwaitPeerCompletionAsync(start, watchdog.Token, token -> WaitForFinalStepAsync(peer, log, token)))
+        let retained = RetainedDrivers()
+        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
+        try {
+            await clock.DrainArmed.Task.WaitAsync(watchdog.Token)
+            Assert.False(run.IsCompleted)
+            clock.Inner.Advance(TimeSpan.FromSeconds(5))
+            let result = await run.WaitAsync(watchdog.Token)
+            Assert.Equal("outputIncomplete", result.Error?.Kind)
+            Assert.Contains("driver exited with code 42", result.Error!!.Message, StringComparison.Ordinal)
+            Assert.Contains("output is incomplete", result.Error!!.Message, StringComparison.Ordinal)
+            Assert.Contains("peer incarnation 0: script failed", result.Error!!.Message, StringComparison.Ordinal)
+            let lines = File.ReadAllLines(peer.StateFilePath)
+            Assert.Equal("{\"eof\":true}", lines[lines.Length - 1])
+            AssertTreeExited(ready)
+        } finally {
+            watchdog.Cancel()
+            let _ = await run
+            await retained.FinishAsync()
+        }
+    }
+
+    private class DrainObservingClock : TimeProvider {
+        internal let Inner ManualTimeProvider = ManualTimeProvider()
+        internal let DrainArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
+        public override func GetTimestamp() int64 -> Inner.GetTimestamp()
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = Inner.CreateTimer(callback, state, dueTime, period)
+            if dueTime == TimeSpan.FromSeconds(5) {
+                let _ = DrainArmed.TrySetResult()
+            }
+            return timer
+        }
+    }
+
+    @Fact
     public async func StderrFailureAfterEarlyStdoutEofIsAReportedCleanupError() Task {
         using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         let child = await ContainedFixtureAsync(watchdog.Token)

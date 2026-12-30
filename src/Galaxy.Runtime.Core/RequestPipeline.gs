@@ -42,6 +42,7 @@ internal class RequestDispatch {
     internal prop SessionLease IDisposable?
     internal prop ToolSetSlot ToolSetOrder.Slot?
     internal prop RequestKey string? { get; init; }
+    internal prop OnReplyFailure Action? { get; init; }
     internal prop AbandonedEventGateCleanup Task? { get; private set; }
     internal var ResumeReply Func[JsonElement, IReadOnlyList[ReadOnlyMemory[uint8]], bool]? = nil
     internal var BeforeResumeReply Func[CancellationToken, Task]? = nil
@@ -123,8 +124,17 @@ internal class RequestDispatch {
                 handshake.Result.Features = List[string](if connection.HasExperimentalOptIn || handshake.Client.Experimental {
                     router.Features
                 } else { router.StableFeatures })
-                let response = JsonSerializer.SerializeToElement(handshake.Result, RpcJsonContext.Default.ConnectResult)
-                accepted = publish(WriteResponse(request, response, nil), notifications, handshake.Client)
+                var body ReadOnlyMemory[uint8]
+                var encoded = true
+                try {
+                    let response = JsonSerializer.SerializeToElement(handshake.Result, RpcJsonContext.Default.ConnectResult)
+                    body = WriteResponse(request, response, nil)
+                } catch (failure Exception) {
+                    // A handshake whose reply cannot be encoded fails without committing client state.
+                    body = WriteFailure(request, failure)
+                    encoded = false
+                }
+                accepted = publish(body, if encoded { notifications } else { nil }, if encoded { handshake.Client } else { nil }) && encoded
             }
         } else {
             accepted = TryPublishResponse(connection, request, result, error, publish)
@@ -137,13 +147,16 @@ internal class RequestDispatch {
                                     error RequestErrorEnvelope?,
                                     publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, ConnectedClient?, bool]) bool {
         if error != nil || eventGates.Count == 0 {
-            let enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil, nil)
-            return enqueued && error == nil
+            let (body, encoded) = WriteReply(request, result, error)
+            let succeeded = error == nil && encoded
+            let enqueued = publish(body, succeeded ? notifications : nil, nil)
+            return enqueued && succeeded
         }
         if !Object.ReferenceEquals(eventGates[0].Connection, connection) {
             throw InvalidOperationException("Only a request's connection can open its event gate.")
         }
         let engine = connection.Engine
+        let (body, encoded) = WriteReply(request, result, nil)
         lock engine.SessionGate {
             // A closing connection may still have a writer that accepts frames.
             if !connection.IsOpen() { return false }
@@ -153,12 +166,16 @@ internal class RequestDispatch {
                     let failure = InvalidOperationException("Session event delivery failed before the create reply.")
                     let method = request.Body.GetProperty("method").GetString()!!
                     let rejected = RequestErrorFinalization.FromException(method, failure).Error
-                    let _ = publish(WriteResponse(request, default(JsonElement), rejected), nil, nil)
+                    let _ = publish(WriteReply(request, default(JsonElement), rejected).Item1, nil, nil)
                     return false
                 }
             }
+            if !encoded {
+                let _ = publish(body, nil, nil)
+                return false
+            }
             for attachment in eventGates { attachment.AppendClaimLocked(this, notifications) }
-            if !publish(WriteResponse(request, result, nil), notifications, nil) { return false }
+            if !publish(body, notifications, nil) { return false }
             let _ = eventGates.RemoveAll(attachment -> {
                 if !attachment.CommitClaimLocked(this) { return false }
                 engine.CommitCreateLifecycleLocked(attachment.Session, connection)
@@ -173,6 +190,26 @@ internal class RequestDispatch {
             let hook = postWork[i]
             await engine.InvokeWorkAsync(() -> hook.Invoke(token)).ConfigureAwait(false)
         }
+    }
+
+    // Every reply path encodes through here so an unencodable reply still settles its request.
+    // The second item is false when the body is the fixed internal error instead of the requested reply.
+    internal func WriteReply(request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?) (ReadOnlyMemory[uint8], bool) {
+        try {
+            return (WriteResponse(request, result, error), true)
+        } catch (failure Exception) {
+            return (WriteFailure(request, failure), false)
+        }
+    }
+
+    internal func ReplyFailure(request JsonRpcMessage) RequestErrorEnvelope ->
+        RequestErrorFinalization.FromPlain(request.Body.GetProperty("method").GetString()!!, nil).Error
+
+    // Diagnostics record only the failure type, never the payload or the exception message.
+    private func WriteFailure(request JsonRpcMessage, failure Exception) ReadOnlyMemory[uint8] {
+        DeliveryDiagnostics.Report("Galaxy.Runtime.Core.RequestDispatch", failure)
+        OnReplyFailure?.Invoke()
+        return WriteResponse(request, default(JsonElement), ReplyFailure(request))
     }
 
     internal func WriteResponse(request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?) ReadOnlyMemory[uint8] {
@@ -221,7 +258,8 @@ internal class RequestPipeline {
         let id = InboundRequestId.Read(request.Message.Id) ?? throw InvalidOperationException("Request has no valid id.")
         let dispatch = RequestDispatch((engine.Queries != nil && request.Method == ServerQueries.SchemaMethod) ||
             ModelQueries.CarriesOpaqueJson(request.Method)) {
-            RequestKey = "${id.Item1}:${id.Item2}"
+            RequestKey = "${id.Item1}:${id.Item2}",
+            OnReplyFailure = () -> hooks.OnRejected?.Invoke(RequestRejection(RequestStage.Finalization, RequestErrorCode.InternalError))
         }
         let lifetime = InboundRequestLifetime()
         let own = Object.ReferenceEquals(connection.Engine, engine)
@@ -331,7 +369,7 @@ internal class RequestPipeline {
         retained InboundJsonRpcMessage?) {
         try {
             let error = RequestErrorEnvelope(RequestErrorCode.InvalidRequest, FramedJsonRpcConnection.DuplicateInFlightMessage, nil)
-            let _ = outbound.TryEnqueueReply(dispatch.WriteResponse(request.Message, default(JsonElement), error), retained, nil)
+            let _ = outbound.TryEnqueueReply(dispatch.WriteReply(request.Message, default(JsonElement), error).Item1, retained, nil)
         } finally {
             Release(request, retained)
         }
@@ -368,8 +406,12 @@ internal class RequestPipeline {
         var result = default(JsonElement)
         var error RequestErrorEnvelope? = nil
         if request.Method == SessionResume.Method {
-            dispatch.ResumeReply = (value, frames) -> connection.FinishInbound(id, lifetime, outbound,
-                dispatch.WriteResponse(request.Message, value, nil), retained, frames, nil, nil)
+            dispatch.ResumeReply = (value, frames) -> {
+                let (body, encoded) = dispatch.WriteReply(request.Message, value, nil)
+                // Fail the resume before it commits; the ordinary completion path sends the internal error.
+                if !encoded { throw StructuredRequestException(dispatch.ReplyFailure(request.Message)) }
+                return connection.FinishInbound(id, lifetime, outbound, body, retained, frames, nil, nil)
+            }
             if let before = hooks.BeforeResumeReply { dispatch.BeforeResumeReply = ct -> before(request, ct) }
         }
         try {

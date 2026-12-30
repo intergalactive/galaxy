@@ -43,10 +43,11 @@ The connection owns these callbacks:
 | `systemMessage.transform` | Declarer | The connection's `Registry.CallbackFlags` |
 | `providerToken.getToken` | Last configurer | The connection's `Registry.Providers` |
 | sessionFs provider | Registrar | Not built yet |
+| `documentation.lookup` | The connection that set `hasDocumentationHandler` | Not built yet |
 
 Closing a connection releases only the entries that it owns. In the pending
-request table, the first valid answer wins and later answers fail (02 B10);
-ADR-0208 already implements that rule.
+request table, the first valid answer wins and later answers fail (02 §7.5:
+"the first answer wins"); ADR-0208 already implements that rule.
 
 ### Idle timeout
 
@@ -67,7 +68,9 @@ gate, it checks that all of these are true:
 - the session is not ownerless.
 
 A session with active work is touched and skipped. Active work is a running
-turn, queued work that blocks idle, or an admitted request in flight. Being the
+turn, queued work that blocks idle, background work (a lease taken with
+`SessionQueueDrainer.BeginBackgroundWork`, such as a background agent or
+shell), or an admitted request in flight. Being the
 foreground session does not exempt a session (04 §7.9). Otherwise the attempt
 retires admission, stops the turn driver and closes the session with
 *TimedOut*. Attached clients do not prevent the close, and they receive
@@ -75,8 +78,11 @@ retires admission, stops the turn driver and closes the session with
 new `TimeOutSessionAsync` hook.
 
 Routed session requests and dispatched callbacks refresh a session's
-activity. One attempt per session runs at a time. A failed attempt is logged
-at warning level and never stops the sweep. Engine shutdown disposes the sweep
+activity. One attempt per session runs at a time. A failed attempt, or a
+failed tick, is logged at warning level and never stops the sweep. The sweep
+creates its timer with `ExecutionContext` flow suppressed, so ticks never
+inherit or keep alive the async-local values of the code that started the
+engine. Engine shutdown disposes the sweep
 and cancels its attempts.
 
 ### Interim choices
@@ -94,8 +100,9 @@ until an owner decides:
   sessions (`KeepOwnerlessSessions` is positive) and the session has no owner. Such
   sessions follow their own timer, which arrives later.
 - **Interim:** in this phase, active work is a running turn, idle-blocking
-  queued work, or an admitted request. Background agents and shells join the
-  check when they exist.
+  queued work, background work, or an admitted request. The check counts
+  background leases already (04 §7.9), although no product code takes one yet;
+  background agents and shells are counted as soon as they take a lease.
 - **Interim:** a session times out when its idle time is greater than or equal
   to the timeout.
 - **Interim:** the sweep runs for every engine whose launch configuration sets

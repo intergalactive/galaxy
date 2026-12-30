@@ -104,3 +104,21 @@ replaced after it opens, the pass finishes in the pinned directory and leaves
 the replacement untouched. Entries are inspected without following links, and
 only regular files are deleted. On Windows, the pinned handle also prevents
 renaming the directory during the pass.
+
+## Update (2026-12-29): Query-parameter proxy assignments
+
+An unquoted named proxy assignment inside a URL query is still masked through
+the last `@` in its unquoted run
+([intergalactive/galaxy#133](https://github.com/intergalactive/galaxy/issues/133)).
+A partly shown password is worse than an over-masked neighboring parameter.
+
+RFC 3986 userinfo may contain `&` and `=`, and passwords in logs often
+contain an unencoded `@`. Any `@` after a literal `&` could therefore end the
+userinfo, so the `&` cannot end the proxy value. For example,
+`https_proxy=http://u:p@ss&w=x@host` and
+`https_proxy=http://user:pw@proxy.example&q=keep@example.org` both mask
+through the final `@`, and the second hides `q=keep`. When no `@` follows
+the `&`, the mask already ends before it, and later parameters stay visible,
+as in `https_proxy=http://user:pw@proxy.example&q=keep`. Bounding the value at
+the `&` would change no output in that case, so the scanner has no query
+bound.

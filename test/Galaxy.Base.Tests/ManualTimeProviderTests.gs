@@ -337,8 +337,9 @@ public class ManualTimeProviderTests {
         let iterations = 40
         var totalExpectedFires = 0
         var totalActualFires = 0
+        let diagnostics = ChildClockDiagnostics()
 
-        for _ in 0 ... iterations {
+        for iteration in 0 ... iterations {
             using let idleTimer = clock.CreateTimer(
                 (_) -> {
                     let _ = Interlocked.Increment(ref totalActualFires)
@@ -352,7 +353,7 @@ public class ManualTimeProviderTests {
             // Hold the active drain until the independently started registration returns.
             let driverEntered = TaskCompletionSource[bool]()
             let concurrentZero = TestLiveness.RunDedicated(() -> {
-                Assert.True(driverEntered.Task.Wait(TestLiveness.Watchdog), "Advance never entered the driver callback.")
+                diagnostics.Wait("iteration $iteration: advance entering driver callback", driverEntered.Task, TestLiveness.Watchdog)
                 standaloneZero = clock.CreateTimer(
                     (_) -> {
                         let _ = Interlocked.Increment(ref totalActualFires)
@@ -379,7 +380,8 @@ public class ManualTimeProviderTests {
                     let t2 = TestLiveness.RunDedicated(() -> {
                         let _ = idleTimer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan)
                     })
-                    Assert.True(Task.WaitAll([]Task{t1, t2, concurrentZero}, TestLiveness.Watchdog), "Cross-thread zero-due CreateTimer/Change deadlocked.")
+                    diagnostics.Wait("iteration $iteration: cross-thread zero-due CreateTimer/Change inside driver callback",
+                        Task.WhenAll(t1, t2, concurrentZero), TestLiveness.Watchdog)
                 },
                 nil,
                 TimeSpan.FromMilliseconds(5),
@@ -387,8 +389,9 @@ public class ManualTimeProviderTests {
             )
             totalExpectedFires += 3
 
-            let concurrentAdvance = TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromMilliseconds(5)))
-            await Task.WhenAll(concurrentAdvance, concurrentZero).WaitAsync(TestLiveness.Watchdog)
+            await diagnostics.WaitAsync("iteration $iteration: concurrent advance and standalone zero-due CreateTimer",
+                Task.WhenAll(diagnostics.AdvanceAsync(clock, TimeSpan.FromMilliseconds(5), TestLiveness.Watchdog), concurrentZero),
+                TestLiveness.Watchdog)
             standaloneZero?.Dispose()
             createdZero?.Dispose()
         }

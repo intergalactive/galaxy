@@ -277,6 +277,24 @@ public class FileEditToolTests {
         Assert.Equal(1, capture.Stages)
     }
 
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(true, true)
+    public async func AdjacentEntriesApplyInFileOrder(reverse bool, prepend bool) Task {
+        let files = MemoryFiles()
+        files.Put("/work/a.txt", if prepend { "bar\nfoo\nbar\n" } else { "foo\nbar\n" })
+        let left = "{\"old_str\":\"foo\\n\",\"new_str\":\"foo\\nnew\\n\"}"
+        let right = if prepend { "{\"old_str\":\"bar\\n\",\"new_str\":\"before\\nbar\\n\",\"replace_all\":true}" }
+            else { "{\"old_str\":\"bar\",\"new_str\":\"BAR\"}" }
+        let entries = if reverse { right + "," + left } else { left + "," + right }
+        let outcome = await Edit(files, List[WritePermissionRequest](), "{\"path\":\"/work/a.txt\",\"edits\":[" + entries + "]}")
+        Assert.Equal(ToolResultType.Success, outcome.Result.ToolResult.ResultType)
+        Assert.Equal(if prepend { "before\nbar\nfoo\nnew\nbefore\nbar\n" } else { "foo\nnew\nBAR\n" },
+            files.Text("/work/a.txt"))
+    }
+
     @Fact
     public async func FailingEntryAppliesNoEdit() Task {
         let files = MemoryFiles()

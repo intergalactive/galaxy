@@ -91,8 +91,9 @@ Until resolved:
 3. If every `edits` entry is skipped (`old_str == new_str`), the result is
    S08-045. The `n` in S08-127 counts only the entries that were applied.
 4. S08-129 names the first overlapping pair in entry order. Its line range
-   is the shared character span. Two zero-width spans at the same offset
-   count as overlapping. Changes that only touch, such as a whole-line
+   is the shared character span. At a shared change offset, insertions run
+   before replacements, ordered by the start of their matched span and
+   then by entry index. Changes that consume text, such as a whole-line
    deletion's line break, are checked again after merging.
 5. The multiple-match message is `Multiple matches found for old_str
    starting with "<first line>" at lines <ranges>. ` followed by S08-047.

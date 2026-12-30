@@ -9,7 +9,7 @@ internal data struct EditLineRange(First int32, Last int32)
 internal data class EditClosestRegion(Range EditLineRange, Lines IReadOnlyList[string])
 internal enum EditMatchKind { NoMatch, Ambiguous, Exact, Fuzzy }
 internal data class EditMatch(Kind EditMatchKind, Level int32?, Changes IReadOnlyList[FileTextChange],
-    Ranges IReadOnlyList[EditLineRange], Closest EditClosestRegion? = nil)
+    Ranges IReadOnlyList[EditLineRange], Closest EditClosestRegion? = nil, ChangeSpanStarts IReadOnlyList[int32]? = nil)
 
 internal data struct EditSourceLine(Text string, Start int32, End int32)
 internal data class EditBlock(Start int32, End int32, Lines []int32, Before []string, After []string,
@@ -69,14 +69,18 @@ internal shared class EditMatcher {
         let source = FileLines(text)
         let ranges = List[EditLineRange]()
         let changes = List[FileTextChange]()
+        let changeSpanStarts = List[int32]()
         var start = if oldText.Length == 0 { -1 } else { text.IndexOf(oldText, BomLength(text), StringComparison.Ordinal) }
         while start >= 0 {
             let next = text.IndexOf(oldText, start + oldText.Length, StringComparison.Ordinal)
             ranges.Add(MatchRange(source, start, start + oldText.Length))
-            changes.AddRange(OccurrenceChanges(source, start, oldText, replacement, if next < 0 { text.Length } else { next }))
+            for change in OccurrenceChanges(source, start, oldText, replacement, if next < 0 { text.Length } else { next }) {
+                changes.Add(change)
+                changeSpanStarts.Add(start)
+            }
             start = next
         }
-        if ranges.Count != 0 { return EditMatch(EditMatchKind.Exact, nil, changes, ranges) }
+        if ranges.Count != 0 { return EditMatch(EditMatchKind.Exact, nil, changes, ranges, ChangeSpanStarts: changeSpanStarts) }
         return EditMatch(EditMatchKind.NoMatch, nil, Array.Empty[FileTextChange](), ranges,
             if missFeedback { EditMissRegion.Find(source, Pattern(oldText, out let _)) } else { nil })
     }

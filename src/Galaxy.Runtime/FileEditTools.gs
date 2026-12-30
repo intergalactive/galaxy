@@ -7,6 +7,7 @@ import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
 import System.Globalization
+import System.Linq
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -24,7 +25,7 @@ internal data struct FileEditSpan(Start int32, End int32)
 
 // One located replacement: its changes, the matched spans and the match pass that found it.
 internal data class FileEditLocation(Changes IReadOnlyList[FileTextChange], Spans IReadOnlyList[FileEditSpan],
-    Count int32, Fuzzy bool, Level int32?)
+    Count int32, Fuzzy bool, Level int32?, ChangeSpanStarts IReadOnlyList[int32]? = nil)
 
 // The split-style create and edit tools over the file-effect driver.
 internal sealed class FileEditTools[TCall, TEdit class, TResult class](driver FileEffectDriver[TCall, TEdit, TResult],
@@ -113,7 +114,7 @@ internal sealed class FileEditTools[TCall, TEdit class, TResult class](driver Fi
             if match.Kind == EditMatchKind.NoMatch { throw NoMatch(path, match.Closest) }
             if match.Kind == EditMatchKind.Ambiguous { throw MultipleMatches(old, match.Ranges) }
             if match.Kind == EditMatchKind.Exact {
-                return FileEditLocation(match.Changes, ExactSpans(text, old), match.Ranges.Count, false, nil)
+                return FileEditLocation(match.Changes, ExactSpans(text, old), match.Ranges.Count, false, nil, match.ChangeSpanStarts)
             }
             return FileEditLocation(match.Changes, LineSpans(text, match.Ranges), 1, true, match.Level)
         }
@@ -171,8 +172,7 @@ internal sealed class FileEditTools[TCall, TEdit class, TResult class](driver Fi
         }
 
         private func Overlaps(a FileEditSpan, b FileEditSpan) bool ->
-            Math.Max(a.Start, b.Start) < Math.Min(a.End, b.End) ||
-            (a.Start == b.Start && (a.Start == a.End || b.Start == b.End))
+            Math.Max(a.Start, b.Start) < Math.Min(a.End, b.End)
 
         private func Overlap(text string, first int32, second int32, a FileEditSpan, b FileEditSpan) FileToolFailure {
             let source = EditMatcher.FileLines(text)
@@ -225,34 +225,38 @@ internal sealed class FileEditTools[TCall, TEdit class, TResult class](driver Fi
                     }
                 }
             }
-            let changes = List[(FileTextChange, int32)]()
+            let changes = List[(FileTextChange, int32, int32)]()
             var highest = -1
             for entry in located {
                 let location = entry.Item2
-                for change in location.Changes { changes.Add((change, entry.Item1)) }
+                let spanStarts = location.ChangeSpanStarts
+                for i in 0 ... location.Changes.Count {
+                    let spanStart = if spanStarts == nil { location.Spans[0].Start } else { spanStarts[i] }
+                    changes.Add((location.Changes[i], spanStart, entry.Item1))
+                }
                 if location.Fuzzy {
                     fuzzy = true
                     if let used = location.Level { highest = Math.Max(highest, used) }
                 }
             }
             if highest >= 0 { level = highest }
-            changes.Sort((a, b) -> if a.Item1.Start != b.Item1.Start { a.Item1.Start.CompareTo(b.Item1.Start) }
-                else { a.Item2.CompareTo(b.Item2) })
+            // At a shared offset, apply insertions before consuming text and keep span order between insertions.
+            let sorted = changes.OrderBy(change -> change.Item1.Start).ThenBy(change -> change.Item1.Length != 0)
+                .ThenBy(change -> change.Item2).ThenBy(change -> change.Item3).ToArray()
             let ordered = List[FileTextChange]()
-            for i in 0 ... changes.Count {
+            for i in 0 ... sorted.Length {
                 if i > 0 {
-                    let previous = changes[i - 1]
-                    let current = changes[i]
-                    // Disjoint spans can still yield touching changes, such as a deletion's trailing line break.
-                    if current.Item2 != previous.Item2 &&
-                        (current.Item1.Start < previous.Item1.Start + previous.Item1.Length ||
-                         (current.Item1.Start == previous.Item1.Start && current.Item1.Length == 0 && previous.Item1.Length == 0)) {
-                        let first = Math.Min(previous.Item2, current.Item2)
-                        let second = Math.Max(previous.Item2, current.Item2)
+                    let previous = sorted[i - 1]
+                    let current = sorted[i]
+                    // A whole-line deletion can consume a line break outside its located span.
+                    if current.Item3 != previous.Item3 && previous.Item1.Length > 0 &&
+                        current.Item1.Start < previous.Item1.Start + previous.Item1.Length {
+                        let first = Math.Min(previous.Item3, current.Item3)
+                        let second = Math.Max(previous.Item3, current.Item3)
                         throw OverlapChanges(text, first, second, previous.Item1, current.Item1)
                     }
                 }
-                ordered.Add(changes[i].Item1)
+                ordered.Add(sorted[i].Item1)
             }
             applied = located.Count
             return ordered

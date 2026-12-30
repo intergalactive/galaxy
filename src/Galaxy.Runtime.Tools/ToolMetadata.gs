@@ -11,20 +11,36 @@ import System.Text.Json
 public shared class ToolMetadata {
     public func FromRuntimeSurface(name string, source ToolSource, definition JsonElement, terminal bool,
                                   overridesBuiltin bool, inputSchema JsonElement?) ToolMetadataEntry {
+        // Client fields and the schema are copied as raw bytes so escaped lone surrogates survive.
         let buffer = ArrayBufferWriter[byte]()
-        using let writer = Utf8JsonWriter(buffer)
-        writer.WriteStartObject()
+        WriteByte(buffer, uint8('{'))
         for field in definition.EnumerateObject() {
-            if !field.NameEquals("isTerminal") && !field.NameEquals("overridesBuiltInTool") &&
-                !field.NameEquals("input_schema") { field.WriteTo(writer) }
+            if IsNamed(field, "isTerminal") || IsNamed(field, "overridesBuiltInTool") || IsNamed(field, "input_schema") {
+                continue
+            }
+            WriteByte(buffer, uint8('"'))
+            buffer.Write(JsonMarshal.GetRawUtf8PropertyName(field))
+            WriteByte(buffer, uint8('"'))
+            WriteByte(buffer, uint8(':'))
+            buffer.Write(JsonMarshal.GetRawUtf8Value(field.Value))
+            WriteByte(buffer, uint8(','))
         }
-        writer.WriteBoolean("isTerminal", terminal)
-        writer.WriteBoolean("overridesBuiltInTool", overridesBuiltin)
+        WriteAscii(buffer, "\"isTerminal\":" + (if terminal { "true" } else { "false" }) +
+            ",\"overridesBuiltInTool\":" + (if overridesBuiltin { "true" } else { "false" }))
         if let schema = inputSchema {
-            writer.WritePropertyName("input_schema")
-            schema.WriteTo(writer)
+            WriteAscii(buffer, ",\"input_schema\":")
+            buffer.Write(JsonMarshal.GetRawUtf8Value(schema))
         }
-        return Complete(writer, buffer, name, source)
+        WriteByte(buffer, uint8('}'))
+        return Parse(buffer, name, source)
+    }
+
+    private func IsNamed(field JsonProperty, name string) bool {
+        try { return field.NameEquals(name) }
+        catch (InvalidOperationException) {
+            // A name with an escaped lone surrogate cannot match a runtime field.
+            return false
+        }
     }
 
     // Only the runtime leaf may rehydrate entries it previously produced.
@@ -142,6 +158,14 @@ public shared class ToolMetadata {
         }
     }
 
+    private func WriteAscii(output ArrayBufferWriter[byte], text string) {
+        var index = 0
+        while index < text.Length {
+            WriteByte(output, uint8(text[index]))
+            index += 1
+        }
+    }
+
     private func WriteByte(output ArrayBufferWriter[byte], value byte) {
         let destination = output.GetSpan(1)
         destination[0] = value
@@ -160,6 +184,10 @@ public shared class ToolMetadata {
                           source ToolSource) ToolMetadataEntry {
         writer.WriteEndObject()
         writer.Flush()
+        return Parse(buffer, name, source)
+    }
+
+    private func Parse(buffer ArrayBufferWriter[byte], name string, source ToolSource) ToolMetadataEntry {
         using let document = JsonDocument.Parse(buffer.WrittenMemory, JsonDocumentOptions{MaxDepth: JsonNesting.RuntimeLimit})
         return ToolMetadataEntry(name, source, document.RootElement.Clone())
     }

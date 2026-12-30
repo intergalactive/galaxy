@@ -232,16 +232,18 @@ public class ProviderContextTests {
             Environment.SetEnvironmentVariable(name, "ambient-provider-canary")
             for standalone in []bool{false, true} {
                 using let errors = StringWriter()
-                EnvironmentKnobRegistry.Process.ResetAudit()
-                let before = EnvironmentKnobRegistry.Process.SnapshotReads()
+                // A private audit keeps unrelated reads of the shared, bounded process audit out of these assertions.
+                let knobs = EnvironmentKnobRegistry.ForProcess()
+                let before = knobs.SnapshotReads()
                 let process = Process()
                 let (launch, diagnostic, _) = LaunchArguments.Parse([]string{"--data-dir=$data"})
                 Assert.Null(diagnostic)
                 // Audit initialization without a containment child or a wrapper that converts exceptions to zero.
                 let id = EmbeddedHostStart.StartValidated(process, launch!!, Dictionary[string, string](), 0U,
-                    errors, EnvironmentKnobRegistry.Process, TimeProvider.System, OperatingSystem.IsWindows(), standalone, nil, nil)
+                    errors, knobs, TimeProvider.System, OperatingSystem.IsWindows(), standalone, nil, nil)
                 Assert.True(id != 0U, "Provider environment startup (standalone=$standalone) returned server ID $id. Stderr: $errors")
                 using let engine = process.FindServer(id)!!
+                Assert.Same(knobs, engine.Knobs)
                 Assert.False(engine.Environment.Value.TryGet(name, out _))
                 using let unconfigured = engine.OpenSession(CancellationToken.None)
                 AssertNoProvider(unconfigured)
@@ -259,9 +261,9 @@ public class ProviderContextTests {
                         engine.OpenSession(CancellationToken.None, sessionOptions: options))
                     Assert.Equal(-32602, failure.Error.Code)
                 }
-                let beforeClient = EnvironmentKnobRegistry.Process.SnapshotReads()
+                let beforeClient = knobs.SnapshotReads()
                 let _ = engine.Fetch.CreateProviderClient()
-                let after = EnvironmentKnobRegistry.Process.SnapshotReads()
+                let after = knobs.SnapshotReads()
                 Assert.Equal(before.DroppedCount, after.DroppedCount)
                 Assert.True(after.Reads.Length > before.Reads.Length)
                 if standalone {

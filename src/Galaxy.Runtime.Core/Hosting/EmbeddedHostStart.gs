@@ -155,7 +155,7 @@ internal shared class EmbeddedHostStart {
         var fileFailure Exception? = nil
         let engine = process.OpenEngine(launch, clock: clock, environment: environment, runtimeInstanceId: Guid.NewGuid(),
             prepared: settings, connectionToken: connectionToken, captureProviderProxy: captureProviderProxy, startupProxy: startupProxy,
-            executionLaunchers: executionLaunchers,
+            knobs: knobs, executionLaunchers: executionLaunchers,
             completeLaunch: started -> {
                 started.OwnedStderr = logging.RegisterStderr(stderr)
                 let (effective, failure, published) = logging.CommitHostLogging(requested, data, knobs, clock)

@@ -4,6 +4,7 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Sdk
+import Galaxy.Testing.Common
 import System
 import System.IO
 import System.IO.Pipelines
@@ -425,7 +426,7 @@ public class SdkTcpTests {
     public async func ForceStopEscalatesDuringSocketCloseWait(owned bool) Task {
         using let data = SdkPrivateDirectory()
         using let listener = Listen()
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let deadline = CancellationTokenSource(TestWatchdog.Timeout)
         let port = (listener.LocalEndpoint as IPEndPoint)!!.Port
         let peer = LifecyclePeer(survivesKill: true)
         let clock = TcpTestClock()
@@ -497,7 +498,7 @@ public class SdkTcpTests {
             }
         } finally {
             // Bound cleanup so a regression that leaves the wait pending fails instead of hanging.
-            using let cleanup = CancellationTokenSource(TimeSpan.FromSeconds(10))
+            using let cleanup = CancellationTokenSource(TestWatchdog.Timeout)
             await client.ForceStopAsync(cleanup.Token)
         }
     }

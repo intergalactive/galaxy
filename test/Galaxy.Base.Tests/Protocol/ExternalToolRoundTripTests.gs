@@ -483,6 +483,46 @@ public class ExternalToolRoundTripTests {
         Assert.Empty(after.GetProperty("tools").EnumerateArray())
     }
 
+    @Fact
+    public async func CurrentMetadataCopiesEscapedLoneSurrogatesRaw() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let metadata = "{\"note\":\"\\ud800\",\"\\udc00\":[1e0]}"
+        let schema = "{\"type\":\"object\",\"properties\":{\"\\ud800\":{\"description\":\"\\udc00\"}}}"
+        let _ = await Rpc(connection, nil, "session.create", "{\"sessionId\":\"surrogates\",\"availableTools\":[\"custom:*\"]," +
+            "\"tools\":[{\"name\":\"lookup\",\"description\":\"external\",\"title\":\"\\ud800\",\"metadata\":$metadata," +
+            "\"parameters\":$schema}]}")
+        let session = engine.FindSession("surrogates")!!
+        let result = await Rpc(connection, session, "session.tools.getCurrentMetadata", "{}")
+        let tool = Assert.Single(result.GetProperty("tools").EnumerateArray())
+        Assert.Equal("\"\\ud800\"", tool.GetProperty("title").GetRawText())
+        Assert.Equal(metadata, tool.GetProperty("metadata").GetRawText())
+        Assert.Equal(schema, tool.GetProperty("input_schema").GetRawText())
+    }
+
+    @Fact
+    public async func LoneSurrogateSystemMessageIsRejectedAtCreateWhileOpaqueToolsStillRunATurn() Task {
+        // Expected: the system message becomes prompt text, so create rejects it and no session or turn exists.
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let error = await Assert.ThrowsAsync[StructuredRequestException](() -> Rpc(connection, nil, "session.create",
+            "{\"sessionId\":\"system-surrogate\",\"availableTools\":[],\"systemMessage\":{\"content\":\"\\ud800\"}}"))
+        Assert.Equal(-32602, error.Error.Code)
+        Assert.Equal("systemMessage must contain only valid strings.", error.Error.Message)
+        Assert.Null(engine.FindSession("system-surrogate"))
+
+        // Expected: lone surrogates in opaque tool JSON are accepted and a turn with a system message completes.
+        await using let rig = Rig.Open(definitions: "[{\"name\":\"lookup\",\"description\":\"external\",\"title\":\"\\ud800\"," +
+            "\"metadata\":{\"\\udc00\":\"\\ud800\"},\"parameters\":{\"type\":\"object\",\"description\":\"\\udc00\"}}]",
+            options: ",\"systemMessage\":{\"content\":\"Be brief.\"}")
+        let turn = rig.Start("{\"q\":\"x\"}")
+        let id = await rig.NextRequestAsync()
+        let _ = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+            "{\"requestId\":\"$id\",\"result\":\"answer\"}")
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        Assert.Equal[string]([]string{"answer"}, rig.Client.ToolMessages)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -605,13 +645,14 @@ public class ExternalToolRoundTripTests {
         }
 
         shared {
-            internal func Open(host IHostProtocolEngine? = nil, registerAtCreate bool = true) Rig {
+            internal func Open(host IHostProtocolEngine? = nil, registerAtCreate bool = true, definitions string = Tools,
+                               options string = "") Rig {
                 let phase = RecordingPhaseFactory()
                 let engine = OpenTestEngine(host ?? RuntimeCore.CreateStandaloneHostProtocolEngine(), phase)
                 let owner = engine.OpenConnection(authenticated: true)
-                let tools = if registerAtCreate { ",\"tools\":$Tools" } else { "" }
+                let tools = if registerAtCreate { ",\"tools\":$definitions" } else { "" }
                 let _ = Rpc(owner, nil, "session.create",
-                    "{\"sessionId\":\"$SessionId\",\"availableTools\":[\"custom:*\"]$tools}").GetAwaiter().GetResult()
+                    "{\"sessionId\":\"$SessionId\",\"availableTools\":[\"custom:*\"]$tools$options}").GetAwaiter().GetResult()
                 return Rig(engine, owner, engine.FindSession(SessionId)!!, phase)
             }
         }

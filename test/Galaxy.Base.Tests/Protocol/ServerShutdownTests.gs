@@ -20,7 +20,7 @@ import System.Threading.Tasks
 import Xunit
 
 public class ServerShutdownTests {
-    private let watchdog TimeSpan = TimeSpan.FromSeconds(3)
+    private let watchdog TimeSpan = TestLiveness.Watchdog
 
     @Fact
     public async func TokenGatedShutdownRequiresAuthenticationAndQueuedConnectSuccess() Task {

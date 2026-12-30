@@ -7,6 +7,7 @@ import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
+import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.Diagnostics
@@ -1033,7 +1034,7 @@ public class FetchTests {
                 queried.Add(host)
                 return Task.FromResult([]IPAddress{IPAddress.Loopback})
             }, DialLoopbackAsync)
-        using let client = dialer.Build(FetchClientKey(nil, TimeSpan.FromSeconds(10), Timeout.InfiniteTimeSpan, TimeSpan.Zero))
+        using let client = dialer.Build(FetchClientKey(nil, TestWatchdog.Timeout, Timeout.InfiniteTimeSpan, TimeSpan.Zero))
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let first = ServeAsync(listener, []string{"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"}, watchdog.Token, release.Task)
         try {
@@ -1534,7 +1535,7 @@ public class FetchTests {
     @InlineData("http://[::ffff:192.0.2.18]/", "192.0.2.0/24")
     @InlineData("http://192.0.2.18/", "::ffff:192.0.2.0/120")
     public async func NoProxyIpRulesBypassWithoutResolvingNames(target string, rule string) Task {
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         using let request = MemoryStream()
         var dnsCalls = 0
         let url = Uri(target)
@@ -1558,7 +1559,7 @@ public class FetchTests {
     @InlineData(false)
     @InlineData(true)
     public async func EnvironmentProxySendsBasicBeforeAnyChallengeAndRegistersLogSecrets(connect bool) Task {
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         using let proxy = Listen()
         let token = watchdog.Token
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())

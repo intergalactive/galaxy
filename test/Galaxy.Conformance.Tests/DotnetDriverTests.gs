@@ -52,7 +52,7 @@ public class DotnetDriverTests {
     @InlineData("--conformance-protocol 1 extra")
     public async func RequiresExactProtocolOne(arguments string) Task {
         let options = ChildProcessOptions(Exe("galaxy-conformance-dotnet"))
-        options.Timeout = TimeSpan.FromSeconds(10)
+        options.Timeout = TestWatchdog.Timeout
         options.Arguments.AddRange(arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries))
         let result = await ChildProcessRunner.RunAsync(options)
         Assert.False(result.TimedOut)
@@ -64,7 +64,7 @@ public class DotnetDriverTests {
     @Fact
     public async func ProtocolOneEchoesCompactLinesInStepOrderAcrossAnError() Task {
         let options = ChildProcessOptions(Exe("galaxy-conformance-dotnet-fixture"))
-        options.Timeout = TimeSpan.FromSeconds(10)
+        options.Timeout = TestWatchdog.Timeout
         options.Arguments.AddRange([]string{"--conformance-protocol", "1"})
         options.StdinBytes = Encoding.UTF8.GetBytes(
             "{\"id\":\"π\",\"op\":\"fixture.echo\",\"args\":{\"v\":9223372036854775807}}\n" +
@@ -192,7 +192,7 @@ public class DotnetDriverTests {
         driver.Ops.Register("echo", (args, token) -> Task.FromResult(args))
         let run = driver.RunAsync()
         try {
-            await run.WaitAsync(TimeSpan.FromSeconds(10))
+            await run.WaitAsync(TestWatchdog.Timeout)
         } finally {
             let _ = fallback.TrySetResult(SuiteJson.Parse("{}"))
             await run
@@ -221,7 +221,7 @@ public class DotnetDriverTests {
         let run = driver.RunAsync()
         Assert.Equal(0, count)
         release.SetResult(SuiteJson.Parse("null"))
-        await run.WaitAsync(TimeSpan.FromSeconds(5))
+        await run.WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(1, count)
         let lines = output.ToString().Split('\n')
         Assert.Equal("a", SuiteJson.Text(SuiteJson.Parse(lines[0]), "step"))
@@ -246,7 +246,7 @@ public class DotnetDriverTests {
             let correct = !tokens[0].IsCancellationRequested && tokens[1].IsCancellationRequested
             return Task.FromResult(SuiteJson.Parse(if correct { "true" } else { "false" }))
         })
-        await driver.RunAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        await driver.RunAsync().WaitAsync(TestWatchdog.Timeout)
         let outcomes = Dictionary[string, JsonElement]()
         for line in output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries) {
             let item = SuiteJson.Parse(line)
@@ -278,7 +278,7 @@ public class DotnetDriverTests {
         Assert.Equal(1, driver.PendingCount)
         let _ = Assert.Throws[ObjectDisposedException](() -> completedToken.WaitHandle)
         held.SetResult(SuiteJson.Parse("null"))
-        await run.WaitAsync(TimeSpan.FromSeconds(5))
+        await run.WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(0, driver.PendingCount)
         let error = SuiteJson.Parse(output.ToString().Split('\n')[2])
         Assert.Equal("other", SuiteJson.Text(error, "errorKind"))
@@ -298,7 +298,7 @@ public class DotnetDriverTests {
             })
             return completion.Task
         })
-        await driver.RunAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        await driver.RunAsync().WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(0, driver.PendingCount)
         let lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
         Assert.Equal(2, lines.Length)

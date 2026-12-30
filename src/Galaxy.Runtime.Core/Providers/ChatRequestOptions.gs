@@ -49,7 +49,7 @@ internal class ChatRequestOptions {
                     writer.WriteStartObject("json_schema")
                     writer.WriteString("name", "response")
                     writer.WritePropertyName("schema")
-                    schema.WriteTo(writer)
+                    writer.WriteRawValue(schema.GetRawText(), skipInputValidation: true)
                     writer.WriteEndObject()
                     writer.WriteEndObject()
                 } else { writer.WriteRawValue(format.GetRawText(), skipInputValidation: true) }

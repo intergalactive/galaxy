@@ -266,7 +266,7 @@ public class ProcessLoggingTests {
         using let dir = TestTempDirectory("standalone-file-setup")
         using let release = ManualResetEventSlim()
         let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let limit = TimeSpan.FromSeconds(5)
+        let limit = TestLiveness.Watchdog
         let clock = GatedFileSetupClock(entered, release, limit + limit)
         let logger = NewProcess().Logging
         let setup = TestLiveness.RunDedicated(() -> {

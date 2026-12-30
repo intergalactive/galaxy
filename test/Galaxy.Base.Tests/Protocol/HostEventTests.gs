@@ -528,7 +528,7 @@ public class HostEventTests {
 
     @Fact
     public async func CallbackRefusalDoesNotCancelTheReliableEncodeFailureFlush() Task {
-        let timeout = TimeSpan.FromSeconds(5)
+        let timeout = TestLiveness.Watchdog
         let process = NewProcess()
         using let engine = process.OpenEngine(Launch())
         using let connection = engine.OpenConnection()

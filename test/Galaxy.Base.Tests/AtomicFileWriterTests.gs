@@ -563,7 +563,7 @@ public class AtomicFileWriterTests {
         if entry != nil { chmod.ArgumentList.Add(entry) }
         chmod.ArgumentList.Add(path)
         using let process = Process.Start(chmod)!!
-        Assert.True(process.WaitForExit(10000), "chmod did not finish.")
+        Assert.True(process.WaitForExit(TestLiveness.Watchdog), "chmod did not finish.")
         Assert.Equal(0, process.ExitCode)
     }
 

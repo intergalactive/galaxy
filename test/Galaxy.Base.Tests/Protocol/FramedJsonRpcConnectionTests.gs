@@ -22,7 +22,7 @@ public class FramingAllocationCollection {}
 public class FramedJsonRpcConnectionTests {
     @Fact
     public async func WriterDeadlinesUseTerminalTimeBeforeOwnerPublishesCompletion() Task {
-        let watchdog = TimeSpan.FromSeconds(10)
+        let watchdog = TestLiveness.Watchdog
         let clock = EofClock()
         let beforePublication = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let publish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -63,9 +63,9 @@ public class FramedJsonRpcConnectionTests {
             let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
             await WriteText(pipe, FrameText(framing, vector.GetProperty("body").GetString()!!))
             pipe.Writer.Complete()
-            using let reply = await ReadReply(sink, framing).WaitAsync(TimeSpan.FromSeconds(10))
+            using let reply = await ReadReply(sink, framing).WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(vector.GetProperty("replyId").GetString(), reply.RootElement.GetProperty("id").GetRawText())
-            await running.WaitAsync(TimeSpan.FromSeconds(10))
+            await running.WaitAsync(TestLiveness.Watchdog)
         }
     }
 
@@ -89,7 +89,7 @@ public class FramedJsonRpcConnectionTests {
                 settled.SetResult(response.Message.Body.GetProperty("result").GetBoolean())
             } else { Reply(connection, message) }
         }, CancellationToken.None)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestLiveness.Watchdog
         try {
             for vector in vectors.RootElement.GetProperty("rpcClassification").EnumerateArray() {
                 await WriteText(pipe, FrameText(framing, vector.GetProperty("body").GetString()!!))
@@ -148,10 +148,10 @@ public class FramedJsonRpcConnectionTests {
 
         let cancel = FrameText(framing, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}")
         if full { await WriteText(pipe, wire + cancel) }
-        let held = full ? await first.Task.WaitAsync(TimeSpan.FromSeconds(10)) : nil
+        let held = full ? await first.Task.WaitAsync(TestLiveness.Watchdog) : nil
         if full {
             await WriteText(pipe, Request(framing, 2))
-            await sink.FlushStarted.Task.WaitAsync(TimeSpan.FromSeconds(10))
+            await sink.FlushStarted.Task.WaitAsync(TestLiveness.Watchdog)
             await WriteText(pipe, Request(framing, 3))
         }
         let payload = String('A', 1024 * 1024 + 128)
@@ -159,17 +159,17 @@ public class FramedJsonRpcConnectionTests {
             "{\"jsonrpc\":\"2.0\",\"result\":\"$payload\",\"id\":$callbackId}" :
             "{\"jsonrpc\":\"2.0\",\"id\":$callbackId,\"result\":\"$payload\"}")
         let duplicate = FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$callbackId,\"result\":true}")
-        await WriteText(pipe, reply + cancel + duplicate).WaitAsync(TimeSpan.FromSeconds(10))
-        using let received = await response.Task.WaitAsync(TimeSpan.FromSeconds(10))
+        await WriteText(pipe, reply + cancel + duplicate).WaitAsync(TestLiveness.Watchdog)
+        using let received = await response.Task.WaitAsync(TestLiveness.Watchdog)
         let accepted = Assert.IsType[Response](received.Classification)
         Assert.Equal(callbackId, accepted.Message.Id.GetInt64())
         Assert.Equal(payload.Length, accepted.Message.Body.GetProperty("result").GetString()!!.Length)
-        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10))
+        await cancelled.Task.WaitAsync(TestLiveness.Watchdog)
         if full {
             Assert.False(sink.Flushed.Task.IsCompleted)
             sink.ReleaseFlush()
             for id in 2 ... 4 {
-                using let refusal = await ReadReply(sink, framing).WaitAsync(TimeSpan.FromSeconds(10))
+                using let refusal = await ReadReply(sink, framing).WaitAsync(TestLiveness.Watchdog)
                 Assert.Equal(id, refusal.RootElement.GetProperty("id").GetInt32())
                 Assert.Equal(-32603, refusal.RootElement.GetProperty("error").GetProperty("code").GetInt32())
             }
@@ -209,14 +209,14 @@ public class FramedJsonRpcConnectionTests {
         }, CancellationToken.None)
 
         await WriteText(pipe, "{\"jsonrpc\":\"2.0\",\"method\":\"first\"}\n")
-        await first.Task.WaitAsync(TimeSpan.FromSeconds(10))
+        await first.Task.WaitAsync(TestLiveness.Watchdog)
         await WriteText(pipe, "{\"jsonrpc\":\"2.0\",\"method\":\"second\"}\n" +
             "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}\n")
-        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10))
+        await cancelled.Task.WaitAsync(TestLiveness.Watchdog)
         Assert.False(second.Task.IsCompleted)
         release.SetResult()
         pipe.Writer.Complete()
-        await running.WaitAsync(TimeSpan.FromSeconds(10))
+        await running.WaitAsync(TestLiveness.Watchdog)
         Assert.True(second.Task.IsCompletedSuccessfully)
         Assert.Equal(0L, budget.RetainedBytes)
     }
@@ -241,7 +241,7 @@ public class FramedJsonRpcConnectionTests {
         await WriteText(pipe, "{\"jsonrpc\":\"2.0\",\"method\":\"first\"}\n" +
             "{\"jsonrpc\":\"2.0\",\"method\":\"second\"}\n")
         pipe.Writer.Complete()
-        await running.WaitAsync(TimeSpan.FromSeconds(10))
+        await running.WaitAsync(TestLiveness.Watchdog)
 
         Assert.True(delivered.Task.IsCompletedSuccessfully)
         Assert.Equal(1L, tasks.TotalFaultCount)
@@ -262,7 +262,7 @@ public class FramedJsonRpcConnectionTests {
         let closed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, RecordingSink(false),
             tasks, clock, closed.SetResult)
-        let hangLimit = TimeSpan.FromSeconds(10)
+        let hangLimit = TestLiveness.Watchdog
         let running = connection.RunAsync(message -> {
             if message.Classification is Request { request.SetResult(message) }
             else { retained.SetResult(message) }
@@ -307,7 +307,7 @@ public class FramedJsonRpcConnectionTests {
                 let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = received!!.Body.GetRawText() })
                 closed.SetResult()
             })
-        let hangLimit = TimeSpan.FromSeconds(10)
+        let hangLimit = TestLiveness.Watchdog
         let running = connection.RunAsync(async (message, token) -> {
             if message.Classification is Request {
                 using let registration = token.Register(requestCancelled.SetResult)
@@ -464,7 +464,7 @@ public class FramedJsonRpcConnectionTests {
         using let tasks = OwnedTaskScope(clock)
         let pipe = Pipe()
         let sink = RecordingSink(true)
-        let hangLimit = TimeSpan.FromSeconds(10)
+        let hangLimit = TestLiveness.Watchdog
         var closed = 0
         let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.ContentLength, sink, tasks, clock, () -> {
             closed += 1
@@ -531,7 +531,7 @@ public class FramedJsonRpcConnectionTests {
         let sink = RecordingSink(false)
         let replied = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let releaseHandler = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let hangLimit = TimeSpan.FromSeconds(10)
+        let hangLimit = TestLiveness.Watchdog
         let start = clock.GetTimestamp()
         let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.ContentLength, sink, tasks, clock, () -> {})
         let running = connection.RunAsync(async (message, _) -> {
@@ -568,7 +568,7 @@ public class FramedJsonRpcConnectionTests {
         let pipe = Pipe()
         let sink = RecordingSink(false)
         let framing = FramingKind.ContentLength
-        let hangLimit = TimeSpan.FromSeconds(10)
+        let hangLimit = TestLiveness.Watchdog
         let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {})
         var original InboundJsonRpcMessage? = nil
         let request = Request(framing, 1)
@@ -893,7 +893,7 @@ public class FramedJsonRpcConnectionTests {
         let sink = RecordingSink(false)
         let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {})
         let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestLiveness.Watchdog
         try {
             await WriteText(pipe, Request(framing, 3) + "Content-Length: 268435457\r\n\r\n").WaitAsync(timeout)
             using let earlier = await ReadReply(sink, framing).WaitAsync(timeout)

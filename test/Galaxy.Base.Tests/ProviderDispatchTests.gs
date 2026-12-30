@@ -3123,12 +3123,12 @@ public class ProviderDispatchTests {
         let config = ScriptedModelClient.Config() with { MaxRetries = uint32(maxRetries) }
         let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
         for i in 1 ... sends {
-            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(TimeSpan.FromSeconds(1), delay)
             Assert.Equal(i, handler.Attempts)
             clock.Advance(delay)
         }
-        let _ = await pending.WaitAsync(TimeSpan.FromSeconds(10))
+        let _ = await pending.WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(sends, handler.Attempts)
         Assert.Equal(connections, clients)
         if maxRetries == 1 { Assert.Equal(1, inputBuilds) }
@@ -3165,7 +3165,7 @@ public class ProviderDispatchTests {
         using let run = cancellation.BeginRun()
         let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(
             TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run)
-        let failure = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failure = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         Assert.IsType[AttemptOutcome.NonRetryableError](failure.Failure.LastAttempt)
         Assert.Equal(1, handler.Attempts)
         Assert.False(clock.Armed.Reader.TryRead(out _))
@@ -3189,10 +3189,10 @@ public class ProviderDispatchTests {
         using let run = cancellation.BeginRun()
         let config = ScriptedModelClient.Config() with { MaxRetries = 0U }
         let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
-        let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+        let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(TimeSpan.FromSeconds(1), delay)
         clock.Advance(delay)
-        let _ = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let _ = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         Assert.Equal(2, handler.Attempts)
         Assert.Contains("Y3VycmVudA==", handler.Requests[0].Body)
         Assert.Contains("[Image omitted]", handler.Requests[1].Body)
@@ -3259,12 +3259,12 @@ public class ProviderDispatchTests {
         let config = ScriptedModelClient.Config() with { MaxRetries = if status == 503 { 2U } else { 5U } }
         let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
         for i in 1 ... sends {
-            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(TimeSpan.FromSeconds(1), delay)
             Assert.Equal(i, handler.Attempts)
             clock.Advance(delay)
         }
-        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         if status is (401 or 403) {
             Assert.Equal("Authentication failed with provider at https://provider.invalid (HTTP $status).\n" +
                 "  Check the provider's credential (apiKey, apiKeyCommand, bearerToken or the bearer-token callback).", failed.Message)
@@ -3308,7 +3308,7 @@ public class ProviderDispatchTests {
         using let run = cancellation.BeginRun()
         let config = ScriptedModelClient.Config() with { MaxRetries = 0U }
         let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
-        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         Assert.IsType[FailedRun.RawApiFailure](failed.Failure)
         Assert.Equal(sends, handler.Attempts)
         Assert.Equal(acquisitions, fixture.Target.Requests.Count)
@@ -3331,9 +3331,9 @@ public class ProviderDispatchTests {
         using let run = cancellation.BeginRun()
         let config = ScriptedModelClient.Config() with { MaxRetries = 0U }
         let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
-        await fixture.Target.WaitingForStdout.Task.WaitAsync(TimeSpan.FromSeconds(10))
+        await fixture.Target.WaitingForStdout.Task.WaitAsync(TestLiveness.Watchdog)
         run.RequestCancellation()
-        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         Assert.IsType[FailedRun.AbortedRun](failed.Failure)
         let failure = Assert.Single(events.TailEphemeral().Where(item -> item.Type == "model.call_failure")).Snapshot().Data
         Assert.Equal("api", failure.GetProperty("failureKind").GetString())
@@ -3363,7 +3363,7 @@ public class ProviderDispatchTests {
         using let run = cancellation.BeginRun()
         let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(
             TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState()), run)
-        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(TestLiveness.Watchdog))
         let api = Assert.IsType[AttemptOutcome.ApiError](failed.Failure.LastAttempt)
         Assert.Equal("subscription_sharing_user_not_eligible", api.ProviderFailure?.Code)
         Assert.Single(handler.Requests)
@@ -3399,9 +3399,9 @@ public class ProviderDispatchTests {
             ErrorCodesToRetry = if configured { ImmutableArray.Create(RetryStatusRange(421, 421)) } else { ImmutableArray[RetryStatusRange].Empty }
         }
         let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
-        let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+        let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         clock.Advance(delay)
-        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TestLiveness.Watchdog))
         Assert.Equal(2, handler.Attempts)
         Assert.Equal(2, clients)
         Assert.Equal(handler.Requests[0].Url, handler.Requests[1].Url)
@@ -3588,11 +3588,11 @@ public class ProviderDispatchTests {
         using let run = cancellation.BeginRun()
         let config = ScriptedModelClient.Config() with { MaxRetries = 1U }
         let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(TurnRunWork(config, client, ContinuationState()), run)
-        let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+        let delay = await clock.Armed.Reader.ReadAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(TimeSpan.FromSeconds(1), delay)
         Assert.Equal(2, handler.Attempts)
         clock.Advance(delay)
-        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.IsType[RunResult.Completed](await pending.WaitAsync(TestLiveness.Watchdog))
         Assert.Equal(3, handler.Attempts)
         let nudge = Assert.Single(events.Read(nil, 100).Where(item -> item.Type == "session.context_message")).Snapshot().Data
         let outgoing = handler.Requests[2].Body
@@ -3792,7 +3792,7 @@ public class ProviderDispatchTests {
             return JsonElement.Parse("{\"tool_choice\":\"required\"}")
         }, FailingReader())
         let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState())
-        let limit = TimeSpan.FromSeconds(10)
+        let limit = TestLiveness.Watchdog
         let result = Assert.IsType[RunResult.Failed](await driver.RunAsync(work, run).WaitAsync(limit))
         Assert.Equal(0, handler.Attempts)
         await events.DrainAsync().WaitAsync(limit)
@@ -3918,7 +3918,7 @@ public class ProviderDispatchTests {
 
     @Fact
     public async func CustomHandlerCancellationWinsWhenItsCallbackDelaysTheDispatchObserver() Task {
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestLiveness.Watchdog
         let sending = TaskCompletionSource[HttpResponseMessage](TaskCreationOptions.RunContinuationsAsynchronously)
         using let cancel = CancellationTokenSource()
         using let blocked = ManualResetEventSlim()
@@ -3956,7 +3956,7 @@ public class ProviderDispatchTests {
     @InlineData(true)
     @InlineData(false)
     public async func CustomDispatchUsesResponseAndCancellationOrderBeforeConsumerResumes(responseFirst bool) Task {
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestLiveness.Watchdog
         let awaiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let sending = TaskCompletionSource[HttpResponseMessage](TaskCreationOptions.RunContinuationsAsynchronously)
         using let cancel = CancellationTokenSource()
@@ -3987,7 +3987,7 @@ public class ProviderDispatchTests {
 
     @Fact
     public async func CompletedSocketWriteConfirmsDispatch() Task {
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let watchdog = CancellationTokenSource(TestLiveness.Watchdog)
         using let listener = TcpListener(IPAddress.Loopback, 0)
         listener.Start()
         using let socket = Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
@@ -4041,7 +4041,7 @@ public class ProviderDispatchTests {
                 return Task.FromResult(result)
             }
         }
-        let timeout = TimeSpan.FromSeconds(10)
+        let timeout = TestLiveness.Watchdog
         let pending = driver.RunAsync(work, run)
         try {
             Assert.Same(reached, await Task.WhenAny(reached, pending).WaitAsync(timeout))
@@ -4475,7 +4475,7 @@ public class ProviderDispatchTests {
         let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: true))
         let pending = TurnLoopDriver(events, cancellation, clock).RunAsync(work, run)
         try {
-            Assert.IsType[RunResult.Completed](await pending.WaitAsync(TimeSpan.FromSeconds(10)))
+            Assert.IsType[RunResult.Completed](await pending.WaitAsync(TestLiveness.Watchdog))
             Assert.False(clock.Armed.Reader.TryRead(out _))
             Assert.Equal[string](stageOrder.Concat(stageOrder), stages)
             Assert.Equal(2, finalized.Count)
@@ -5345,7 +5345,7 @@ public class ProviderDispatchTests {
         let key = Key("anthropic")
         using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
         let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"))
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let deadline = CancellationTokenSource(TestLiveness.Watchdog)
         let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, deadline.Token)
         Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
         let content = Assert.Single(result.Response!!.Completion.Choices).Message.Content
@@ -5453,7 +5453,7 @@ public class ProviderDispatchTests {
         })
         let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), nil, hooks)
         let work = TurnRunWork(ScriptedModelClient.Config(), client, ContinuationState(RetryBudgetRemaining: false))
-        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run).WaitAsync(TimeSpan.FromSeconds(10))
+        let result = await TurnLoopDriver(events, cancellation, clock).RunAsync(work, run).WaitAsync(TestLiveness.Watchdog)
         Assert.Equal(if forwarded { 1 } else { 0 }, clients)
         Assert.Equal(forwarded, observedDispatch!!.Written.IsDispatched)
         let records = events.TailEphemeral()

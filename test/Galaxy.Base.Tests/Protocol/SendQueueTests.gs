@@ -310,7 +310,7 @@ public class SendQueueTests {
             let created = if OperatingSystem.IsMacOS() { MacMkFifo(path, uint16(0x180)) } else { LinuxMkFifo(path, 0x180u) }
             Assert.True(created == 0, "mkfifo failed: ${Marshal.GetLastPInvokeError()}")
         }
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let deadline = CancellationTokenSource(TestLiveness.Watchdog)
         let connected = pipe?.WaitForConnectionAsync(deadline.Token)
         let target = RecordingExecutionTarget(LocalWorkspaceFiles.Instance)
         using let fixture = QueueFixture(filesForPath: (_ string) -> target)
@@ -507,6 +507,18 @@ public class SendQueueTests {
         let error = Assert.Throws[StructuredRequestException](() -> { let _ = SendRequests.ReadSingle(args) })
         Assert.Equal(-32602, error.Error.Code)
         Assert.Equal("responseFormat JSON schema exceeds 32 MiB.", error.Message)
+    }
+
+    @Fact
+    public func ResponseFormatSchemaKeepsEscapedLoneSurrogates() {
+        let schema = "{\"type\":\"object\",\"properties\":{\"\\ud800\":{\"const\":\"\\udc00\"}}}"
+        let format = "{\"type\":\"json_schema\",\"jsonSchema\":$schema}"
+        let single = SendRequests.ReadSingle(JsonElement.Parse("{\"sessionId\":\"queue\",\"prompt\":\"\",\"responseFormat\":$format}"))
+        Assert.Equal(format, single.Options.ResponseFormat!!.GetRawText())
+        let wrapped = "{\"name\":\"answer\",\"strict\":true,\"schema\":$schema}"
+        let bound = SendRequests.ReadBoundSingle(JsonElement.Parse("{\"prompt\":\"\",\"responseFormat\":" +
+            "{\"type\":\"json_schema\",\"jsonSchema\":$wrapped}}"), "queue", false, structured: true)
+        Assert.Equal(wrapped, bound.Options.ResponseFormat!!.GetProperty("json_schema").GetRawText())
     }
 
     @Fact

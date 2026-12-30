@@ -153,7 +153,12 @@ def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
         started = conclusion == "success" or any(
             step.get("started_at") and step["conclusion"] != "skipped" for step in job.get("steps", [])
         )
-        if started:
+        # A retry attempt re-lists jobs inherited from earlier attempts with identical timestamps.
+        key = (rid, start, end)
+        inherited = key in seen
+        if started and start is not None and end is not None:
+            seen.add(key)
+        if started and not inherited:
             executed_rids.add(rid)
         if rid not in RIDS:
             continue
@@ -164,10 +169,6 @@ def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
             report = None
         legacy_plan = "pr-legacy" if run["event"] == "pull_request" else run["event"]
         plan, ceiling, forms = cohort_metadata(job, legacy_plan, legacy_ceiling)
-        key = (rid, start, end)
-        inherited = key in seen
-        if started and start is not None and end is not None:
-            seen.add(key)
         runner_seconds = elapsed(start, end) if started and not inherited else None
         phases = {phase["name"]: phase["seconds"] for phase in report["phases"]} if report else {}
         closed_seconds = sum(value for value in phases.values() if value is not None)

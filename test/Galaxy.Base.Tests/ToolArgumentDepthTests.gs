@@ -8,6 +8,7 @@ import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
+import System.Collections.Immutable
 import System.Linq
 import System.Text.Json
 import System.Threading
@@ -76,5 +77,17 @@ public class ToolArgumentDepthTests {
         let _ = Assert.ThrowsAny[JsonException](() -> run.RewriteToolCalls(start,
             []TurnToolCall{TurnToolCall("call", "fixture", "{}", false, nil, nil)},
             []TurnToolCall{TurnToolCall("call", "fixture", tooDeep, false, nil, nil)}))
+    }
+
+    @Fact
+    public func ModelSwitchConvertsDeepPatchArgumentsToCustomInput() {
+        let raw = "{\"input\":\"*** Begin Patch\\n*** End Patch\",\"deep\":${Nested(Depth)}}"
+        let history = ImmutableList.Create(CanonicalMessage(MessageRole.Assistant, TextContent(""),
+            ToolCalls: []ToolCall{ToolCall("call", FunctionInput("apply_patch", raw))}))
+        let reshaped = HistoryPreparation.ReshapeForModelSwitch(history,
+            HistoryPreparationOptions(ClientKind.Responses, ProviderType.OpenAi, "fixture", true, CustomTools: true), false, true)
+        let input = Assert.IsType[CustomInput](Assert.Single(reshaped[0].ToolCalls!!).Input)
+        Assert.Equal("apply_patch", input.Name)
+        Assert.Equal("*** Begin Patch\n*** End Patch", input.Input)
     }
 }

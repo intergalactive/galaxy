@@ -580,7 +580,7 @@ public class SdkLifecycleTests {
     @InlineData(true)
     public async func ForceStopEscalatesDuringGracefulWait(afterReply bool) Task {
         using let data = SdkPrivateDirectory()
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        using let deadline = CancellationTokenSource(TestWatchdog.Timeout)
         let peer = LifecyclePeer(survivesKill: true)
         let clock = LifecycleClock(SdkTimeouts.RuntimeShutdownMilliseconds)
         let client = Client(data, peer, clock)
@@ -612,7 +612,7 @@ public class SdkLifecycleTests {
     @Fact
     public async func ForceStopBeforeGracefulCommitStillTerminatesSurvivingChild() Task {
         using let data = SdkPrivateDirectory()
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let deadline = CancellationTokenSource(TestWatchdog.Timeout)
         let resume = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let committing = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let peer = LifecyclePeer(survivesKill: true)
@@ -652,7 +652,7 @@ public class SdkLifecycleTests {
     @InlineData(true)
     public async func ForceStopEscalatesWhileWaitingForSoftTerminationOrStderr(waitingForStderr bool) Task {
         using let data = SdkPrivateDirectory()
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let deadline = CancellationTokenSource(TestWatchdog.Timeout)
         let eof = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let stderr = PumpStream(blockRead: false, eof: eof.Task)
         let peer = LifecyclePeer(survivesKill: true, stderr: stderr)
@@ -700,7 +700,7 @@ public class SdkLifecycleTests {
     @Fact
     public async func GracefulStopJoinsForcedStopAndReturnsItsErrorsWithoutSendingRpc() Task {
         using let data = SdkPrivateDirectory()
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        using let deadline = CancellationTokenSource(TestWatchdog.Timeout)
         let peer = LifecyclePeer(survivesKill: true)
         let clock = LifecycleClock(SdkTimeouts.KilledProcessExitMilliseconds)
         let client = Client(data, peer, clock)
@@ -903,7 +903,7 @@ public class SdkLifecycleTests {
     @Fact
     public async func EscalationPreservesWriteLossClaimedBeforeRecording() Task {
         using let data = SdkPrivateDirectory()
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let deadline = CancellationTokenSource(TestWatchdog.Timeout)
         using let resume = ManualResetEventSlim(false)
         let claimed = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let peer = LifecyclePeer()

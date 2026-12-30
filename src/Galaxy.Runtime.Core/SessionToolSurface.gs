@@ -35,7 +35,7 @@ internal data class SessionToolSurface(Tools ImmutableArray[SessionTool], Diagno
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4})
         writer.WriteStartArray()
-        for tool in Tools { tool.Definition.WriteTo(writer) }
+        for tool in Tools { writer.WriteRawValue(tool.Definition.GetRawText(), skipInputValidation: true) }
         writer.WriteEndArray()
         writer.Flush()
         return System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan)
@@ -70,9 +70,7 @@ internal sealed class SessionToolInputs(requested ImmutableArray[string], extern
 
     // A live session's host discovery callback has fixed session and selector arguments.
     internal func MatchesMcpDiscovery(snapshot SessionToolInputs) bool ->
-        HasMcpDiscovery && ExternalDefinitions.ValueKind == snapshot.ExternalDefinitions.ValueKind &&
-            (ExternalDefinitions.ValueKind == JsonValueKind.Undefined ||
-                JsonElement.DeepEquals(ExternalDefinitions, snapshot.ExternalDefinitions))
+        HasMcpDiscovery && OpaqueJsonEquality.Same(ExternalDefinitions, snapshot.ExternalDefinitions)
 
     internal func WithDiscoveredMcp(tools ImmutableArray[SessionTool]) SessionToolInputs ->
         SessionToolInputs(requested, external, agent, tools, builtinInstructions, ExternalDefinitions, discoverMcp)

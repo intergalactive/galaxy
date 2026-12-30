@@ -82,6 +82,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private let disposal Task
     internal var WorkerJoinReachedForTest TaskCompletionSource? = nil
     private var closing int32 = 0
+    // Written once under SessionGate when the close is claimed.
+    private var closeErrorReason string? = nil
     private var attachmentCloseClaimed bool
     private var ownershipChanged TaskCompletionSource? = nil
     internal var OrphanNotifiedLocked bool
@@ -186,10 +188,11 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
     internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil,
-                                trackClose Action[Task]? = nil) Task {
+                                trackClose Action[Task]? = nil, shutdownType string = "routine",
+                                errorReason string? = nil) Task {
         Route!!.TurnDriver.ThrowIfReentrantClose()
         let decision = Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, true,
-            _ -> ShutdownUnderLifecycleAsync(kind, token, checkActive, trackClose), token)
+            _ -> ShutdownUnderLifecycleAsync(kind, token, checkActive, trackClose, shutdownType, errorReason), token)
         let _ = await decision.ConfigureAwait(false)
         await disposal.WaitAsync(token).ConfigureAwait(false)
     }
@@ -240,7 +243,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
         // Once the last-owner decision is committed, cancellation cannot reopen the session.
         let failure = await CaptureCloseFailureAsync(ShutdownUnderLifecycleAsync(kind,
-            CancellationToken.None, nil, nil)).ConfigureAwait(false)
+            CancellationToken.None, nil, nil, "routine", nil)).ConfigureAwait(false)
         if failure != nil { BeginClose(kind: kind, shutdownType: "error") }
         await disposal.ConfigureAwait(false)
         failure?.Throw()
@@ -345,7 +348,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
         // Once claimed, the timeout cannot be undone by a racing request or resume.
         let failure = await CaptureCloseFailureAsync(ShutdownUnderLifecycleAsync(SessionShutdownKind.TimedOut,
-            CancellationToken.None, nil, nil)).ConfigureAwait(false)
+            CancellationToken.None, nil, nil, "routine", nil)).ConfigureAwait(false)
         if failure != nil { BeginClose(kind: SessionShutdownKind.TimedOut, shutdownType: "error") }
         await disposal.ConfigureAwait(false)
         failure?.Throw()
@@ -388,7 +391,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     private async func ShutdownUnderLifecycleAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action?,
-                                                   trackClose Action[Task]?) Task[bool] {
+                                                   trackClose Action[Task]?, shutdownType string,
+                                                   errorReason string?) Task[bool] {
         if IsClosing {
             trackClose?.Invoke(disposal)
             return true
@@ -423,7 +427,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         failure?.Throw()
         checkActive?.Invoke()
         token.ThrowIfCancellationRequested()
-        BeginClose(trackClose, kind)
+        BeginClose(trackClose, kind, shutdownType, errorReason)
         return true
     }
 
@@ -511,10 +515,12 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func BeginClose(trackClose Action[Task]? = nil, kind SessionShutdownKind? = nil, shutdownType string = "routine") {
+    private func BeginClose(trackClose Action[Task]? = nil, kind SessionShutdownKind? = nil, shutdownType string = "routine",
+                            errorReason string? = nil) {
         trackClose?.Invoke(disposal)
         lock Engine.SessionGate {
             if !TryClaimCloseLocked() { return }
+            closeErrorReason = errorReason
         }
         StartClose(kind, shutdownType)
     }
@@ -669,8 +675,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                 host.DestroySessionAsync(this, CancellationToken.None))).ConfigureAwait(false)
             failure ??= destroy
         } else if kind != nil && !mustDestroy {
+            var reason string?
+            lock Engine.SessionGate { reason = closeErrorReason }
             let shutdown = await CaptureCloseFailureAsync(route.Events.EmitShutdownAsync(route.StartedAt, shutdownType,
-                Engine.RuntimeInstanceId.ToString("D"))).ConfigureAwait(false)
+                Engine.RuntimeInstanceId.ToString("D"), reason)).ConfigureAwait(false)
             failure ??= shutdown
         }
         if !IsDisposalCurrent(route) { return failure }

@@ -166,6 +166,13 @@ public class SessionRpcProxy {
     }
 
     @Experimental("GALAXY0001")
+    public func LogAsync(parameters SessionLogParams, token CancellationToken) Task[SessionLogResult] {
+        let bound = SessionLogParams{SessionId: sessionId, Message: parameters.Message, Level: parameters.Level, Type: parameters.Type, Ephemeral: parameters.Ephemeral, Url: parameters.Url, Tip: parameters.Tip}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionLogParams)
+        return ContractWire.RequestAsync(transport, "session.log", payload, RpcJsonContext.Default.SessionLogResult, token)
+    }
+
+    @Experimental("GALAXY0001")
     public func MetadataActivityAsync(parameters SessionMetadataActivityParams, token CancellationToken) Task[SessionMetadataActivityResult] {
         let bound = SessionMetadataActivityParams{SessionId: sessionId}
         let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionMetadataActivityParams)
@@ -217,6 +224,13 @@ public class SessionRpcProxy {
         let bound = SessionSendMessagesParams{SessionId: sessionId, Messages: parameters.Messages, Mode: parameters.Mode, Prepend: parameters.Prepend, AgentMode: parameters.AgentMode, RequestHeaders: parameters.RequestHeaders, ResponseFormat: parameters.ResponseFormat, ReasoningEffort: parameters.ReasoningEffort, Traceparent: parameters.Traceparent, Tracestate: parameters.Tracestate, ClientTurnId: parameters.ClientTurnId, Wait: parameters.Wait}
         let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionSendMessagesParams)
         return ContractWire.RequestAsync(transport, "session.sendMessages", payload, RpcJsonContext.Default.SessionSendMessagesResult, token)
+    }
+
+    @Experimental("GALAXY0001")
+    public func ShutdownAsync(parameters SessionShutdownParams, token CancellationToken) Task[SessionShutdownResult?] {
+        let bound = SessionShutdownParams{SessionId: sessionId, Type: parameters.Type, Reason: parameters.Reason, DetachSessionEndHooks: parameters.DetachSessionEndHooks}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionShutdownParams)
+        return ContractWire.RequestNullableAsync(transport, "session.shutdown", payload, RpcJsonContext.Default.SessionShutdownResult, token)
     }
 
     @Experimental("GALAXY0001")

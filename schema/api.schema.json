@@ -564,6 +564,22 @@
     }
   },
   "session": {
+    "shutdown": {
+      "rpcMethod": "session.shutdown",
+      "description": "Persist the session's final state, deliver session.shutdown to its subscribers, and close the session.",
+      "stability": "experimental",
+      "feature": "session",
+      "params": { "$ref": "#/$defs/SessionShutdownParams" },
+      "result": { "anyOf": [{ "$ref": "#/$defs/SessionShutdownReserved" }, { "type": "null" }], "description": "Always null; the object arm is reserved." }
+    },
+    "log": {
+      "rpcMethod": "session.log",
+      "description": "Emit a user-visible session.info, session.warning, or session.error event selected by level.",
+      "stability": "experimental",
+      "feature": "session",
+      "params": { "$ref": "#/$defs/SessionLogParams" },
+      "result": { "$ref": "#/$defs/SessionLogResult" }
+    },
     "abort": {
       "rpcMethod": "session.abort",
       "description": "Cancel the session's current work and clear its pending queue.",
@@ -920,6 +936,41 @@
     }
   },
   "$defs": {
+    "SessionShutdownParams": {
+      "type": "object",
+      "required": ["sessionId"],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": { "type": "string" },
+        "type": { "type": "string", "enum": ["routine", "error"], "default": "routine" },
+        "reason": { "type": "string" },
+        "detachSessionEndHooks": { "type": "boolean", "default": false }
+      }
+    },
+    "SessionShutdownReserved": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "SessionLogParams": {
+      "type": "object",
+      "required": ["sessionId", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": { "type": "string" },
+        "message": { "type": "string" },
+        "level": { "type": "string", "enum": ["info", "warning", "error"], "default": "info" },
+        "type": { "type": "string", "description": "The infoType, warningType, or errorType of the emitted event. Defaults to notification." },
+        "ephemeral": { "type": "boolean", "default": false },
+        "url": { "type": "string" },
+        "tip": { "type": "string", "description": "Carried on session.info only." }
+      }
+    },
+    "SessionLogResult": {
+      "type": "object",
+      "required": ["eventId"],
+      "properties": { "eventId": { "type": "string" } }
+    },
     "SessionAbortParams": {
       "type": "object",
       "required": ["sessionId"],

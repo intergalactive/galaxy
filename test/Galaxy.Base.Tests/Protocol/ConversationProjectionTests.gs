@@ -250,6 +250,7 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    @Trait("Scenario", "p03-a")
     public async func RecordedLogReplaysLiveChatByteForByte() Task {
         let reader = EventEnvelopeReader()
         let recorded = List[SessionEventEnvelope]()

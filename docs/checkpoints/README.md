@@ -17,7 +17,12 @@ byte-identical regeneration, passing `checkpoint-p01` wire self-test JUnit
 for selected legs among `linux-x64`, `osx-arm64`, and `win-x64`, and passing
 `checkpoint-p02` and `p03-session-lifecycle` JUnit on every selected product
 RID. The lifecycle scenario launches `galaxy-runtime` over stdio from the
-existing .NET conformance run; it requires no extra runner jobs. Reduced and
+existing .NET conformance run; it requires no extra runner jobs. The same
+`checkpoint-p02` evidence carries the P03 checkpoints `p03-a0`
+([ADR-0190](../adr/0190-runtime-conformance-a0.md)) and `p03-a`
+([ADR-0198](../adr/0198-session-shutdown-log-tag-index.md)), collected from
+the Base, Conformance and Architecture test results of each product RID, so
+they also add no runner jobs. Reduced and
 docs-only PRs can satisfy `gate` but are not full phase-exit evidence. See
 [ADR-0114](../adr/0114-pr-rid-selection.md) for selection and overrides.
 

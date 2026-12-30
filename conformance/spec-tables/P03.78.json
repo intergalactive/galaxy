@@ -1,0 +1,18 @@
+{
+  "testCoverage": {
+    "18-U087": [
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.CatalogConstsAreExactlyTheTagsAndMarkers",
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.DirectReplayRemovalsAgreeAcrossCatalogIndexAndReplayTable",
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.EveryCatalogTagAndMarkerHasAnIndexRow",
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.LintRejectsACatalogConstOutsideTagsAndMarkers",
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.LintRejectsANestedBlockMarkedForDirectRemoval",
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.LintRejectsATagBuiltFromAnythingButACatalogConst",
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.LintRejectsAnIndexRowMarkedBothDirectAndNested",
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.LintRejectsAnUndeclaredTag",
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.LintRejectsTagLiteralsOutsideTheCatalog",
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.ModelVisibleCodeBuildsTagsOnlyFromTheCatalog",
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.NestedBlocksLeaveOnlyWithTheirSystemReminder",
+      "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.ReplayStripsEachDirectMarkerFromAUserMessage"
+    ]
+  }
+}

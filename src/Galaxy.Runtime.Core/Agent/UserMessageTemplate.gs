@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Agent
 
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Prompts
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -23,7 +24,7 @@ internal shared class UserMessageTemplate {
                           notices UserMessageChangeNotices? = nil, reminders UserMessageReminders? = nil,
                           selectionLimit int32 = DefaultSelectionLimit) string {
         let timestamp = clock.GetLocalNow().ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture)
-        return JoinSlots(Selection(attachments, cwd, selectionLimit), "<current_datetime>$timestamp</current_datetime>",
+        return JoinSlots(Selection(attachments, cwd, selectionLimit), ModelVisibleTags.Wrap(ModelVisibleTags.CurrentDatetime, timestamp),
             RenderNotices(notices), finalPrompt, RenderReminders(reminders))
     }
 
@@ -51,7 +52,7 @@ internal shared class UserMessageTemplate {
         for body in []string?{reminders.Image, reminders.NativeDocument, reminders.Plan, reminders.Todo,
             reminders.Lsp, reminders.DynamicInstructions, reminders.CodeContext, reminders.HookContext} {
             if body != nil && body.Length != 0 {
-                blocks.Add("<system_reminder>\n$body\n</system_reminder>")
+                blocks.Add(ModelVisibleTags.Block(ModelVisibleTags.SystemReminder, body))
             }
         }
         return string.Join("\n", blocks)
@@ -111,8 +112,8 @@ internal shared class UserMessageTemplate {
         if truncated && cut > 0 && char.IsSurrogatePair(text, cut - 1) { cut-- }
         let snippet = if truncated { text.Substring(0, cut) + "..." } else { text }
         let note = if truncated { "\n" + InterfaceStrings.Format(StringKeys.S18_008) } else { "" }
-        return "<ide_selection>\n" + InterfaceStrings.Format(StringKeys.S18_007) +
-            "\nFile: $displayPath ($lines)\n```\n$snippet\n```$note\n</ide_selection>"
+        return ModelVisibleTags.Block(ModelVisibleTags.IdeSelection, InterfaceStrings.Format(StringKeys.S18_007) +
+            "\n${ModelVisibleTags.FileLabel} $displayPath ($lines)\n```\n$snippet\n```$note")
     }
 
     // Inputs are normalized absolute paths. macOS volumes can distinguish component case.

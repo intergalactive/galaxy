@@ -5,6 +5,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core.Agent
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.PromptPreparation
+import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Buffers
@@ -142,22 +143,20 @@ internal sealed class UserMessagePreparation(clock TimeProvider, hooks UserMessa
         let priorCwd = previousCwd
         let priorModel = previousModel
         if !string.IsNullOrEmpty(priorCwd) && !string.IsNullOrEmpty(cwd) && priorCwd != cwd {
-            result.Notices = result.Notices with { WorkingDirectory = Notice("working_directory_changed", StringKeys.S18_002,
-                "previous cwd", priorCwd, "new cwd", cwd, writer) }
+            result.Notices = result.Notices with { WorkingDirectory = ModelVisibleTags.Block(ModelVisibleTags.WorkingDirectoryChanged,
+                NoticeBody(StringKeys.S18_002, "previous cwd", priorCwd, "new cwd", cwd, writer)) }
         }
         if !string.IsNullOrEmpty(priorModel) && !string.IsNullOrEmpty(model) && priorModel != model {
-            result.Notices = result.Notices with { Model = Notice("tools_changed_notice", StringKeys.S18_001,
-                "previous model", priorModel, "new model", model, writer) }
+            result.Notices = result.Notices with { Model = ModelVisibleTags.Block(ModelVisibleTags.ToolsChangedNotice,
+                NoticeBody(StringKeys.S18_001, "previous model", priorModel, "new model", model, writer)) }
         }
         return result
     }
 
-    private func Notice(tag string, key string, previousSlot string, previous string, currentSlot string, current string,
-                        writer SessionEventCore.RunWriter) string {
-        let body = InterfaceStrings.Format(key, []StringSlot{StringSlot(previousSlot, Escape(writer.RedactPreparationText(previous))),
+    private func NoticeBody(key string, previousSlot string, previous string, currentSlot string, current string,
+                            writer SessionEventCore.RunWriter) string ->
+        InterfaceStrings.Format(key, []StringSlot{StringSlot(previousSlot, Escape(writer.RedactPreparationText(previous))),
             StringSlot(currentSlot, Escape(writer.RedactPreparationText(current)))})
-        return "<$tag>\n$body\n</$tag>"
-    }
 
     private func Escape(value string) string {
         let result = StringBuilder()

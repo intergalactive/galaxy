@@ -15,28 +15,55 @@ import Xunit
 public class RuntimeTierIntegrationTests {
     private let root string = RepoPaths.FindRepoRoot()
 
+    shared {
+        // One runtime-tier run serves both checkpoint facts; the run covers every runtime scenario.
+        private let runtimeTier Lazy[Task[string]] = Lazy[Task[string]](() -> RunRuntimeTierAsync())
+
+        private async func RunRuntimeTierAsync() Task[string] {
+            let root = RepoPaths.FindRepoRoot()
+            let conformance = Path.Combine(root, "conformance")
+            let recording = "one-turn-anthropic.galaxy-replay.yaml"
+            Assert.Equal(File.ReadAllBytes(Path.Combine(root, "recordings", "p03", recording)),
+                File.ReadAllBytes(Path.Combine(conformance, "recordings", recording)))
+            using let dir = TestTempDirectory("p03-a", Artifacts(root))
+            let report = dir.ChildPath("runtime.xml")
+            let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+            options.WorkingDirectory = dir.Path
+            options.Timeout = TestWatchdog.Timeout
+            options.Arguments.AddRange([]string{
+                RunnerPath(), "run", "--root", conformance, "--sdk", "dotnet", "--tier", "runtime",
+                "--driver", Executable("galaxy-conformance-dotnet"), "--runtime", Executable("galaxy-runtime"), "--junit", report
+            })
+            let result = await ChildProcessRunner.RunAsync(options)
+            let xml = if File.Exists(report) { File.ReadAllText(report) } else { "" }
+            Assert.True(result.ExitCode == 0, result.StdoutUtf8 + "\n" + result.StderrUtf8 + "\n" + xml)
+            return xml
+        }
+
+        private func RunnerPath() string -> Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll")
+
+        private func Executable(name string) string ->
+            Path.Combine(AppContext.BaseDirectory, if OperatingSystem.IsWindows() { "$name.exe" } else { name })
+
+        private func Artifacts(root string) string -> Directory.CreateDirectory(Path.Combine(root, "artifacts")).FullName
+    }
+
     @Fact
     @Trait("Scenario", "p03-a0")
     public async func A0RunsThroughTheDotnetDriverAndRealRuntime() Task {
-        let conformance = Path.Combine(root, "conformance")
-        let recording = "one-turn-anthropic.galaxy-replay.yaml"
-        Assert.Equal(File.ReadAllBytes(Path.Combine(root, "recordings", "p03", recording)),
-            File.ReadAllBytes(Path.Combine(conformance, "recordings", recording)))
-        using let dir = TestTempDirectory("p03-a0", Artifacts())
-        let report = dir.ChildPath("runtime.xml")
-        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
-        options.WorkingDirectory = dir.Path
-        options.Timeout = TestWatchdog.Timeout
-        options.Arguments.AddRange([]string{
-            RunnerPath(), "run", "--root", conformance, "--sdk", "dotnet", "--tier", "runtime",
-            "--driver", Executable("galaxy-conformance-dotnet"), "--runtime", Executable("galaxy-runtime"), "--junit", report
-        })
-        let result = await ChildProcessRunner.RunAsync(options)
-        let xml = if File.Exists(report) { File.ReadAllText(report) } else { "" }
-        Assert.True(result.ExitCode == 0, result.StdoutUtf8 + "\n" + result.StderrUtf8 + "\n" + xml)
+        AssertPassed(await runtimeTier.Value, "replay-001: p03-a0:")
+    }
+
+    @Fact
+    @Trait("Scenario", "p03-a")
+    public async func P03aRunsTheShutdownSequenceThroughTheDotnetDriverAndRealRuntime() Task {
+        AssertPassed(await runtimeTier.Value, "replay-002: p03-a:")
+    }
+
+    private func AssertPassed(xml string, prefix string) {
         let document = XmlDocument()
         document.LoadXml(xml)
-        Assert.NotNull(document.SelectSingleNode("//testcase[starts-with(@name, 'replay-001: p03-a0:')]"))
+        Assert.NotNull(document.SelectSingleNode("//testcase[starts-with(@name, '$prefix')]"))
         Assert.Empty(document.SelectNodes("//testcase/skipped | //testcase/error | //testcase/failure")!!)
     }
 
@@ -66,10 +93,5 @@ public class RuntimeTierIntegrationTests {
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_001), payload.GetProperty("message").GetString())
     }
 
-    private func RunnerPath() string -> Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll")
-
-    private func Executable(name string) string ->
-        Path.Combine(AppContext.BaseDirectory, if OperatingSystem.IsWindows() { "$name.exe" } else { name })
-
-    private func Artifacts() string -> Directory.CreateDirectory(Path.Combine(root, "artifacts")).FullName
+    private func Artifacts() string -> Artifacts(root)
 }

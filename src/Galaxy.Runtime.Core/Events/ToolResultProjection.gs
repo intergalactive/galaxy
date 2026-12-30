@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Events
 
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Shared
 import System
@@ -32,7 +33,7 @@ internal class ToolResultProjection {
             for entry in binaries.EnumerateArray() {
                 let mime = ProjectionField.Text(entry, "mimeType")?.ToLowerInvariant() ?? ""
                 if mime == "application/pdf" {
-                    lines.Add("[application/pdf omitted: the model cannot read documents in tool results]")
+                    lines.Add(ModelVisibleTags.Omitted("application/pdf", "the model cannot read documents in tool results"))
                     continue
                 }
                 if !mime.StartsWith("image/", StringComparison.Ordinal) { continue }
@@ -59,9 +60,9 @@ internal class ToolResultProjection {
                     else if declared.ValueKind == JsonValueKind.Number && declared.TryGetInt64(out let recorded) { recorded }
                     else { 0L }
                 if reason == "too_large" || size > inlineLimit {
-                    lines.Add("[$mime omitted: ${Size(size)} exceeds the ${Size(inlineLimit)} inline limit]")
+                    lines.Add(ModelVisibleTags.Omitted(mime, "${Size(size)} exceeds the ${Size(inlineLimit)} inline limit"))
                 } else if reason == "asset_unavailable" || !valid {
-                    lines.Add("[$mime omitted: ${Size(size)} binary asset unavailable]")
+                    lines.Add(ModelVisibleTags.Omitted(mime, "${Size(size)} binary asset unavailable"))
                 } else {
                     images.Add(ImagePart("data:$mime;base64,$bytes", nil, Description: description, Screenshot: screenshot))
                 }
@@ -85,11 +86,13 @@ internal class ToolResultProjection {
             let success = ProjectionField.Flag(data, "success") == true
             let status = if success { "exit code 0" } else { "non-zero exit code" }
             let introduction = InterfaceStrings.Format(StringKeys.S18_017, []StringSlot{StringSlot("exit status", status)})
-            let commandLine = if string.IsNullOrEmpty(command) { "Command: <unknown>" } else { "Command:\n$command" }
+            let commandLine = if string.IsNullOrEmpty(command) { "${ModelVisibleTags.CommandLabel} ${ModelVisibleTags.UnknownCommand}" }
+                else { "${ModelVisibleTags.CommandLabel}\n$command" }
             let error = ProjectionField.Text(ProjectionField.Member(data, "error"), "message")
             let output = if success { ProjectionField.Text(ProjectionField.Member(data, "result"), "content") ?? "" }
                 else if !string.IsNullOrEmpty(error) { error } else { InterfaceStrings.Format(StringKeys.S18_018) }
-            return TextContent("<user_shell_command_output>\n$introduction\n\n$commandLine\n\nOutput:\n$output\n</user_shell_command_output>")
+            return TextContent(ModelVisibleTags.Block(ModelVisibleTags.UserShellCommandOutput,
+                "$introduction\n\n$commandLine\n\n${ModelVisibleTags.OutputLabel}\n$output"))
         }
 
         private func Size(bytes int64) string {

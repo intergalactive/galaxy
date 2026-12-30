@@ -1,0 +1,155 @@
+[
+  {
+    "data": {
+      "providerId": "__id_1__",
+      "runtimeInstanceId": "__id_2__",
+      "sessionId": "__id_3__"
+    },
+    "id": "__id_4__",
+    "parentId": null,
+    "type": "session.start"
+  },
+  {
+    "data": {},
+    "ephemeral": true,
+    "id": "__id_5__",
+    "parentId": "__id_4__",
+    "type": "session.info"
+  },
+  {
+    "data": {},
+    "ephemeral": true,
+    "id": "__id_6__",
+    "parentId": "__id_4__",
+    "type": "pending_messages.modified"
+  },
+  {
+    "data": {},
+    "ephemeral": true,
+    "id": "__id_7__",
+    "parentId": "__id_4__",
+    "type": "pending_messages.modified"
+  },
+  {
+    "data": {
+      "interactionId": "__id_8__",
+      "messageId": "__id_9__",
+      "turnId": "__id_10__"
+    },
+    "id": "__id_11__",
+    "parentId": "__id_4__",
+    "type": "user.message"
+  },
+  {
+    "data": {
+      "interactionId": "__id_8__",
+      "metadata": {
+        "variables": {
+          "gitCommitTrailer": {
+            "sessionId": "__id_3__"
+          }
+        }
+      }
+    },
+    "id": "__id_12__",
+    "parentId": "__id_11__",
+    "type": "system.message"
+  },
+  {
+    "data": {
+      "interactionId": "__id_8__",
+      "turnId": "__id_10__"
+    },
+    "id": "__id_13__",
+    "parentId": "__id_12__",
+    "type": "assistant.turn_start"
+  },
+  {
+    "data": {
+      "messageId": "__id_14__"
+    },
+    "ephemeral": true,
+    "id": "__id_15__",
+    "parentId": "__id_13__",
+    "type": "assistant.message_start"
+  },
+  {
+    "data": {
+      "messageId": "__id_14__"
+    },
+    "ephemeral": true,
+    "id": "__id_16__",
+    "parentId": "__id_13__",
+    "type": "assistant.message_delta"
+  },
+  {
+    "data": {},
+    "ephemeral": true,
+    "id": "__id_17__",
+    "parentId": "__id_13__",
+    "type": "assistant.streaming_delta"
+  },
+  {
+    "data": {
+      "apiCallId": "__id_18__"
+    },
+    "ephemeral": true,
+    "id": "__id_19__",
+    "parentId": "__id_13__",
+    "type": "assistant.usage"
+  },
+  {
+    "data": {
+      "apiCallId": "__id_18__",
+      "interactionId": "__id_8__",
+      "messageId": "__id_14__",
+      "originatingMessageId": "__id_9__",
+      "turnId": "__id_10__"
+    },
+    "id": "__id_20__",
+    "parentId": "__id_13__",
+    "type": "assistant.message"
+  },
+  {
+    "data": {
+      "turnId": "__id_10__"
+    },
+    "id": "__id_21__",
+    "parentId": "__id_20__",
+    "type": "assistant.turn_end"
+  },
+  {
+    "data": {},
+    "ephemeral": true,
+    "id": "__id_22__",
+    "parentId": "__id_21__",
+    "type": "assistant.idle"
+  },
+  {
+    "data": {},
+    "ephemeral": true,
+    "id": "__id_23__",
+    "parentId": "__id_21__",
+    "type": "session.idle"
+  },
+  {
+    "data": {},
+    "id": "__id_24__",
+    "parentId": "__id_21__",
+    "type": "session.run_settled"
+  },
+  {
+    "data": {},
+    "id": "__id_25__",
+    "parentId": "__id_24__",
+    "type": "session.info"
+  },
+  {
+    "data": {
+      "runtimeInstanceId": "__id_2__"
+    },
+    "id": "__id_26__",
+    "parentId": "__id_25__",
+    "type": "session.shutdown"
+  }
+]

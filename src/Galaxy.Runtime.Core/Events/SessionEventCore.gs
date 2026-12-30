@@ -7,6 +7,7 @@ import Galaxy.Base.Strings
 import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.PromptPreparation
+import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -36,7 +37,7 @@ internal class SessionEventCore : IDisposable {
 
         private func ListingSummary(content string) string? {
             var end = content.Length
-            for marker in []string{"<system_reminder>", "<reminder>"} {
+            for marker in []string{ModelVisibleTags.Open(ModelVisibleTags.SystemReminder), ModelVisibleTags.Open(ModelVisibleTags.Reminder)} {
                 let index = content.IndexOf(marker, StringComparison.Ordinal)
                 if index >= 0 { end = Math.Min(end, index) }
             }
@@ -367,13 +368,14 @@ internal class SessionEventCore : IDisposable {
         }
     }
 
-    internal async func EmitShutdownAsync(startedAt DateTimeOffset, shutdownType string, runtimeInstanceId string) Task {
+    internal async func EmitShutdownAsync(startedAt DateTimeOffset, shutdownType string, runtimeInstanceId string,
+                                          errorReason string? = nil) Task {
         RejectListenerReentry()
         using let owner = LockOwnerScope.Enter()
         let write = await writeLock.AcquireWriteAsync("record session shutdown", CancellationToken.None).ConfigureAwait(false)
         var reservation PublicationTicket? = nil
         try {
-            let batch = RecordShutdown(write, startedAt, shutdownType, runtimeInstanceId, ref reservation)
+            let batch = RecordShutdown(write, startedAt, shutdownType, runtimeInstanceId, errorReason, ref reservation)
             reservation?.Release(batch)
         } finally {
             reservation?.Dispose()
@@ -381,9 +383,10 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func RecordShutdown(write WriteLockGuard, startedAt DateTimeOffset, shutdownType string,
-                                runtimeInstanceId string, ref reservation PublicationTicket?) []RecordedSessionEvent {
+                                runtimeInstanceId string, errorReason string?,
+                                ref reservation PublicationTicket?) []RecordedSessionEvent {
         using let held = write
-        let builder = shutdownMetrics.Build(startedAt, shutdownType, runtimeInstanceId)
+        let builder = shutdownMetrics.Build(startedAt, shutdownType, runtimeInstanceId, errorReason)
         let (_, records) = RecordUnderWrite(EventEmission(builder.EventType, builder.BuildRawData()), nil,
             CancellationToken.None, ref reservation, terminal: true)
         return records

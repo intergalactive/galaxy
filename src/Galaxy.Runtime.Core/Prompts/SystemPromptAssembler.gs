@@ -23,14 +23,14 @@ internal shared class SystemPromptAssembler {
 
         let segments = List[PromptSegment]()
         AddIdentity(segments, input)
-        AddSection(segments, "code_change_instructions", nil, "code_change_instructions")
+        AddCodeChangeInstructions(segments, nil)
         AddSection(segments, "dynamic_guidelines", nil)
         // Reserve the static-prefix boundary without emitting deferred sandbox guidance.
-        Add(segments, "environment_limitations", Wrap("environment_limitations", ""), "\n\n")
+        Add(segments, "environment_limitations", ModelVisibleTags.Wrap(ModelVisibleTags.EnvironmentLimitations, ""), "\n\n")
         if let blocks = input.ToolInstructionBlocks {
             AddSection(segments, "tool_intro", PromptStrings.Get(PromptStrings.ToolInstructionsIntro))
             let content = if blocks.Length == 0 { "" } else { "\n" + blocks + "\n" }
-            Add(segments, "tool_instructions", Wrap("tools", content), "\n")
+            Add(segments, "tool_instructions", ModelVisibleTags.Wrap(ModelVisibleTags.Tools, content), "\n")
         }
         AddSection(segments, "custom_instructions", nil)
         if let runtimeInstructions = input.SystemMessageContent {
@@ -51,7 +51,7 @@ internal shared class SystemPromptAssembler {
         if let version = input.Version {
             if version.Length > 0 {
                 Add(segments, "version_information",
-                    Wrap("version_information", "Version number: " + PromptXml.Text(OneLine(version))), "\n\n")
+                    ModelVisibleTags.Wrap(ModelVisibleTags.VersionInformation, "Version number: " + PromptXml.Text(OneLine(version))), "\n\n")
             }
         }
         if let model = input.ModelId {
@@ -61,7 +61,7 @@ internal shared class SystemPromptAssembler {
         }
         if input.EnableEnvironmentContext {
             // Reserve the opt-in block without emitting platform facts or instructions yet.
-            Add(segments, "environment_context", Wrap("environment_context", ""), "\n\n")
+            Add(segments, "environment_context", ModelVisibleTags.Wrap(ModelVisibleTags.EnvironmentContext, ""), "\n\n")
         }
         Add(segments, "identity_task_instructions", PromptStrings.Get(PromptStrings.TaskInstructions), "\n")
         if segments.Count > 0 {
@@ -71,9 +71,16 @@ internal shared class SystemPromptAssembler {
         }
     }
 
-    private func AddSection(segments List[PromptSegment], id string, content string?, tag string? = nil) {
+    private func AddCodeChangeInstructions(segments List[PromptSegment], content string?) {
         if content != nil && content.Length > 0 {
-            Add(segments, id, if tag != nil { Wrap(tag, content) } else { content }, "\n")
+            Add(segments, "code_change_instructions",
+                ModelVisibleTags.Wrap(ModelVisibleTags.CodeChangeInstructions, content), "\n")
+        }
+    }
+
+    private func AddSection(segments List[PromptSegment], id string, content string?) {
+        if content != nil && content.Length > 0 {
+            Add(segments, id, content, "\n")
         }
     }
 
@@ -82,8 +89,6 @@ internal shared class SystemPromptAssembler {
             segments.Add(PromptSegment(id, separator, content))
         }
     }
-
-    private func Wrap(tag string, content string) string -> "<$tag>$content</$tag>"
 
     private func Finish(segments List[PromptSegment]) SystemPromptResult {
         let buffer = StringBuilder()
@@ -118,8 +123,9 @@ internal shared class SystemPromptAssembler {
     private func RenderModel(id string, displayName string?) string {
         let name = OneLine(if string.IsNullOrEmpty(displayName) { id } else { displayName }, 80)
         let safeId = OneLine(id)
-        return Wrap("model_information",
-            "Powered by <model name=\"${PromptXml.Attribute(name)}\" id=\"${PromptXml.Attribute(safeId)}\" />.\n" +
+        return ModelVisibleTags.Wrap(ModelVisibleTags.ModelInformation,
+            "Powered by " + ModelVisibleTags.Start(ModelVisibleTags.Model) +
+            "name=\"${PromptXml.Attribute(name)}\" id=\"${PromptXml.Attribute(safeId)}\" />.\n" +
             "When asked which model is running, give both its display name and model ID. " +
             "For example: \"I'm running ${PromptXml.Text(name)} (${PromptXml.Text(safeId)}).\" " +
             "If the model changed during this conversation, mention the switch and identify the current model.")

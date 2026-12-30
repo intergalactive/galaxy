@@ -1,10 +1,11 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Protocol
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Buffers
 import System.Collections.Immutable
 import System.Text.Json
-import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Tasks
 
@@ -14,6 +15,9 @@ internal shared class ModelQueries {
         registry.RegisterSessionWithScope("session.model.list", ListSession)
         registry.RegisterSessionWithScope("session.model.getCurrent", GetCurrent)
     }
+
+    // Model rows carry opaque client metadata, so their results must be written without re-encoding.
+    internal func CarriesOpaqueJson(method string) bool -> method is "models.list" or "session.model.list"
 
     private func ListServer(connection ConnectionScope, args JsonElement, token CancellationToken) Task[JsonElement] {
         ValidateListOptions(args, "streamerMode")
@@ -29,15 +33,17 @@ internal shared class ModelQueries {
 
     private func GetCurrent(session SessionScope, _ JsonElement, token CancellationToken) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
-        let result = JsonObject()
-        if let model = session.ModelSelection.Model { result["modelId"] = JsonValue.Create(model) }
-        if let key = session.ModelSelection.Identity?.Provider { result["providerId"] = JsonValue.Create(key.Id) }
-        let initial = session.Route?.Model.InitialSelection
-        if let effort = initial?.ReasoningEffort { result["reasoningEffort"] = JsonValue.Create(effort) }
-        if let tier = initial?.ContextTier {
-            if tier.ValueKind == JsonValueKind.String { result["contextTier"] = JsonValue.Create(tier.GetString()) }
-        }
-        return Task.FromResult(JsonElement.Parse(result.ToJsonString()))
+        return Task.FromResult(Build(writer -> {
+            writer.WriteStartObject()
+            if let model = session.ModelSelection.Model { writer.WriteString("modelId", model) }
+            if let key = session.ModelSelection.Identity?.Provider { writer.WriteString("providerId", key.Id) }
+            let initial = session.Route?.Model.InitialSelection
+            if let effort = initial?.ReasoningEffort { writer.WriteString("reasoningEffort", effort) }
+            if let tier = initial?.ContextTier {
+                if tier.ValueKind == JsonValueKind.String { writer.WriteString("contextTier", tier.GetString()) }
+            }
+            writer.WriteEndObject()
+        }))
     }
 
     private func ValidateListOptions(args JsonElement, flag string) {
@@ -52,86 +58,101 @@ internal shared class ModelQueries {
 
     private func ListModels(registry ProviderRegistry, field string, token CancellationToken) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
-        let list = JsonArray()
-        for model in registry.ListModels() {
-            token.ThrowIfCancellationRequested()
-            list.Insert(list.Count, Project(model.Entry))
-        }
-        let result = JsonObject()
-        result[field] = list
-        return Task.FromResult(JsonElement.Parse(result.ToJsonString()))
+        return Task.FromResult(Build(writer -> {
+            writer.WriteStartObject()
+            writer.WriteStartArray(field)
+            for model in registry.ListModels() {
+                token.ThrowIfCancellationRequested()
+                Project(writer, model.Entry)
+            }
+            writer.WriteEndArray()
+            writer.WriteEndObject()
+        }))
     }
 
-    private func Project(entry ModelCatalogEntry) JsonObject {
-        let model = JsonObject()
-        model["id"] = JsonValue.Create(entry.Id)
-        model["name"] = JsonValue.Create(entry.Name)
-        if let vendor = entry.Vendor { model["vendor"] = JsonValue.Create(vendor) }
-        if let preview = entry.Preview { model["preview"] = JsonValue.Create(preview) }
+    private func Build(write Action[Utf8JsonWriter]) JsonElement {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+        write(writer)
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+    }
+
+    private func Project(writer Utf8JsonWriter, entry ModelCatalogEntry) {
+        writer.WriteStartObject()
+        writer.WriteString("id", entry.Id)
+        writer.WriteString("name", entry.Name)
+        if let vendor = entry.Vendor { writer.WriteString("vendor", vendor) }
+        if let preview = entry.Preview { writer.WriteBoolean("preview", preview) }
         if let capabilities = entry.Capabilities {
-            model["capabilities"] = Capabilities(capabilities, ContextBudget.LongContextLimit(entry))
+            writer.WritePropertyName("capabilities")
+            Capabilities(writer, capabilities, ContextBudget.LongContextLimit(entry))
         }
-        if !entry.SupportedEndpoints.IsDefaultOrEmpty { model["supported_endpoints"] = Names(entry.SupportedEndpoints) }
-        if let picker = entry.ModelPickerEnabled { model["model_picker_enabled"] = JsonValue.Create(picker) }
+        if !entry.SupportedEndpoints.IsDefaultOrEmpty { Names(writer, "supported_endpoints", entry.SupportedEndpoints) }
+        if let picker = entry.ModelPickerEnabled { writer.WriteBoolean("model_picker_enabled", picker) }
         if let prices = entry.Prices {
-            let price = JsonObject()
-            price["input"] = JsonValue.Create(prices.Input)
-            price["output"] = JsonValue.Create(prices.Output)
-            if let value = prices.CacheRead { price["cacheRead"] = JsonValue.Create(value) }
-            if let value = prices.CacheWrite { price["cacheWrite"] = JsonValue.Create(value) }
-            if let value = prices.CacheWrite1h { price["cacheWrite1h"] = JsonValue.Create(value) }
-            model["prices"] = price
+            writer.WriteStartObject("prices")
+            writer.WriteNumber("input", prices.Input)
+            writer.WriteNumber("output", prices.Output)
+            if let value = prices.CacheRead { writer.WriteNumber("cacheRead", value) }
+            if let value = prices.CacheWrite { writer.WriteNumber("cacheWrite", value) }
+            if let value = prices.CacheWrite1h { writer.WriteNumber("cacheWrite1h", value) }
+            writer.WriteEndObject()
         }
-        if entry.Metadata.ValueKind == JsonValueKind.Object { model["metadata"] = JsonNode.Parse(entry.Metadata.GetRawText()) }
-        if let tier = entry.Tier { model["tier"] = JsonValue.Create(tier) }
-        if let id = entry.ModelProviderId { model["modelProviderId"] = JsonValue.Create(id) }
-        if let ordering = entry.ModelProviderOrdering { model["modelProviderOrdering"] = JsonValue.Create(ordering) }
-        if !entry.SupportedContextTiers.IsDefaultOrEmpty { model["supportedContextTiers"] = Names(entry.SupportedContextTiers) }
-        return model
+        if entry.Metadata.ValueKind == JsonValueKind.Object {
+            // Client metadata is opaque: copy its original bytes instead of re-encoding them.
+            writer.WritePropertyName("metadata")
+            writer.WriteRawValue(entry.Metadata.GetRawText(), skipInputValidation: true)
+        }
+        if let tier = entry.Tier { writer.WriteString("tier", tier) }
+        if let id = entry.ModelProviderId { writer.WriteString("modelProviderId", id) }
+        if let ordering = entry.ModelProviderOrdering { writer.WriteNumber("modelProviderOrdering", ordering) }
+        if !entry.SupportedContextTiers.IsDefaultOrEmpty { Names(writer, "supportedContextTiers", entry.SupportedContextTiers) }
+        writer.WriteEndObject()
     }
 
-    private func Capabilities(capabilities ModelCatalogCapabilities, longContextLimit int64) JsonObject {
-        let result = JsonObject()
-        if let family = capabilities.Family { result["family"] = JsonValue.Create(family) }
+    private func Capabilities(writer Utf8JsonWriter, capabilities ModelCatalogCapabilities, longContextLimit int64) {
+        writer.WriteStartObject()
+        if let family = capabilities.Family { writer.WriteString("family", family) }
         if let supports = capabilities.Supports {
-            let node = JsonObject()
-            if let value = supports.Streaming { node["streaming"] = JsonValue.Create(value) }
-            if let value = supports.ToolCalls { node["tool_calls"] = JsonValue.Create(value) }
-            if let value = supports.Vision { node["vision"] = JsonValue.Create(value) }
+            writer.WriteStartObject("supports")
+            if let value = supports.Streaming { writer.WriteBoolean("streaming", value) }
+            if let value = supports.ToolCalls { writer.WriteBoolean("tool_calls", value) }
+            if let value = supports.Vision { writer.WriteBoolean("vision", value) }
             if let value = supports.AdaptiveThinking {
-                node["adaptive_thinking"] = JsonValue.Create(switch value {
+                writer.WriteString("adaptive_thinking", switch value {
                     case AdaptiveThinking.Required: "required"
                     case AdaptiveThinking.Optional: "optional"
                     case AdaptiveThinking.AdaptiveOnly: "adaptive_only"
                     default: "unsupported"
                 })
             }
-            if !supports.ReasoningEffort.IsDefaultOrEmpty { node["reasoning_effort"] = Names(supports.ReasoningEffort) }
-            result["supports"] = node
+            if !supports.ReasoningEffort.IsDefaultOrEmpty { Names(writer, "reasoning_effort", supports.ReasoningEffort) }
+            writer.WriteEndObject()
         }
         if let limits = capabilities.Limits {
-            let node = JsonObject()
-            if let value = limits.MaxContextWindowTokens { node["max_context_window_tokens"] = JsonValue.Create(value) }
-            if let value = limits.MaxPromptTokens { node["max_prompt_tokens"] = JsonValue.Create(value) }
-            if let value = limits.MaxOutputTokens { node["max_output_tokens"] = JsonValue.Create(value) }
-            if longContextLimit > 0L { node["max_long_context_prompt_tokens"] = JsonValue.Create(longContextLimit) }
-            if let value = limits.ServedContextWindowTokens { node["served_context_window_tokens"] = JsonValue.Create(value) }
-            if let source = limits.ServedWindowSource { node["servedWindowSource"] = JsonValue.Create(source) }
+            writer.WriteStartObject("limits")
+            if let value = limits.MaxContextWindowTokens { writer.WriteNumber("max_context_window_tokens", value) }
+            if let value = limits.MaxPromptTokens { writer.WriteNumber("max_prompt_tokens", value) }
+            if let value = limits.MaxOutputTokens { writer.WriteNumber("max_output_tokens", value) }
+            if longContextLimit > 0L { writer.WriteNumber("max_long_context_prompt_tokens", longContextLimit) }
+            if let value = limits.ServedContextWindowTokens { writer.WriteNumber("served_context_window_tokens", value) }
+            if let source = limits.ServedWindowSource { writer.WriteString("servedWindowSource", source) }
             if let vision = limits.Vision {
-                let visionNode = JsonObject()
-                if !vision.SupportedMediaTypes.IsDefaultOrEmpty { visionNode["supported_media_types"] = Names(vision.SupportedMediaTypes) }
-                if let value = vision.MaxPromptImages { visionNode["max_prompt_images"] = JsonValue.Create(value) }
-                if let value = vision.MaxPromptImageSize { visionNode["max_prompt_image_size"] = JsonValue.Create(value) }
-                node["vision"] = visionNode
+                writer.WriteStartObject("vision")
+                if !vision.SupportedMediaTypes.IsDefaultOrEmpty { Names(writer, "supported_media_types", vision.SupportedMediaTypes) }
+                if let value = vision.MaxPromptImages { writer.WriteNumber("max_prompt_images", value) }
+                if let value = vision.MaxPromptImageSize { writer.WriteNumber("max_prompt_image_size", value) }
+                writer.WriteEndObject()
             }
-            result["limits"] = node
+            writer.WriteEndObject()
         }
-        return result
+        writer.WriteEndObject()
     }
 
-    private func Names(values ImmutableArray[string]) JsonArray {
-        let result = JsonArray()
-        for value in values { result.Insert(result.Count, JsonValue.Create(value)) }
-        return result
+    private func Names(writer Utf8JsonWriter, name string, values ImmutableArray[string]) {
+        writer.WriteStartArray(name)
+        for value in values { writer.WriteStringValue(value) }
+        writer.WriteEndArray()
     }
 }

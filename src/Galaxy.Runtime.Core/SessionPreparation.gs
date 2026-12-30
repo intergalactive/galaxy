@@ -106,6 +106,38 @@ internal shared class SessionPreparation {
         return JsonElement.Parse(output.ToArray(), JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
     }
 
+    internal func WithMemberValue(parameters JsonElement, member string, value JsonElement) JsonElement {
+        if parameters.ValueKind != JsonValueKind.Object { return parameters }
+        // Copy whole member slices and the replacement's raw text so no opaque value is re-encoded.
+        let input = Encoding.UTF8.GetBytes(parameters.GetRawText())
+        let replacement = Encoding.UTF8.GetBytes(value.GetRawText())
+        var reader = Utf8JsonReader(input, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+        let _ = reader.Read()
+        using let output = MemoryStream()
+        output.WriteByte(uint8('{'))
+        var replaced = false
+        while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
+            let start = int32(reader.TokenStartIndex)
+            var replace = false
+            try { replace = reader.ValueTextEquals(member) }
+            catch (InvalidOperationException) { } // An escaped lone surrogate cannot match a member name.
+            let _ = reader.Read()
+            let valueStart = int32(reader.TokenStartIndex)
+            reader.Skip()
+            if output.Length > 1 { output.WriteByte(uint8(',')) }
+            if replace {
+                replaced = true
+                output.Write(input, start, valueStart - start)
+                output.Write(replacement, 0, replacement.Length)
+            } else {
+                output.Write(input, start, int32(reader.BytesConsumed) - start)
+            }
+        }
+        if !replaced { return parameters }
+        output.WriteByte(uint8('}'))
+        return JsonElement.Parse(output.ToArray(), JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+    }
+
     internal func UnknownSession(method string, publicId string) RequestErrorEnvelope ->
         RequestErrorFinalization.FromPlain(method,
             InterfaceStrings.Format("S02-004", []StringSlot{StringSlot("id", publicId)})).Error

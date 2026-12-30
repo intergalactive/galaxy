@@ -10,7 +10,6 @@ import System.Collections.Generic
 import System.Collections.Immutable
 import System.IO
 import System.Text.Json
-import System.Text.Json.Nodes
 
 internal data class NamedModelRow(Id string, ModelId string, WireModel string, Name string?,
     Limits ModelCatalogLimits, Capabilities JsonElement, Tier string?, ContextProfile string?,
@@ -127,9 +126,7 @@ internal shared class NamedProviderRows {
         for field in deferredProviderFields { core = SessionPreparation.WithoutMember(core, field) }
         if core.TryGetProperty("azure", out let azure) && azure.ValueKind == JsonValueKind.Object &&
             azure.TryGetProperty("managedIdentity", out _) {
-            let node = JsonNode.Parse(core.GetRawText())!!.AsObject()
-            node["azure"] = JsonNode.Parse(SessionPreparation.WithoutMember(azure, "managedIdentity").GetRawText())
-            core = JsonElement.Parse(node.ToJsonString())
+            core = SessionPreparation.WithMemberValue(core, "azure", SessionPreparation.WithoutMember(azure, "managedIdentity"))
         }
         return ProviderConfiguration.Decode(core)
     }

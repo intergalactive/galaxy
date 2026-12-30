@@ -217,6 +217,53 @@ public class NamedProviderTests {
         }
     }
 
+    @Theory
+    @InlineData(80, "2.00")
+    @InlineData(0, "{ \"note\" : \"\\ud800\", \"\\udc00\" : 2.00 }")
+    public async func OpaqueProviderAndModelJsonSurvivesByteForByte(depth int32, core string) Task {
+        let opaque = String('[', depth) + core + String(']', depth)
+        let metadata = "{ \"opaque\" : $opaque }"
+        using let source = TestTempDirectory("opaque-provider-json")
+        File.WriteAllText(source.ChildPath("providers.json"),
+            "{\"providers\":[{\"name\":\"az\",\"baseUrl\":\"https://az.invalid\",\"apiKey\":\"fixture\"," +
+            "\"azure\":{\"apiVersion\":\"2024-10-21\",\"managedIdentity\":{\"clientId\":\"id\"},\"extension\":$opaque}," +
+            "\"extension\":$opaque}],\"models\":[{\"provider\":\"az\",\"id\":\"m\",\"metadata\":$metadata}]}")
+        await using let engine = OpenEngine(source)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let pipe = Pipe()
+        let replies = Channel.CreateUnbounded[string]()
+        let sink = InProcessFrameSink(frame -> { let _ = replies.Writer.TryWrite(Encoding.UTF8.GetString(frame.Span)) })
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.ContentLength, sink, engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            let _ = await CallRaw(pipe.Writer, replies.Reader, 1, "connect", "{\"experimental\":true}")
+            let listed = await CallRaw(pipe.Writer, replies.Reader, 2, "models.list", "{}")
+            Assert.Contains("\"metadata\":$metadata", listed)
+            let created = await CallRaw(pipe.Writer, replies.Reader, 3, "session.create",
+                "{\"sessionId\":\"opaque\",\"availableTools\":[],\"model\":\"az/m\"}")
+            Assert.Contains("\"sessionId\":\"opaque\"", created)
+            let scoped = await CallRaw(pipe.Writer, replies.Reader, 4, "session.model.list", "{\"sessionId\":\"opaque\"}")
+            Assert.Contains("\"metadata\":$metadata", scoped)
+            let current = await CallRaw(pipe.Writer, replies.Reader, 5, "session.model.getCurrent", "{\"sessionId\":\"opaque\"}")
+            Assert.Contains("\"result\":{\"modelId\":\"az/m\",\"providerId\":\"az\"}", current)
+        } finally {
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
+    @Theory
+    @InlineData(80, "2.00")
+    @InlineData(0, "{ \"note\" : \"\\ud800\", \"\\udc00\" : 2.00 }")
+    public func MemberReplacementCopiesOtherMembersByteForByte(depth int32, core string) {
+        let opaque = String('[', depth) + core + String(']', depth)
+        let source = JsonElement.Parse("{ \"\\ud800\" : $opaque , \"azure\" : { \"managedIdentity\" : true }, \"tail\" : $opaque }",
+            JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+        let replacement = JsonElement.Parse("{ \"value\" : $opaque }", JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+        let replaced = SessionPreparation.WithMemberValue(source, "azure", replacement)
+        Assert.Equal("{\"\\ud800\" : $opaque,\"azure\" : { \"value\" : $opaque },\"tail\" : $opaque}", replaced.GetRawText())
+        Assert.Equal(source.GetRawText(), SessionPreparation.WithMemberValue(source, "missing", replacement).GetRawText())
+    }
+
     private func OpenEngine(source TestTempDirectory, captureHostLogs bool = false) EngineScope {
         let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine()))
         let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
@@ -235,6 +282,23 @@ public class NamedProviderTests {
         while true {
             let reply = await replies.ReadAsync().AsTask().WaitAsync(watchdog)
             if reply.TryGetProperty("id", out let current) && current.ValueKind == JsonValueKind.Number && current.GetInt32() == id {
+                return reply
+            }
+        }
+    }
+
+    private async func CallRaw(writer PipeWriter, replies ChannelReader[string], id int32, method string, args string) Task[string] {
+        // Content-Length framing keeps insignificant whitespace, so opaque values can be compared byte for byte.
+        let body = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$args}")
+        let header = Encoding.ASCII.GetBytes("Content-Length: ${body.Length}\r\n\r\n")
+        let _ = await writer.WriteAsync(header.Concat(body).ToArray()).AsTask().WaitAsync(watchdog)
+        while true {
+            let frame = await replies.ReadAsync().AsTask().WaitAsync(watchdog)
+            let reply = frame.Substring(frame.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)
+            using let document = JsonDocument.Parse(reply, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+            if document.RootElement.TryGetProperty("id", out let current) && current.ValueKind == JsonValueKind.Number &&
+                current.GetInt32() == id {
+                Assert.False(document.RootElement.TryGetProperty("error", out _), reply)
                 return reply
             }
         }

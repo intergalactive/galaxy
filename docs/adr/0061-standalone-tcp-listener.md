@@ -72,12 +72,66 @@ sends with a fresh timeout would let a slow reader extend the deadline.
 
 Port-zero startup, token isolation, capacity, slow writes and reply-driven
 shutdown are exercised with real loopback sockets. Faults and deadline
-checkpoints exist only in the test build. The capacity test waits for a pong
-on each of the first 128 sockets before connecting the next peer: a completed
-handshake alone does not show that a socket occupies a worker slot.
+checkpoints exist only in the test build. The capacity test requires a pong
+on each of the first 128 sockets before it connects the 129th peer: a
+completed handshake alone does not show that a socket occupies a worker slot.
 The write-deadline test injects a cancellable pending send rather than relying
 on OS socket buffer sizes.
 The readiness failure test closes the real redirected stdout reader and
 checks that the listener is closed before the child exits.
 If a peer exceeds its drain budget, the worker disconnects and returns;
 writer quiescence removes the tracked entry without another shutdown wait.
+
+## Update (2026-12-29): Capacity test phase budgets
+
+[#262](https://github.com/intergalactive/galaxy/issues/262) recurred on
+`win-x64` at `ac28d3b7`
+([job](https://github.com/intergalactive/galaxy/actions/runs/52613032509/job/162807970587)).
+A pong read in the loop that fills the first 128 slots was cancelled at
+exactly 30 seconds. All 128 sequential connect-and-pong round trips, plus
+child startup and shutdown, shared the child's single 30-second watchdog.
+
+The cause is the test harness, not a product stall. Linux x64 Release
+measurements of the old loop, idle, beside another test project, and pinned
+to two CPUs with six busy loops (11 runs):
+
+| Measure | Result |
+| --- | --- |
+| Connect, per iteration | median 0.2–0.4 ms |
+| Pong, per iteration | per-run median 7–21 ms; 20.3–20.5 ms in 6 of 11 runs |
+| Pong by quartile of live connections | flat; no growth toward the cap |
+| First pong (cold path) | 130–590 ms |
+| Fill of 128 slots | 2.3–4.2 s |
+
+The usual pong time is the 20 ms idle accept wait above. Each connect
+arrives just after the accept loop has found nothing and started sleeping.
+On Windows, a 20 ms [`Sleep`](https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-sleep)
+waits between one and two system timer ticks. A tick is about 15.6 ms by
+default, so the wait can last about 31 ms. Each pong also crosses the accept thread, a new reader thread,
+the thread pool and the test's continuations. On a contended runner, each
+handoff can wait for a scheduling quantum. This Windows analysis is an
+interpretation; we did not measure it on a Windows runner. It accounts for a
+slow fill without any stall. The earlier recurrence that was cancelled in
+`TcpPeer.ConnectAsync` fits the same pattern: the cancellation lands in
+whichever phase is running when the shared budget expires.
+
+The test now connects 16 peers concurrently, then requires a pong on each of
+those 16 sockets, eight times. Then it checks the 129th peer and shuts down.
+Before each phase, the test renews the child's watchdog to the shared
+`TestWatchdog` timeout. The bound therefore scales with the work, and a
+stalled phase still fails within one budget, as in
+[ADR-0081](0081-ci-publish-matrix-and-time-budget.md) and
+[#653](https://github.com/intergalactive/galaxy/issues/653). A renewal never
+revives a watchdog that has already expired. A failure names the phase,
+the unfinished connection indexes, the phase time, the number of admitted
+connections and the time since the fill began. Batching also lets the
+accept loop take several pending peers per wake. On Linux, the fill took
+0.4–1.0 seconds in five unpinned runs and 1.8–1.9 seconds in three runs
+pinned to two CPUs with six busy loops; the old loop took 3.8–4.2 seconds
+pinned.
+
+A temporary product mutation that blocked the accept loop before the 70th
+worker failed the test in 31 seconds:
+`Capacity phase 'pong' did not complete for connection indexes 69, 70, …, 79
+after 30003 ms of its 30 s budget; 64 of 128 connections were admitted
+before it`. The listener is unchanged.

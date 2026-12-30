@@ -6,6 +6,7 @@ import Galaxy.Base.Strings
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.Globalization
 import System.IO
 import System.IO.Pipelines
@@ -228,20 +229,72 @@ public class StandaloneTcpTests {
         using let tcp = await StdioChild.StartAsync([]string{"--data-dir", data, "--port=0"}, connectionToken: nil)
         let port = await ReadyAsync(tcp)
         let clients = List[TcpPeer]()
+        let elapsed = Stopwatch.StartNew()
         try {
-            for var i = 0; i < 128; i++ {
-                let peer = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
-                clients.Add(peer)
-                // Confirm admission on this socket, not on the shared test observer stream.
-                await AssertPongAsync(peer, 1)
+            // Each phase gets a fresh watchdog budget, so the bound scales with the work and a stall still fails.
+            for var first = 0; first < CapacityConnections; first += CapacityBatch {
+                let connects = Enumerable.Range(0, CapacityBatch).Select(_ -> TcpPeer.ConnectAsync(port, tcp.Watchdog)).ToArray()
+                try {
+                    await CapacityPhaseAsync(tcp, elapsed, "connect", first, clients.Count, connects.Cast[Task]().ToArray())
+                } finally {
+                    KeepConnected(connects, clients)
+                }
+                // Confirm admission on each socket, not on the shared test observer stream.
+                let batch = clients.GetRange(first, CapacityBatch)
+                await CapacityPhaseAsync(tcp, elapsed, "pong", first, first,
+                    batch.Select(peer -> AssertPongAsync(peer, 1)).ToArray())
             }
-            using let extra = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
-            await extra.AssertNoBytesAsync()
-            await AssertShutdownAsync(clients[0])
-            await tcp.AssertExitAsync(0, "")
+            let extraConnect = TcpPeer.ConnectAsync(port, tcp.Watchdog)
+            try {
+                await CapacityPhaseAsync(tcp, elapsed, "connect", CapacityConnections, clients.Count, []Task{extraConnect})
+            } finally {
+                KeepConnected([]Task[TcpPeer]{extraConnect}, clients)
+            }
+            await CapacityPhaseAsync(tcp, elapsed, "close without bytes", CapacityConnections, CapacityConnections,
+                []Task{clients[CapacityConnections].AssertNoBytesAsync()})
+            await CapacityPhaseAsync(tcp, elapsed, "shutdown and exit", 0, CapacityConnections,
+                []Task{ShutdownAndExitAsync(tcp, clients[0])})
         } finally {
             for peer in clients { peer.Dispose() }
         }
+    }
+
+    private const CapacityConnections int32 = 128
+    private const CapacityBatch int32 = 16
+
+    // Bounds one phase of the capacity test by a fresh watchdog budget and names its unfinished connections.
+    private async func CapacityPhaseAsync(tcp StdioChild, elapsed Stopwatch, phase string, first int32, admitted int32,
+                                          work []Task) Task {
+        tcp.RenewWatchdog()
+        let started = elapsed.Elapsed
+        try {
+            await Task.WhenAll(work)
+        } catch (error Exception) {
+            let pending = Enumerable.Range(0, work.Length).Where(i -> !work[i].IsCompletedSuccessfully)
+                .Select(i -> (first + i).ToString(CultureInfo.InvariantCulture))
+            let phaseMs = (elapsed.Elapsed - started).TotalMilliseconds.ToString("F0", CultureInfo.InvariantCulture)
+            let totalMs = elapsed.Elapsed.TotalMilliseconds.ToString("F0", CultureInfo.InvariantCulture)
+            let message = "Capacity phase '$phase' did not complete for connection indexes ${string.Join(", ", pending)} " +
+                "after $phaseMs ms of its ${TestLiveness.Watchdog.TotalSeconds} s budget; $admitted of " +
+                "$CapacityConnections connections were admitted before it; $totalMs ms since the fill began."
+            if error is OperationCanceledException { throw TimeoutException(message, error) }
+            throw InvalidOperationException(message, error)
+        }
+    }
+
+    private func KeepConnected(connects []Task[TcpPeer], clients List[TcpPeer]) {
+        for connect in connects {
+            if connect.IsCompletedSuccessfully { clients.Add(connect.Result) }
+            else {
+                // A late connection after a failed phase must not outlive the test.
+                let _ = connect.ContinueWith(_ -> { if connect.IsCompletedSuccessfully { connect.Result.Dispose() } }, TaskScheduler.Default)
+            }
+        }
+    }
+
+    private async func ShutdownAndExitAsync(tcp StdioChild, peer TcpPeer) Task {
+        await AssertShutdownAsync(peer)
+        await tcp.AssertExitAsync(0, "")
     }
 
     @Fact

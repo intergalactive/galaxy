@@ -2,6 +2,7 @@ package Galaxy.Runtime
 
 import Galaxy.Base.IO
 import Galaxy.Base.Strings
+import Galaxy.Base.Tools
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
@@ -32,7 +33,7 @@ internal sealed class FileEffectDriver[TCall, TEdit class, TResult class](paths 
 
     internal async func WriteAsync(call TCall, path string, intention string,
         plan Func[FileEffectText?, FileEffectPlan], token CancellationToken,
-        recordEdit Action[TEdit]? = nil, rewindPostimage Action[string]? = nil,
+        recordEdit Action[TEdit]? = nil, rewind IFileChangeCapture[IWorkspaceFiles]? = nil,
         canOfferSessionApproval bool = false) Task[TResult] {
         let started = clock.GetTimestamp()
         try {
@@ -62,10 +63,19 @@ internal sealed class FileEffectDriver[TCall, TEdit class, TResult class](paths 
                 previewAfter, preview) { return denied }
             let fact = invocation.CreateEdit(resolved.Path, original?.Text, edited.Text)
             let boundary = FileEffectWriteBoundary(onWriteWaitInterrupted)
-            await io.RunAsync(cancellation -> WriteBytesAsync(resolved, original != nil, proposed, boundary, cancellation),
-                token, boundary).ConfigureAwait(false)
+            let capture = await StageAsync(rewind, resolved, token).ConfigureAwait(false)
+            let settle Func[Task, Task]? = if capture == nil { nil } else {
+                work -> SettleAsync(capture, boundary, work, proposed)
+            }
+            try {
+                await io.RunAsync(cancellation -> WriteBytesAsync(resolved, original != nil, proposed, boundary, cancellation),
+                    token, boundary, settle).ConfigureAwait(false)
+            } catch (Exception) when capture != nil && !boundary.Started {
+                // Cancellation before the worker starts leaves nothing to settle; release is idempotent.
+                capture?.ReleaseUnchanged()
+                rethrow
+            }
             recordEdit?.Invoke(fact)
-            rewindPostimage?.Invoke(resolved.Path)
             return invocation.Success(call, ElapsedMs(started), planned.SuccessText, patch, fact)
         } catch (failure FileEffectFailure) {
             return invocation.Failure(call, ElapsedMs(started), failure.Message, failure.TimedOut)
@@ -151,6 +161,26 @@ internal sealed class FileEffectDriver[TCall, TEdit class, TResult class](paths 
         catch (DirectoryNotFoundException) { return nil }
     }
 
+    // Staging runs under the path mutex, after approval and before the write; its faults never change the result.
+    private async func StageAsync(rewind IFileChangeCapture[IWorkspaceFiles]?, path ResolvedFileEffectPath,
+                                  token CancellationToken) Task[IFileCaptureLease?] {
+        if rewind == nil { return nil }
+        try { return await rewind.StageAsync(path.Path, path.Target.Files, token).ConfigureAwait(false) }
+        catch (Exception) { return nil }
+    }
+
+    // Runs once the write worker finishes, in time or late, while the path mutex is still held.
+    private async func SettleAsync(capture IFileCaptureLease, boundary FileEffectWriteBoundary, work Task,
+                                   bytes []uint8) Task {
+        try {
+            if !boundary.Started { capture.ReleaseUnchanged() }
+            else if !work.IsCompletedSuccessfully { capture.Skip("writeFailed") }
+            else { await capture.RecordVerifiedAsync(bytes).ConfigureAwait(false) }
+        } catch (Exception) {
+            capture.Skip("captureFailed")
+        }
+    }
+
     private async func WriteBytesAsync(path ResolvedFileEffectPath, overwrite bool, bytes []uint8,
         boundary FileEffectWriteBoundary, token CancellationToken) Task[bool] {
         boundary.Begin(token)
@@ -168,6 +198,8 @@ internal sealed class FileEffectWriteBoundary(onWaitInterrupted Action?) {
 
     internal func Watch(token CancellationToken) { deadlineOrCaller = token }
 
+    internal prop Started bool -> Volatile.Read(in state) == 1
+
     internal func TryCancel() bool -> Interlocked.CompareExchange(ref state, -1, 0) != 1
     internal func ObserveInterruptedWait() { onWaitInterrupted?.Invoke() }
 
@@ -183,7 +215,7 @@ internal sealed class FileEffectIo(clock TimeProvider, lease FileEffectLease? = 
     private var providerCancellation CancellationTokenSource?
 
     internal async func RunAsync[T](operation Func[CancellationToken, Task[T]], token CancellationToken,
-                                     boundary FileEffectWriteBoundary? = nil) Task[T] {
+                                     boundary FileEffectWriteBoundary? = nil, settle Func[Task, Task]? = nil) Task[T] {
         token.ThrowIfCancellationRequested()
         FinishPending()
         using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(30), clock)
@@ -194,7 +226,9 @@ internal sealed class FileEffectIo(clock TimeProvider, lease FileEffectLease? = 
         // Local open and stat can block before the provider returns a task.
         let cancellation = provider.Token
         let work = Task.Run[T](() -> operation(cancellation), cancellation)
-        pending = work
+        // Settlement extends the pending work, so a transferred lease outlives it.
+        let observed = if settle == nil { work } else { SettleAfterAsync(work, settle) }
+        pending = observed
         try {
             return await work.WaitAsync(waiter.Token).ConfigureAwait(false)
         } catch (OperationCanceledException) when waiter.IsCancellationRequested {
@@ -202,12 +236,18 @@ internal sealed class FileEffectIo(clock TimeProvider, lease FileEffectLease? = 
             if boundary != nil && !boundary.TryCancel() {
                 return await AwaitStartedWriteAsync(work, deadline.Token, boundary).ConfigureAwait(false)
             }
-            pending = Task.WhenAll(work, provider.CancelAsync())
+            pending = Task.WhenAll(observed, provider.CancelAsync())
             if deadline.IsCancellationRequested {
                 throw FileEffectFailure(StringKeys.S08_173, timedOut: true)
             }
             rethrow
         }
+    }
+
+    private async func SettleAfterAsync(work Task, settle Func[Task, Task]) Task {
+        try { await work.ConfigureAwait(false) }
+        catch (Exception) {}
+        await settle(work).ConfigureAwait(false)
     }
 
     private async func AwaitStartedWriteAsync[T](work Task[T], deadline CancellationToken,

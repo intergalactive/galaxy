@@ -2,6 +2,8 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-28
+- **Amended by:** [ADR-0214](0214-rewind-capture-seam.md) records a verified
+  rewind postimage when a timed-out write settles.
 
 ## Context
 
@@ -40,8 +42,12 @@ preservation. The planning component cannot depend on runtime effects.
   cancellation and the injected deadline can stop a write before the
   write-open boundary. After crossing it, neither cancels the provider.
   If the 30-second deadline ends the driver's wait, report a timeout with
-  unknown file state, without recording an edit or rewind postimage. A
-  continuation retains the path lock until the provider settles. An I/O
+  unknown file state, without recording an edit or a speculative rewind
+  postimage. A continuation retains the path lock until the provider settles
+  and its rewind capture completes. Since
+  [ADR-0214](0214-rewind-capture-seam.md), the continuation then records a
+  postimage only if it verifies the bytes as this write's; otherwise it
+  records `skipped`. It never adds a late edit, result or event. An I/O
   failure can leave partial contents; we accept that trade-off rather than
   require atomic replacement, which §11.1 does not require.
 - Plan changes against lossy decoded UTF-16 offsets. Record each invalid

@@ -185,6 +185,9 @@ public class ExecutionBoundaryTests {
             if call.DeclaringType == "Galaxy.Base.IO.ProcessLogFiles" {
                 return owner is "Galaxy.Runtime.Core.ProcessLogging" or "Galaxy.Runtime.Core.ProcessFileLogSink"
             }
+            if call.DeclaringType == "Galaxy.Base.IO.RewindBackupFiles" {
+                return owner == "Galaxy.Runtime.Core.RewindBackupStore"
+            }
             if owner == "Galaxy.Runtime.Core.Providers.NamedProviderRows" && method == "ReadFile" {
                 return (call.DeclaringType == "Galaxy.Base.IO.AtomicFileRead" && call.MethodName == "Capture") ||
                     (call.DeclaringType == "Galaxy.Base.IO.AdvisoryFileLock" && call.MethodName == "Resolve")
@@ -309,7 +312,8 @@ public class ExecutionBoundaryTests {
             case "Galaxy.Base.IO.AtomicFileWriter" or "Galaxy.Base.IO.AtomicFileRead" or
                 "Galaxy.Base.IO.AtomicFileExpectation" or "Galaxy.Base.IO.AdvisoryFileLock" or
                 "Galaxy.Base.IO.UnixAtomicFile" or "Galaxy.Base.IO.WindowsAtomicFile" or "Galaxy.Base.IO.StartupTempDirectory" or
-                "Galaxy.Base.IO.ProcessLogFiles" or "Galaxy.Base.Configuration.PersistenceLayout" or
+                "Galaxy.Base.IO.ProcessLogFiles" or "Galaxy.Base.IO.RewindBackupFiles" or
+                "Galaxy.Base.Configuration.PersistenceLayout" or
                 "Galaxy.Base.Configuration.JsonFileStore": true
             // Host config-source and replay-file validation and pinned reads, before an engine exists.
             // Route these through the host target when startup configuration loading is moved behind the seam.

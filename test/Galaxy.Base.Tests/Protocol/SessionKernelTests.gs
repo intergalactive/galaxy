@@ -6,6 +6,7 @@ import Galaxy.Base.Network
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
+import Galaxy.Base.Tools
 import SessionStartEventBuilder = Galaxy.Contracts.SessionStartEventBuilder
 import SessionEventsJsonContext = Galaxy.Contracts.SessionEventsJsonContext
 import Galaxy.Runtime
@@ -3245,6 +3246,36 @@ public class SessionKernelTests {
         if enabled { Assert.Equal(Path.Combine(engine.SessionStateRoot!!, "local-context"), stateDirectory.GetString()) }
     }
 
+    @Theory
+    @InlineData("\"enableFileChangeTracking\":true,\"infiniteSessions\":true", false, true)
+    @InlineData("\"enableFileChangeTracking\":true,\"infiniteSessions\":true", true, false)
+    @InlineData("\"infiniteSessions\":true", false, false)
+    @InlineData("\"enableFileChangeTracking\":false,\"infiniteSessions\":true", false, false)
+    public async func FileChangeTrackingStartsOnlyForOptedInRootSessions(options string, subagent bool, tracks bool) Task {
+        using let directory = TestTempDirectory("rewind-enablement")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let token = CancellationToken.None
+        let _ = await CreateAsync(connection, "{\"sessionId\":\"rewind-parent\",\"availableTools\":[]}")
+        let body = JsonElement.Parse("{\"sessionId\":\"rewind-session\",\"availableTools\":[],$options}")
+        let _ = await SessionCreate.CreateAsync(connection, body, token,
+            creator: if subagent { engine.FindSession("rewind-parent") } else { nil })
+        let route = engine.FindSession("rewind-session")!!.Route!!
+        Assert.Equal(tracks, route.Rewind.Manager != nil)
+        guard let manager = route.Rewind.Manager else { return }
+        let files = RecordingExecutionTarget()
+        // Nothing is captured before the first root user message starts a turn.
+        Assert.Null(await manager.StageAsync("/work/file", files, token))
+        let _ = await route.Events.EmitAsync("rewind-session", EventEmission("user.message",
+            JsonElement.Parse("{\"content\":\"steer\",\"delivery\":\"steering\"}")), token)
+        Assert.Null(await manager.StageAsync("/work/file", files, token))
+        let _ = await route.Events.EmitAsync("rewind-session", EventEmission("user.message",
+            JsonElement.Parse("{\"content\":\"change it\"}")), token)
+        let lease = Assert.IsAssignableFrom[IFileCaptureLease](await manager.StageAsync("/work/file", files, token))
+        lease.ReleaseUnchanged()
+        Assert.Empty(await manager.ReadSnapshotsAsync(token))
+    }
+
     private async func CreateAsync(connection ConnectionScope, body string) Task[JsonElement] {
         let pending = connection.Dispatch("session.create", JsonElement.Parse(body), nil, CancellationToken.None)
         return await Assert.IsType[NativeResult](pending).Response.WaitAsync(watchdog)
@@ -3987,7 +4018,7 @@ public class SessionKernelTests {
         let fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic
         let groups = typeof(LiveSession).GetFields(fields)
             .Where(field -> field.IsDefined(typeof(SessionStateGroupAttribute), false)).ToArray()
-        Assert.Equal(15, groups.Length)
+        Assert.Equal(16, groups.Length)
         for group in groups {
             Assert.False(String.IsNullOrEmpty(group.GetCustomAttribute[SessionStateGroupAttribute]().Owner))
         }

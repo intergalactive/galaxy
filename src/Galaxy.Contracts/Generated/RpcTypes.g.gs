@@ -3666,43 +3666,48 @@ public partial class SessionCreateParams {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableOnDeviceMcpRegistry bool?
 
-    @JsonPropertyName("requestPermission")
+    @JsonPropertyName("enableFileChangeTracking")
     @JsonPropertyOrder(49)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop EnableFileChangeTracking bool?
+
+    @JsonPropertyName("requestPermission")
+    @JsonPropertyOrder(50)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestPermission bool?
 
     @JsonPropertyName("requestUserInput")
-    @JsonPropertyOrder(50)
+    @JsonPropertyOrder(51)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestUserInput bool?
 
     @JsonPropertyName("requestElicitation")
-    @JsonPropertyOrder(51)
+    @JsonPropertyOrder(52)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestElicitation bool?
 
     @JsonPropertyName("requestExitPlanMode")
-    @JsonPropertyOrder(52)
+    @JsonPropertyOrder(53)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestExitPlanMode bool?
 
     @JsonPropertyName("requestShellAuthentication")
-    @JsonPropertyOrder(53)
+    @JsonPropertyOrder(54)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestShellAuthentication bool?
 
     @JsonPropertyName("requestCanvasRenderer")
-    @JsonPropertyOrder(54)
+    @JsonPropertyOrder(55)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop RequestCanvasRenderer bool?
 
     @JsonPropertyName("sessionCapabilities")
-    @JsonPropertyOrder(55)
+    @JsonPropertyOrder(56)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SessionCapabilities List[string]?
 
     @JsonPropertyName("trustWorkingDirectory")
-    @JsonPropertyOrder(56)
+    @JsonPropertyOrder(57)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop TrustWorkingDirectory bool?
 
@@ -3756,6 +3761,7 @@ public partial class SessionCreateParams {
         EnableHostGitOperations = nil
         McpOAuthTokenStorage = nil
         EnableOnDeviceMcpRegistry = nil
+        EnableFileChangeTracking = nil
         RequestPermission = nil
         RequestUserInput = nil
         RequestElicitation = nil

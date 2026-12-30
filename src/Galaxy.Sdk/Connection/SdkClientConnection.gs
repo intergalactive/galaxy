@@ -36,6 +36,8 @@ internal class SdkClientConnection {
     internal prop RpcClosed bool -> rpc?.Termination.IsCompleted != false
     internal let Exit Task[SdkObservedExit]
     internal prop StderrBytesAtEof int64? -> stderr?.BytesAtEof
+    // Use the claimed close, not Termination: a write loss publishes Termination only after the
+    // lifecycle recorder, which waits for a readiness fence that holds the lifecycle lock.
     internal prop StartupInterrupted bool -> ProbeStartupExit() != nil || startupProbeFailure != nil || Exit.IsCompleted || Rpc.ClosedError != nil
     internal prop HasLiveChild bool -> child != nil && !HasExited
     internal prop HasExited bool {

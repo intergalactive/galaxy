@@ -22,9 +22,9 @@ internal data class ShellOutputChunk(ShellId string, ExecutionId int64, Text str
             .WithStream(if Stream == ShellStream.Stderr { "stderr" } else { "stdout" })
 }
 
-// Output capture for one execution. Chunks are redacted before they are buffered, logged or
-// delivered, and are delivered in sequence order under the capture lock, so a sink must not block.
-// Each stream retains possible secret prefixes across both line and size boundaries.
+// Each stream retains possible secret prefixes across line and size boundaries. The merged
+// buffer and log have a separate pass because concatenation can form a new match.
+// Live chunks are delivered in sequence under the capture lock, so a sink must not block.
 internal sealed class ShellOutputCapture {
     internal const MaxLine int32 = 65536
     internal const TailLength int32 = 1024
@@ -34,6 +34,7 @@ internal sealed class ShellOutputCapture {
     private let gate object = Object()
     private let decoders []ShellLineDecoder
     private let carries []ShellRedactionCarry? = [2]ShellRedactionCarry?
+    private let mergedCarry ShellRedactionCarry?
     private let heldLines []StringBuilder = []StringBuilder{StringBuilder(), StringBuilder()}
     private let recentBodies []StringBuilder = []StringBuilder{StringBuilder(), StringBuilder()}
     private let merged StringBuilder = StringBuilder()
@@ -52,6 +53,7 @@ internal sealed class ShellOutputCapture {
         this.shellId = shellId
         this.executionId = executionId
         this.redaction = redaction
+        mergedCarry = if redaction == nil { nil } else { ShellRedactionCarry(redaction) }
         this.sink = sink
         this.log = log
         decoders = []ShellLineDecoder{ShellLineDecoder(ShellStream.Stdout), ShellLineDecoder(ShellStream.Stderr)}
@@ -97,6 +99,7 @@ internal sealed class ShellOutputCapture {
                 decoder.Feed(Array.Empty[uint8](), 0, true, (text, line) -> Commit(decoder.Stream, text, line))
                 FinishCarry(decoder.Stream, truncated)
             }
+            if let carry = mergedCarry { AppendMerged(carry.Finish(truncated)) }
             closed = true
             if let writer = log {
                 log = nil
@@ -156,18 +159,11 @@ internal sealed class ShellOutputCapture {
 
     private func Deliver(stream ShellStream, safe string) {
         if safe.Length == 0 { return }
-        let _ = merged.Append(safe)
+        AppendMerged(mergedCarry?.Write(safe) ?? safe)
         let body = recentBodies[int32(stream)]
         for ch in safe {
             if ch == '\n' { RememberLine(body) }
             else if body.Length < RecentLineLength { let _ = body.Append(ch) }
-        }
-        if let writer = log {
-            try { writer.Write(safe) }
-            catch (IOException) {
-                log = nil
-                try { writer.Dispose() } catch (IOException) { }
-            }
         }
         var start = 0
         var offset = 0
@@ -191,6 +187,18 @@ internal sealed class ShellOutputCapture {
             }
         }
         if start < safe.Length { Publish(stream, safe.Substring(start)) }
+    }
+
+    private func AppendMerged(safe string) {
+        if safe.Length == 0 { return }
+        let _ = merged.Append(safe)
+        if let writer = log {
+            try { writer.Write(safe) }
+            catch (IOException) {
+                log = nil
+                try { writer.Dispose() } catch (IOException) { }
+            }
+        }
     }
 
     private func Publish(stream ShellStream, text string) {

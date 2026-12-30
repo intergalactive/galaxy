@@ -447,8 +447,40 @@ public class ShellEnvironmentTests {
         }
         let strictUtf8 = UTF8Encoding(false, true)
         for chunk in chunks { Assert.True(strictUtf8.GetByteCount(chunk.Text) <= ShellOutputCapture.MaxLine) }
-        Assert.Equal(output, string.Concat(Texts(chunks)))
+        let live = string.Concat(Texts(chunks))
+        if truncate { Assert.StartsWith(output, live, StringComparison.Ordinal) }
+        else { Assert.Equal(output, live) }
         Assert.Equal(output, log.ToString())
+    }
+
+    @Theory
+    @InlineData(true, false)
+    @InlineData(false, false)
+    @InlineData(true, true)
+    public func MatchesFormedOnlyByMergingStreamsAreRedactedBeforeBufferingAndLogging(registered bool, truncate bool) {
+        let prefix = if registered { "synthetic-merge-" } else { "ghp" }
+        let suffix = if registered { "secret-canary" } else { "_" + "".PadLeft(36, 'X') }
+        let filter = RedactionFilter(TimeProvider.System)
+        using let lease = if registered { filter.Register(prefix + suffix) } else { nil }
+        let live = List[ShellOutputChunk]()
+        using let log = StringWriter()
+        let capture = ShellOutputCapture("1", 1, filter, (chunk ShellOutputChunk) -> live.Add(chunk), log)
+        let head = Encoding.UTF8.GetBytes(prefix)
+        capture.Write(ShellStream.Stdout, head, head.Length)
+        capture.Complete(ShellStream.Stdout)
+        Assert.Equal(prefix, Assert.Single(live).Text)
+        Assert.Empty(capture.Output)
+        Assert.Empty(log.ToString())
+        if !truncate {
+            let tail = Encoding.UTF8.GetBytes(suffix + "\n")
+            capture.Write(ShellStream.Stderr, tail, tail.Length)
+            Assert.Equal([]string{prefix, suffix + "\n"}, Texts(live))
+        }
+        capture.Close(truncated: truncate)
+        let expected = if truncate { "" } else { RedactionFilter.Marker + "\n" }
+        Assert.Equal(expected, capture.Output)
+        Assert.Equal(expected, capture.Tail)
+        Assert.Equal(expected, log.ToString())
     }
 
     @OsFact(TestOs.Unix, "Uses the native Bash executable.")

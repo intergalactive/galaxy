@@ -57,10 +57,13 @@ The login overlay and askpass variables come later.
   and runs token-pattern matching in the same streaming pass. It holds
   unresolved matches across reads and size commits, including registered
   matches that span line endings. EOF flushes the redactor; a drain cutoff
-  discards any still-ambiguous suffix instead. Redacted chunks are appended
-  to the in-memory buffer, the log file and the recent-line ring, and passed
-  to the chunk sink. A chunk that redacts to nothing is not emitted. The
-  sequence number is assigned under the capture lock, so it is
+  discards any still-ambiguous suffix instead. The live chunk sink and
+  recent-line ring use the per-stream redaction. A second streaming pass
+  scans the merged text before it reaches the in-memory buffer or log,
+  so joining chunks from different streams cannot reconstruct a secret.
+  That pass finishes only after both streams are processed and discards
+  unresolved matches at cutoff. A chunk that redacts to nothing is not
+  emitted. The sequence number is assigned under the capture lock, so it is
   monotonic across stdout and stderr. The status tail is the last 1,024
   characters of the buffer.
 - **Drain.** After exit, alongside tree termination, the readers get a 500 ms

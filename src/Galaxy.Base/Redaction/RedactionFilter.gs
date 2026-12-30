@@ -48,6 +48,11 @@ public class RedactionFilter {
             forms.Add(ClientForm(value, 2 * owner))
             forms.Add(ClientForm(Convert.ToBase64String(Encoding.UTF8.GetBytes(value)), 2 * owner + 1))
         }
+
+        internal func AddNormalizedForm(index PrefixIndex) {
+            let normalized = NormalizeShellLineEndings(value)
+            if normalized != value { index.AddLiteral(normalized) }
+        }
     }
 
     // A stale lease can only remove its own entry, never a later registration
@@ -77,6 +82,7 @@ public class RedactionFilter {
     private var nextExpiry DateTimeOffset? = nil
     private var clientIndex ClientMatcher = ClientMatcher([]ClientShard{}, 0, 0)
     private var rotatingIndex PrefixIndex? = nil
+    private var shellIndex PrefixIndex? = nil
     private var rotationVersion int64 = 0
 
     public init(clock TimeProvider) {
@@ -142,6 +148,7 @@ public class RedactionFilter {
             }
             if pending.Count != 0 {
                 clients.AddRange(pending)
+                shellIndex = nil
             }
             return true
         }
@@ -183,6 +190,13 @@ public class RedactionFilter {
     public func CreateStream(writer TextWriter) StreamingRedactor {
         ArgumentNullException.ThrowIfNull(writer)
         return StreamingRedactor(this, writer)
+    }
+
+    internal func CreateRegisteredShellStream(writer TextWriter) StreamingRedactor ->
+        StreamingRedactor(this, writer, registeredOnly: true, normalizeShellLines: true)
+
+    shared {
+        internal func NormalizeShellLineEndings(value string) string -> value.Replace("\r\n", "\n").Replace('\r', '\n')
     }
 
     private func Add(key RotationKey?, value string, expiry DateTimeOffset?) IDisposable {
@@ -269,23 +283,29 @@ public class RedactionFilter {
 
     private func InvalidateRotation() {
         rotatingIndex = nil
+        shellIndex = nil
         rotationVersion++
     }
 
-    private func Cached() MatcherSnapshot? {
+    private func Cached(normalizeShellLines bool) MatcherSnapshot? {
         lock gate {
             Prune(clock.GetUtcNow())
-            if clientIndex.Count == clients.Count && rotatingIndex != nil {
-                return MatcherSnapshot(clientIndex, rotatingIndex!!, rotationVersion)
+            let index = if normalizeShellLines { shellIndex } else { rotatingIndex }
+            if clientIndex.Count == clients.Count && index != nil {
+                return MatcherSnapshot(clientIndex, index, rotationVersion)
             }
             return nil
         }
     }
 
-    private func Build(entries IEnumerable[Entry]) PrefixIndex {
+    private func Build(entries IEnumerable[Entry], clientValues []Entry, normalizeShellLines bool) PrefixIndex {
         let index = PrefixIndex()
         for entry in entries {
             entry.Compile(index)
+            if normalizeShellLines { entry.AddNormalizedForm(index) }
+        }
+        if normalizeShellLines {
+            for client in clientValues { client.AddNormalizedForm(index) }
         }
         index.Build()
         return index
@@ -326,8 +346,8 @@ public class RedactionFilter {
         return ClientMatcher(shards.ToArray(), values.Length, longest)
     }
 
-    internal func Snapshot() MatcherSnapshot {
-        if let current = Cached() {
+    internal func Snapshot(normalizeShellLines bool = false) MatcherSnapshot {
+        if let current = Cached(normalizeShellLines) {
             return current
         }
         // Serialize builders, not updates. Both source sets are captured
@@ -342,10 +362,10 @@ public class RedactionFilter {
             lock gate {
                 Prune(clock.GetUtcNow())
                 client = clientIndex
-                rotating = rotatingIndex
+                rotating = if normalizeShellLines { shellIndex } else { rotatingIndex }
                 clientCount = clients.Count
                 version = rotationVersion
-                if client.Count != clientCount {
+                if client.Count != clientCount || (normalizeShellLines && rotating == nil) {
                     clientEntries = clients.ToArray()
                 }
                 if rotating == nil {
@@ -356,14 +376,15 @@ public class RedactionFilter {
                 client = BuildClients(client, clientEntries)
             }
             if rotating == nil {
-                rotating = Build(rotatingEntries!!)
+                rotating = Build(rotatingEntries!!, clientEntries, normalizeShellLines)
             }
             lock gate {
                 // This append-only prefix remains valid even when newer
                 // entries were added while it was compiling.
                 clientIndex = client
                 if rotationVersion == version {
-                    rotatingIndex = rotating
+                    if !normalizeShellLines { rotatingIndex = rotating }
+                    else if clients.Count == clientCount { shellIndex = rotating }
                 }
             }
             return MatcherSnapshot(client, rotating, version)

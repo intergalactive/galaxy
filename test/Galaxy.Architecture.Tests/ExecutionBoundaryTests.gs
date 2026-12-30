@@ -183,7 +183,8 @@ public class ExecutionBoundaryTests {
                      (method == "InspectAsync" && call.MethodName == "Read" && call.FullKey().Contains("(Microsoft.Win32.SafeHandles.SafeFileHandle)")))
             }
             if call.DeclaringType == "Galaxy.Base.IO.ProcessLogFiles" {
-                return owner is "Galaxy.Runtime.Core.ProcessLogging" or "Galaxy.Runtime.Core.ProcessFileLogSink"
+                return (owner is "Galaxy.Runtime.Core.ProcessLogging" or "Galaxy.Runtime.Core.ProcessFileLogSink") ||
+                    (owner == "Galaxy.Runtime.Core.ShellManager" && method == "OpenLog" && call.MethodName == "EnsureDirectory")
             }
             if call.DeclaringType == "Galaxy.Base.IO.RewindBackupFiles" {
                 return owner == "Galaxy.Runtime.Core.RewindBackupStore"
@@ -199,6 +200,15 @@ public class ExecutionBoundaryTests {
             }
             if owner == "Galaxy.Runtime.Core.ShellResolver" && method == "IsExecutable" {
                 return call.DeclaringType == "System.IO.File" && call.MethodName == "Exists"
+            }
+            // Runtime-host paths, not workspace files: the bundled rg directory and the session's shell logs.
+            if owner == "Galaxy.Runtime.Core.ShellEnvironment" && method == "ExistingRipgrepDirectory" {
+                return call.DeclaringType == "System.IO.Directory" && call.MethodName == "Exists"
+            }
+            if owner == "Galaxy.Runtime.Core.ShellManager" && method == "OpenLog" {
+                return ((call.DeclaringType == "System.IO.FileStream" || call.DeclaringType == "System.IO.StreamWriter") &&
+                    call.MethodName == ".ctor") ||
+                    (call.DeclaringType == "Galaxy.Base.IO.ProcessLogDirectory" && call.MethodName is (".ctor" or "Open"))
             }
             return (owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" && call.DeclaringType.StartsWith("System.IO.")) ||
                 (owner == "Galaxy.Runtime.Core.LocalExecutionTarget" && method == "SpawnAsync" &&

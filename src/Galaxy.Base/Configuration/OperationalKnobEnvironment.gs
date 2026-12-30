@@ -1,6 +1,7 @@
 package Galaxy.Base.Configuration
 
 import System
+import System.Collections
 import System.Runtime.InteropServices
 
 internal shared class OperationalKnobEnvironment {
@@ -23,6 +24,9 @@ internal shared class OperationalKnobEnvironment {
         let _ = EnvironmentKnobRegistry.GetDefinition(name)
         return Environment.GetEnvironmentVariable(name)
     }
+
+    // The live process environment for agent shells; callers filter it (08 §10.4).
+    internal func ReadChildEnvironment() IDictionary -> Environment.GetEnvironmentVariables()
 
     internal func TakeConnectionToken() string? {
         let name = ConnectionTokenName

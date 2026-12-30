@@ -103,6 +103,7 @@ public partial class GalaxyClient : IAsyncDisposable {
         this.beforeStopCommit = beforeStopCommit
         this.beforeRecordWriteLoss = beforeRecordWriteLoss
         this.registrations = registrations ?? Array.Empty[SdkConnectionRegistration]()
+        Rpc = ServerRpcProxy(SdkContractTransport(() -> ActiveRpc(nil)))
     }
 
     public func StartAsync(cancellationToken CancellationToken = default(CancellationToken)) Task {
@@ -556,6 +557,7 @@ public partial class GalaxyClient : IAsyncDisposable {
                 }
                 return
             }
+            if method == "session.lifecycle" { RouteLifecycleLocked(parameters) }
             notify?.Invoke(method, parameters)
         }
     }
@@ -564,7 +566,8 @@ public partial class GalaxyClient : IAsyncDisposable {
         lock gate {
             let rpc = ActiveRpc(nil)
             if sessions.ContainsKey(id) { throw InvalidOperationException("The SDK session is already registered.") }
-            let session = GalaxySession(id, sessionEventLog, detach, rpc: rpc, callFeature: FeatureCall())
+            let session = GalaxySession(id, sessionEventLog, detach, rpc: rpc, callFeature: FeatureCall(),
+                release: ReleaseSession)
             sessions.Add(id, session)
             return session
         }

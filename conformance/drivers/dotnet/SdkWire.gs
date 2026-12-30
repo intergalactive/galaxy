@@ -31,6 +31,7 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         driver.Errors.Register[GalaxyStartupException]("startupFailed")
         driver.Errors.Register[GalaxyRpcException]("rpcError", error -> error.Code, nil)
         driver.Errors.Register[GalaxyProtocolException]("disconnected")
+        driver.Errors.Register[SessionDisconnectedException]("disconnected")
         driver.Ops.Register("client.new", (args, token) -> NewAsync(driver, args, token))
         driver.Ops.Register("client.createSession", (args, token) -> CreateSessionAsync(driver, args, token))
         driver.Ops.Register("defineTool", (args, _) -> Task.FromResult(SdkToolDeclarations.Describe(DefineTool(driver, args))))

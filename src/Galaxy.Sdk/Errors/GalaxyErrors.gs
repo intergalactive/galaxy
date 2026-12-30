@@ -59,6 +59,10 @@ public class GalaxySessionException : GalaxyError {
     }
 }
 
+public class SessionDisconnectedException : GalaxyError {
+    public init() : base(SdkErrorMessages.SessionDisconnected()) { }
+}
+
 public class FeatureUnavailableException : GalaxyError {
     public prop Feature string { get; }
 

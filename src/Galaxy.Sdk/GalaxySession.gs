@@ -7,6 +7,7 @@ import System.Collections.Generic
 import System.Diagnostics
 import System.Diagnostics.CodeAnalysis
 import System.Text.Json
+import System.Text.Json.Serialization.Metadata
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -15,6 +16,7 @@ public class GalaxySession {
     private let gate object = Object()
     private let eventLog SdkSessionEventLog?
     private let detach Func[CancellationToken, Task]?
+    private let release Action[GalaxySession]?
     private let rpc SdkRpcRequests?
     private let subscriberQueue Channel[SessionDelivery] =
         Channel.CreateUnbounded[SessionDelivery](UnboundedChannelOptions{SingleReader: true})
@@ -32,6 +34,8 @@ public class GalaxySession {
     private var toolBroadcasts bool
 
     public let Id string
+    // Generated session-scope methods bound to this session; each call fails with S16-027 once it is disconnected.
+    public let Rpc SessionRpcProxy
     public prop Capabilities JsonElement? -> OptionalResult(ReadCreation()?.Capabilities)
     public prop SessionDirectory string? -> ReadCreation()?.SessionDirectory
     public prop PermissionModeResult JsonElement? -> OptionalResult(ReadCreation()?.PermissionModeResult)
@@ -50,8 +54,10 @@ public class GalaxySession {
     internal init(id string, eventLog SdkSessionEventLog?, detach Func[CancellationToken, Task]?,
                   onUserInputRequest Func[JsonElement?, CancellationToken, Task[JsonElement]]? = nil,
                   rpc SdkRpcRequests? = nil,
-                  callFeature Func[string, string, JsonElement?, int32, CancellationToken, Task[JsonElement]]? = nil) {
+                  callFeature Func[string, string, JsonElement?, int32, CancellationToken, Task[JsonElement]]? = nil,
+                  release Action[GalaxySession]? = nil) {
         Id = id
+        this.release = release
         this.eventLog = eventLog
         this.detach = detach
         this.rpc = rpc
@@ -61,6 +67,7 @@ public class GalaxySession {
         tools = SdkSessionTools(id, rpc, callFeature, eventLog, invocationStop.Token,
             () -> Interlocked.CompareExchange(ref disconnected, 0, 0) != 0)
         StopSession = StopAdapter(this)
+        Rpc = SessionRpcProxy(SdkContractTransport(RequireRpc), id)
         SdkClientConnection.Observe(ConsumeAsync())
     }
 
@@ -73,10 +80,67 @@ public class GalaxySession {
 
     public func SendAsync(options MessageOptions, cancellationToken CancellationToken = default(CancellationToken)) Task[string] {
         let parameters = SdkMessageSend.Parameters(Id, options)
-        if rpc == nil || Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 {
-            throw InvalidOperationException("The SDK session is disconnected.")
+        return SdkMessageSend.SendAsync(RequireRpc(), parameters, cancellationToken)
+    }
+
+    public func AbortAsync(cancellationToken CancellationToken = default(CancellationToken)) Task[SessionAbortResult] ->
+        CallSessionAsync("session.abort",
+            JsonSerializer.SerializeToElement(SessionAbortParams{SessionId: Id}, RpcJsonContext.Default.SessionAbortParams),
+            RpcJsonContext.Default.SessionAbortResult, cancellationToken)
+
+    // The persisted event history, through session.getMessages.
+    public async func GetEventsAsync(cancellationToken CancellationToken = default(CancellationToken)) Task[IReadOnlyList[SessionEvent]] {
+        let result = await CallSessionAsync("session.getMessages",
+            JsonSerializer.SerializeToElement(SessionGetMessagesParams{SessionId: Id}, RpcJsonContext.Default.SessionGetMessagesParams),
+            RpcJsonContext.Default.SessionGetMessagesResult, cancellationToken).ConfigureAwait(false)
+        guard let events = result.Events else { return Array.Empty[SessionEvent]() }
+        return events.AsReadOnly()
+    }
+
+    // Experimental like session.log. Returns the id of the timeline event.
+    @Experimental("GALAXY0001")
+    public async func LogAsync(message string, options SessionLogOptions? = nil,
+                               cancellationToken CancellationToken = default(CancellationToken)) Task[string] {
+        if message == nil { throw ArgumentNullException(nameof(message)) }
+        let parameters = SessionLogParams{
+            SessionId: Id, Message: message, Level: SdkSessionMetadata.LogLevel(options?.Level), Ephemeral: options?.Ephemeral
         }
-        return SdkMessageSend.SendAsync(rpc, parameters, cancellationToken)
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SessionLogParams)
+        guard let call = callFeature else { throw SessionDisconnectedException() }
+        let _ = RequireRpc()
+        let reply = await call.Invoke("session", "session.log", payload, SdkTimeouts.SendAndWaitMilliseconds, cancellationToken)
+            .ConfigureAwait(false)
+        let result = reply.Deserialize(RpcJsonContext.Default.SessionLogResult) ??
+            throw GalaxyProtocolException("The session.log response was null.")
+        return result.EventId
+    }
+
+    // Sends session.detach, once more if the runtime answers success: false. The object is dead only after a success,
+    // so a caller can retry a failed disconnect.
+    public async func DisconnectAsync(closeIfIdle bool? = nil, cancellationToken CancellationToken = default(CancellationToken)) Task {
+        let payload = JsonSerializer.SerializeToElement(SessionDetachParams{SessionId: Id, CloseIfIdle: closeIfIdle},
+            RpcJsonContext.Default.SessionDetachParams)
+        var result = await DetachAsync(payload, cancellationToken).ConfigureAwait(false)
+        if !result.Success { result = await DetachAsync(payload, cancellationToken).ConfigureAwait(false) }
+        if !result.Success {
+            throw GalaxyError(if string.IsNullOrEmpty(result.Error) { "The session.detach request did not succeed." } else { result.Error!! })
+        }
+        release?.Invoke(this)
+        MarkDisconnected()
+    }
+
+    private func DetachAsync(payload JsonElement, token CancellationToken) Task[SessionDetachResult] ->
+        CallSessionAsync("session.detach", payload, RpcJsonContext.Default.SessionDetachResult, token)
+
+    private async func CallSessionAsync[T class](method string, parameters JsonElement, type JsonTypeInfo[T],
+                                                 token CancellationToken) Task[T] {
+        let reply = await RequireRpc().CallAsync(method, parameters, token).ConfigureAwait(false)
+        return reply.Deserialize(type) ?? throw GalaxyProtocolException("The $method response was null.")
+    }
+
+    private func RequireRpc() SdkRpcRequests {
+        if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 { throw SessionDisconnectedException() }
+        return rpc ?? throw SessionDisconnectedException()
     }
 
     public func On[T SessionEvent](handler Action[T]) IDisposable {
@@ -113,9 +177,9 @@ public class GalaxySession {
             RpcJsonContext.Default.SessionToolsSetParams)
         await setToolsGate.WaitAsync(cancellationToken).ConfigureAwait(false)
         try {
-            guard let call = callFeature else { throw InvalidOperationException("The SDK session is disconnected.") }
+            guard let call = callFeature else { throw SessionDisconnectedException() }
             if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 {
-                throw InvalidOperationException("The SDK session is disconnected.")
+                throw SessionDisconnectedException()
             }
             if handlers.Count != 0 { RegisterToolBroadcasts() }
             this.tools.BeginSet(handlers)
@@ -249,7 +313,7 @@ public class GalaxySession {
     }
 
     private func RequireConnected() {
-        if disconnected != 0 { throw InvalidOperationException("The SDK session is disconnected.") }
+        if disconnected != 0 { throw SessionDisconnectedException() }
     }
 
     private func RemoveSubscriber(subscriber SessionSubscription) {

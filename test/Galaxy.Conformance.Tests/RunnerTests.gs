@@ -821,6 +821,69 @@ public class RunnerTests {
         }
     }
 
+    @Fact
+    public async func ExitAfterFinalReplyWithHeldStdoutIsNotIncompleteOutput() Task {
+        using let directory = TestTempDirectory("conformance-peer-held-stdout-reply")
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let clock = DrainObservingClock()
+        let runner = ScenarioRunner("dotnet", clock)
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let ready = directory.ChildPath("ready")
+        let gate = directory.ChildPath("exit")
+        let hold = "\"holdStdout\":${JsonSerializer.Serialize(ready)},\"exitGate\":${JsonSerializer.Serialize(gate)}"
+        let scenario = SuiteJson.Parse("{\"id\":\"grace-held-reply\",\"title\":\"descendant holds stdout after the final reply\"," +
+            "\"tier\":\"wire\",\"steps\":[{\"op\":\"client.ping\",\"id\":\"last\",\"args\":{\"echo\":7,\"exitWithReply\":true,$hold}," +
+            "\"expect\":{\"result\":7}}],\"peer\":[{\"wait\":{\"step\":\"last\"}}]}")
+        using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
+        let log = PeerResultLog(peer.VerdictsDirectory)
+        await log.WriteStartedAsync(0)
+        let releaseRead = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let shutdownRead = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let advanced = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var reads = 0
+        let start = clock.GetTimestamp()
+        // Keep the post-termination drain timer behind the clock advance below.
+        let driver = DriverProcess(child, clock, grace -> TerminateAfterAsync(advanced.Task, child, grace, watchdog.Token),
+            waitForExit: token -> ObserveBeforeExitAsync(child, ready, gate, token),
+            beforeTerminate: () -> runner.AwaitPeerCompletionAsync(start, watchdog.Token, token -> WaitForFinalStepAsync(peer, log, token)),
+            beforeRead: token -> {
+                // The second read is Execution's shutdown drain, after it published peer EOF and stopped the driver.
+                if Interlocked.Increment(ref reads) == 1 {
+                    return releaseRead.Task.WaitAsync(token)
+                }
+                let _ = shutdownRead.TrySetResult()
+                return Task.CompletedTask
+            })
+        let retained = RetainedDrivers()
+        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
+        try {
+            await clock.DrainArmed.Task.WaitAsync(watchdog.Token)
+            releaseRead.SetResult()
+            await shutdownRead.Task.WaitAsync(watchdog.Token)
+            clock.Inner.Advance(TimeSpan.FromSeconds(5))
+            advanced.SetResult()
+            let result = await run.WaitAsync(watchdog.Token)
+            Assert.Null(result.Error)
+            Assert.Null(result.Failure)
+            let lines = File.ReadAllLines(peer.StateFilePath)
+            Assert.Equal(2, lines.Length)
+            Assert.Equal("last", SuiteJson.Text(SuiteJson.Parse(lines[0]), "step"))
+            Assert.Equal("{\"eof\":true}", lines[1])
+            AssertTreeExited(ready)
+        } finally {
+            let _ = releaseRead.TrySetResult()
+            let _ = advanced.TrySetResult()
+            watchdog.Cancel()
+            let _ = await run
+            await retained.FinishAsync()
+        }
+    }
+
+    private async func TerminateAfterAsync(advanced Task, child ProcessContainment, grace TimeSpan, token CancellationToken) Task {
+        await advanced.WaitAsync(token)
+        await child.TerminateAsync(grace)
+    }
+
     private class DrainObservingClock : TimeProvider {
         internal let Inner ManualTimeProvider = ManualTimeProvider()
         internal let DrainArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

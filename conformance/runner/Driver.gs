@@ -323,15 +323,16 @@ public class DriverProcess : IDriver, IAsyncDisposable {
 
     // A descendant can hold stdout open after the root exits. End the observations
     // (queued replies stay readable) so Execution can publish peer EOF during the grace.
+    // Stopping ends the wait: Execution has already published peer EOF, and the
+    // post-termination drain decides whether output is complete.
     private async func DrainAfterEarlyExitAsync(code int32?) Task[string?] {
-        let drain = await DrainResultAsync(child.DrainOutputAsync(stdout, Task.CompletedTask, TimeSpan.FromSeconds(5), clock))
+        let output = stdout.WaitAsync(stop.Token)
+        let detail = await DrainResultAsync(child.DrainOutputAsync(output, Task.CompletedTask, TimeSpan.FromSeconds(5), clock))
             .ConfigureAwait(false)
-        if let detail = drain {
-            if observations.Writer.TryComplete(IOException(Combine(ExitFailure(code), detail)!!)) {
-                return detail
-            }
+        if detail == nil || stop.IsCancellationRequested {
+            return nil
         }
-        return nil
+        return if observations.Writer.TryComplete(IOException(Combine(ExitFailure(code), detail)!!)) { detail } else { nil }
     }
 
     private async func AwaitPeerGraceAsync(grace Func[Task]) Task {

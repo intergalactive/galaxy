@@ -131,9 +131,11 @@ public class ScenarioRunner {
         return await RunDriverAsync(child, scenario, dataDirectory, start, retained, token, session)
     }
 
+    private func PeerDeadline(start int64) int64 -> start + clock.TimestampFrequency * Execution.BudgetSeconds
+
     internal func AwaitPeerCompletionAsync(start int64, token CancellationToken,
                                           hasLiveProcesses Func[CancellationToken, Task[bool]]) Task {
-        let cutoff = start + clock.TimestampFrequency * Execution.BudgetSeconds
+        let cutoff = PeerDeadline(start)
         let remaining = clock.GetElapsedTime(clock.GetTimestamp(), cutoff)
         if remaining <= TimeSpan.Zero {
             return Task.CompletedTask
@@ -179,6 +181,17 @@ public class ScenarioRunner {
     internal async func RunDriverAsync(child DriverProcess, scenario JsonElement, dataDirectory string, start int64,
                                        retained RetainedDrivers, token CancellationToken,
                                        peerSession PeerRunSession? = nil) Task[ScenarioResult] {
+        try {
+            peerSession?.StartVerdictObservation(clock, PeerDeadline(start))
+            return await RunAndVerifyAsync(child, scenario, dataDirectory, start, retained, token, peerSession)
+        } finally {
+            peerSession?.StopVerdictObservation()
+        }
+    }
+
+    private async func RunAndVerifyAsync(child DriverProcess, scenario JsonElement, dataDirectory string, start int64,
+                                        retained RetainedDrivers, token CancellationToken,
+                                        peerSession PeerRunSession?) Task[ScenarioResult] {
         let id = SuiteJson.Text(scenario, "id")
         let title = SuiteJson.Text(scenario, "title")
         let result = await ContainedResultAsync(RunContainedAsync(scenario, child, dataDirectory, start, token, peerSession), id, title)

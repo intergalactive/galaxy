@@ -32,6 +32,12 @@ public class PeerRunSession : IDisposable {
     private var disposed int32 = 0
     private var outcomesEnded bool = false
 
+    private let observationGate Object = Object()
+    private let firstObserved Dictionary[(string, string), int64] = Dictionary[(string, string), int64]()
+    private var observationClock TimeProvider? = nil
+    private var observationCutoff int64 = 0L
+    private var observationTimer ITimer? = nil
+
     shared {
         public func ScenarioRequiresPeer(scenario JsonElement) bool {
             if !scenario.TryGetProperty("tier", out let tierEl) || tierEl.ValueKind != JsonValueKind.String || tierEl.GetString() != "wire" {
@@ -137,6 +143,71 @@ public class PeerRunSession : IDisposable {
         }
     }
 
+    internal func StartVerdictObservation(clock TimeProvider, cutoff int64) {
+        lock observationGate {
+            if observationClock != nil || Volatile.Read(in disposed) != 0 {
+                return
+            }
+            observationClock = clock
+            observationCutoff = cutoff
+            observationTimer = clock.CreateTimer(_ -> PollVerdicts(), nil, TimeSpan.FromMilliseconds(25), Timeout.InfiniteTimeSpan)
+        }
+    }
+
+    private func PollVerdicts() {
+        lock observationGate {
+            if observationTimer == nil || Volatile.Read(in disposed) != 0 {
+                return
+            }
+            ObserveVerdictsLocked()
+            // Rearm after the scan so slow file reads cannot queue overlapping polls.
+            let _ = observationTimer!!.Change(TimeSpan.FromMilliseconds(25), Timeout.InfiniteTimeSpan)
+        }
+    }
+
+    internal func StopVerdictObservation() {
+        lock observationGate {
+            observationTimer?.Dispose()
+            observationTimer = nil
+        }
+    }
+
+    private func ObserveVerdictsLocked() {
+        var files []string
+        try {
+            files = Directory.GetFiles(VerdictsDirectory, "*.verdict.json")
+        } catch (IOException) {
+            return
+        } catch (UnauthorizedAccessException) {
+            return
+        }
+        for file in files {
+            try {
+                if let line = ReadVerdictLine(file) {
+                    if !firstObserved.ContainsKey((file, line)) && IsTerminalVerdict(line) {
+                        let _ = RecordObservationLocked(file, line)
+                    }
+                }
+            } catch (IOException) {
+            } catch (UnauthorizedAccessException) {
+            } catch (DecoderFallbackException) {
+            }
+        }
+    }
+
+    private func RecordObservationLocked(file string, line string) bool {
+        if let clock = observationClock {
+            let key = (file, line)
+            if firstObserved.TryGetValue(key, out let observed) {
+                return observed > observationCutoff
+            }
+            let now = clock.GetTimestamp()
+            firstObserved.Add(key, now)
+            return now > observationCutoff
+        }
+        return false
+    }
+
     internal func Verify(hadDriverError bool) string? {
         let started = Dictionary[int32, bool]()
         let completed = Dictionary[int32, bool]()
@@ -193,17 +264,25 @@ public class PeerRunSession : IDisposable {
         completed Dictionary[int32, bool],
         failures List[string]
     ) {
+        lock observationGate {
+            ReadVerdictsLocked(started, completed, failures)
+        }
+    }
+
+    private func ReadVerdictsLocked(
+        started Dictionary[int32, bool],
+        completed Dictionary[int32, bool],
+        failures List[string]
+    ) {
         if !Directory.Exists(VerdictsDirectory) {
             return
         }
         let files = Directory.GetFiles(VerdictsDirectory, "*.verdict.json")
         Array.Sort(files, StringComparer.Ordinal)
         for file in files {
-            var raw = ""
+            var record string? = nil
             try {
-                using let stream = FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)
-                using let reader = StreamReader(stream, UTF8Encoding(false, true))
-                raw = reader.ReadToEnd()
+                record = ReadVerdictLine(file)
             } catch (IOException) {
                 continue
             } catch (UnauthorizedAccessException) {
@@ -212,15 +291,10 @@ public class PeerRunSession : IDisposable {
                 failures.Add("invalid peer verdict")
                 continue
             }
-            // Only parse complete newline-terminated verdict records.
-            let nl = raw.IndexOf('\n')
-            if nl < 0 {
+            if record == nil {
                 continue
             }
-            let line = raw.Substring(0, nl).Trim()
-            if line.Length == 0 {
-                continue
-            }
+            let line = record
             var entry JsonElement
             try {
                 entry = SuiteJson.Parse(line)
@@ -252,10 +326,40 @@ public class PeerRunSession : IDisposable {
             if idx >= 0 {
                 completed[idx] = true
             }
+            if RecordObservationLocked(file, line) {
+                failures.Add(if idx >= 0 { "peer incarnation $idx published its verdict after the scenario deadline" }
+                             else { "peer startup failure was published after the scenario deadline" })
+            }
             if status == "failed" {
                 failures.Add(if idx >= 0 { "peer incarnation $idx: script failed" } else { "peer startup failed" })
             }
         }
+    }
+
+    // Returns the first complete newline-terminated verdict record, or nil while it is incomplete.
+    private func ReadVerdictLine(file string) string? {
+        using let stream = FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)
+        using let reader = StreamReader(stream, UTF8Encoding(false, true))
+        let raw = reader.ReadToEnd()
+        let nl = raw.IndexOf('\n')
+        if nl < 0 {
+            return nil
+        }
+        let line = raw.Substring(0, nl).Trim()
+        return if line.Length == 0 { nil } else { line }
+    }
+
+    private func IsTerminalVerdict(line string) bool {
+        try {
+            let entry = SuiteJson.Parse(line)
+            if entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("status", out let state) &&
+               state.ValueKind == JsonValueKind.String {
+                let status = state.GetString()
+                return status == "ok" || status == "failed"
+            }
+        } catch (JsonException) {
+        }
+        return false
     }
 
     private func AppendStateLine(bytes []uint8) {
@@ -282,6 +386,7 @@ public class PeerRunSession : IDisposable {
         if Interlocked.Exchange(ref disposed, 1) != 0 {
             return
         }
+        StopVerdictObservation()
         if let dir = ownedDirectory {
             try {
                 if Directory.Exists(dir) {

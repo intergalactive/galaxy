@@ -194,6 +194,22 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
 
+    private var idleSweep SessionIdleSweep? = nil
+    internal prop IdleSweep SessionIdleSweep? {
+        get { lock SessionGate { return idleSweep } }
+    }
+
+    // Runs once the launch configuration is final; a closed engine never starts the sweep.
+    internal func StartIdleSweep() {
+        guard let timeout = LaunchConfiguration.SessionIdleTimeout else { return }
+        let sweep = SessionIdleSweep(this, timeout)
+        lock SessionGate {
+            if closed || idleSweep != nil { return }
+            idleSweep = sweep
+        }
+        sweep.Start()
+    }
+
     private func ForwardSessionEvent(record RecordedSessionEvent) {
         if Router.FindOutbound(SessionEventDelivery.Method) == nil &&
             Router.FindOutbound(SessionLifecycleNotification.Method) == nil { return }
@@ -750,13 +766,16 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         var closing List[SessionScope]
         var connections List[ConnectionScope]
         var directConnection ConnectionScope?
+        var sweep SessionIdleSweep?
         lock SessionGate {
             closed = true
             directConnection = direct
             direct = nil
             closing = Routes.SnapshotScopes(includeConstructing: true)
             connections = Connections.Snapshot()
+            sweep = idleSweep
         }
+        sweep?.Dispose()
         Fetch.Dispose()
         rejectionClose.SetResult(Requests.Stop())
         directConnection?.Dispose()

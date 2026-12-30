@@ -11,7 +11,7 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-internal enum SessionShutdownKind { ServerShutdown, LastOwnerDetached, Destroy }
+internal enum SessionShutdownKind { ServerShutdown, LastOwnerDetached, Destroy, TimedOut }
 internal enum SessionDisposalStage { OwnedGraph, Executions, Notifications, Shells, TaskState, Policy, Backends }
 internal enum CreateGeneration { Committed, AwaitingReply, Aborted }
 
@@ -324,6 +324,45 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         return nil
     }
 
+    // The idle sweep observed this generation; a replacement under the same id never matches it.
+    internal func TimeOutIfIdleAsync(observed RegistryKey, timeout TimeSpan, token CancellationToken) Task[bool] {
+        if Route == nil || Route!!.Key.Generation != observed.Generation { return Task.FromResult(false) }
+        return Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, true,
+            _ -> TimeOutUnderLifecycleAsync(observed, timeout, token), token)
+    }
+
+    private async func TimeOutUnderLifecycleAsync(observed RegistryKey, timeout TimeSpan, token CancellationToken) Task[bool] {
+        lock Engine.SessionGate {
+            token.ThrowIfCancellationRequested()
+            if !CanTimeOutLocked(observed) || Engine.Clock.GetElapsedTime(LastActivity) < timeout { return false }
+            // Busy sessions count as active; admission retires only when no routed request is in flight.
+            if TurnCancellation.HasActiveRun || Route!!.QueueAndTurn.Queue.HasIdleBlockingWork || !requests.TryRetireIfIdle() {
+                TouchActivityLocked()
+                return false
+            }
+            Volatile.Write(ref attachmentCloseClaimed, true)
+            Route!!.TurnDriver.StopAccepting()
+        }
+        // Once claimed, the timeout cannot be undone by a racing request or resume.
+        let failure = await CaptureCloseFailureAsync(ShutdownUnderLifecycleAsync(SessionShutdownKind.TimedOut,
+            CancellationToken.None, nil, nil)).ConfigureAwait(false)
+        if failure != nil { BeginClose(kind: SessionShutdownKind.TimedOut, shutdownType: "error") }
+        await disposal.ConfigureAwait(false)
+        failure?.Throw()
+        return true
+    }
+
+    private func CanTimeOutLocked(observed RegistryKey) bool {
+        if Engine.ShutdownPhase != RequestShutdownPhase.Running || AttachmentCloseClaimed ||
+            CreateGenerationLocked != CreateGeneration.Committed || !Engine.IsSessionLiveLocked(this) ||
+            Route!!.Key.Generation != observed.Generation || !Engine.Routes.MatchesGeneration(observed) ||
+            Engine.Routes.HasRetentions(observed) {
+            return false
+        }
+        // Ownerless sessions follow their own timer.
+        return Engine.LaunchConfiguration.KeepOwnerlessSessions <= TimeSpan.Zero || Attachments.HasOwners
+    }
+
     internal func ClaimConstructionRollback() Func[Task] {
         var start bool
         lock Engine.SessionGate { start = TryClaimCloseLocked(rollback: true) }
@@ -431,6 +470,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         let pending = Engine.InvokeWorkAsync(() -> {
             if kind == SessionShutdownKind.LastOwnerDetached { return host.DetachSessionAsync(this, token) }
             if kind == SessionShutdownKind.Destroy { return host.DestroySessionAsync(this, token) }
+            if kind == SessionShutdownKind.TimedOut { return host.TimeOutSessionAsync(this, token) }
             return host.ShutdownSessionAsync(this, token)
         })
         let failure = await CaptureCloseFailureAsync(pending).ConfigureAwait(false)

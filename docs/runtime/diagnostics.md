@@ -61,6 +61,16 @@ Use `--model-family SLOT` to set the fallback model-policy slot for the
 launch. It overrides `service.agent.modelFamily` from configuration files,
 but an eligible behavior model ID still takes precedence.
 
+Use `--session-idle-timeout SECONDS` to close idle sessions. The value is whole
+seconds; `0`, or no flag, disables the timeout. The runtime checks sessions
+every timeout period, at most every 5 minutes. It closes a session with
+*TimedOut* when no request or dispatched callback has touched it for the
+timeout, it has no running work, and it is neither retained nor ownerless.
+Attached clients do not keep a session open. A value that is not whole seconds
+is ignored with a warning in the runtime log; the last valid value wins. A
+missing value fails with S01-003. See
+[ADR-0213](../adr/0213-connection-loss-reaping-and-idle-timeout.md).
+
 Use `--offline-allow-host HOST[:PORT]` only with `--offline`; IPv6 addresses
 with a port need brackets. `connect` reports the normalized offline
 configuration and the resolved absolute `runtimeConfiguration.logging.directory`,

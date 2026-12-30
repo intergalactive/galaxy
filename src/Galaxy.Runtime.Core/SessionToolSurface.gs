@@ -83,7 +83,9 @@ internal sealed class SessionToolInputs(requested ImmutableArray[string], extern
 
     internal func ResolveFacts(route LiveSession, model ModelIdentity?, windows bool) BuiltinToolFacts {
         return SessionToolComposition.ResolveFacts(route.Model.Providers, model,
-            route.Scope.Engine.Fetch.Admission.Offline, windows, requested)
+            route.Scope.Engine.Fetch.Admission.Offline, windows, requested) with {
+            EditBatchingAblation = route.Settings.FeatureFlags.IsEnabled("EDIT_BATCHING_EXAMPLES_ABLATION")
+        }
     }
 
     internal func Build(facts BuiltinToolFacts, sessionPolicy SessionToolPolicy, root bool, diagnostics bool = true)

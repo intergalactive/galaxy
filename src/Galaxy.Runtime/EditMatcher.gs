@@ -43,13 +43,8 @@ internal shared class EditMatcher {
                 if selected != 1 {
                     return EditMatch(EditMatchKind.Ambiguous, nil, Array.Empty[FileTextChange](), ranges)
                 }
-                var end = chosen + oldText.Length
-                let lineStart = source[LineAt(source, chosen)].Start
-                if replacement.Length == 0 && chosen == lineStart {
-                    let line = source[LineAt(source, end - 1)]
-                    if end >= line.Start + line.Text.Length { end = line.End }
-                }
-                return EditMatch(EditMatchKind.Exact, nil, ExactChanges(chosen, end, oldText, replacement), ranges)
+                return EditMatch(EditMatchKind.Exact, nil,
+                    OccurrenceChanges(source, chosen, oldText, replacement, text.Length), ranges)
             }
         }
         let before = Pattern(oldText, out let endsAtLine)
@@ -68,6 +63,37 @@ internal shared class EditMatcher {
         return EditMatch(EditMatchKind.NoMatch, nil, Array.Empty[FileTextChange](), ranges,
             if missFeedback { EditMissRegion.Find(source, before) } else { nil })
     }
+
+    // The exact pass only: every occurrence from left to right, never overlapping (replace_all).
+    internal func MatchAll(text string, oldText string, replacement string, missFeedback bool = false) EditMatch {
+        let source = FileLines(text)
+        let ranges = List[EditLineRange]()
+        let changes = List[FileTextChange]()
+        var start = if oldText.Length == 0 { -1 } else { text.IndexOf(oldText, BomLength(text), StringComparison.Ordinal) }
+        while start >= 0 {
+            let next = text.IndexOf(oldText, start + oldText.Length, StringComparison.Ordinal)
+            ranges.Add(MatchRange(source, start, start + oldText.Length))
+            changes.AddRange(OccurrenceChanges(source, start, oldText, replacement, if next < 0 { text.Length } else { next }))
+            start = next
+        }
+        if ranges.Count != 0 { return EditMatch(EditMatchKind.Exact, nil, changes, ranges) }
+        return EditMatch(EditMatchKind.NoMatch, nil, Array.Empty[FileTextChange](), ranges,
+            if missFeedback { EditMissRegion.Find(source, Pattern(oldText, out let _)) } else { nil })
+    }
+
+    // A whole-line deletion also removes the line break, up to limit.
+    private func OccurrenceChanges(source List[EditSourceLine], start int32, oldText string, replacement string,
+                                   limit int32) IReadOnlyList[FileTextChange] {
+        var end = start + oldText.Length
+        if replacement.Length == 0 && start == source[LineAt(source, start)].Start {
+            let line = source[LineAt(source, end - 1)]
+            if end >= line.Start + line.Text.Length { end = Math.Max(end, Math.Min(line.End, limit)) }
+        }
+        return ExactChanges(start, end, oldText, replacement)
+    }
+
+    // The 1-based line holding offset.
+    internal func LineNumber(source List[EditSourceLine], offset int32) int32 -> LineAt(source, offset) + 1
 
     internal func FileLines(text string) List[EditSourceLine] -> Lines(text, BomLength(text))
 

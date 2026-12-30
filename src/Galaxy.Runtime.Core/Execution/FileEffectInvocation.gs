@@ -6,5 +6,6 @@ public interface IFileEffectInvocation[TCall, TEdit class, TResult class] {
     func Denial(call TCall, path string, diff string, intention string, canOfferSessionApproval bool,
                 newFileContents string?, preview TEdit) TResult?;
     func Success(call TCall, durationMs long, text string, diff string?, edit TEdit?) TResult;
-    func Failure(call TCall, durationMs long, text string, timedOut bool) TResult;
+    // error is the result's error field; nil uses text.
+    func Failure(call TCall, durationMs long, text string, timedOut bool, error string?) TResult;
 }

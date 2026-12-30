@@ -1,5 +1,6 @@
 package Galaxy.Base.Tools
 
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import System
 import System.Buffers
@@ -9,7 +10,8 @@ import System.Linq
 import System.Text.Json
 
 internal data class BuiltinToolFacts(IsWindows bool, Offline bool, EditingStyle string, SearchName string,
-                                   CustomTools bool, RequestedTools ImmutableArray[string])
+                                   CustomTools bool, RequestedTools ImmutableArray[string],
+                                   EditBatchingAblation bool = false)
 
 internal data class BuiltinToolDefinition(Name string, Description string, IsCustom bool = false,
                                           Grammar string? = nil, InputSchema JsonElement? = nil,
@@ -36,8 +38,75 @@ internal shared class BuiltinToolPlan {
     private let rg BuiltinToolDefinition = grep with { Name = "rg" }
     private let glob BuiltinToolDefinition = BuiltinToolDefinition("glob", "Find files by glob pattern.")
     private let view BuiltinToolDefinition = BuiltinToolDefinition("view", "Read files or list directories.")
-    private let create BuiltinToolDefinition = BuiltinToolDefinition("create", "Create a file.")
-    private let edit BuiltinToolDefinition = BuiltinToolDefinition("edit", "Edit a file using search and replacement.")
+    private let schemaOptions JsonDocumentOptions = JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth}
+    internal let CreateDescription string = String.Join("\n", []string{
+        "Creates a new file.",
+        "* Writes the given content at the given path.",
+        "* MUST NOT be used when the path already exists.",
+        "* The parent directories MUST already exist.",
+        "* `path` MUST be an ABSOLUTE path."})
+    internal let EditDescription string = String.Join("\n", []string{
+        "Edits an existing file by replacing text.",
+        "* Replaces one occurrence of `old_str` with `new_str` in one file; with `replace_all`, every occurrence; " +
+            "with `edits`, several separate passages.",
+        "* SHOULD use `replace_all` for a rename or repeated literal in one file; it matches exactly only.",
+        "* SHOULD use `edits` for several changes to one file: each `old_str` refers to the file before the call, " +
+            "passages must not overlap, and if one fails none is applied.",
+        "* `edits` excludes the top-level fields.",
+        "* Several calls in one response are applied independently, in order.",
+        "* `old_str` MUST match consecutive WHOLE LINES EXACTLY.",
+        "* If `old_str` is not unique, nothing is replaced; SHOULD include context.",
+        "* `path` MUST be ABSOLUTE; the file must exist."})
+    internal let EditInstructions string = String.Join("\n", []string{
+        "The `edit` tool can batch several edits to one file in a single response and applies them in sequence, " +
+            "so there is no read/write conflict. You SHOULD issue independent edits as separate calls in the same " +
+            "response instead of waiting for each result.",
+        "",
+        "Example 1: rename the variable `count` to `total` throughout one file with a single `edit` call:",
+        "path: /repo/src/stats.py",
+        "old_str: count",
+        "new_str: total",
+        "replace_all: true",
+        "",
+        "Example 2: change two blocks in one file and one block in another file, all in the same response. " +
+            "Call `edit` once with two `edits` entries:",
+        "path: /repo/src/app.py",
+        "edits[0]: old_str: \"    retries = 3\" new_str: \"    retries = 5\"",
+        "edits[1]: old_str: \"def start():\\n    pass\" new_str: \"def start():\\n    run()\"",
+        "Then call `edit` once more, plainly, for the other file:",
+        "path: /repo/README.md",
+        "old_str: Retries default to 3.",
+        "new_str: Retries default to 5.",
+        "",
+        "Each `old_str` above appears exactly once in its file. Both calls go in one response; they are applied " +
+            "in the order listed."})
+    internal let EditBatchingAblationInstructions string =
+        "When you have several independent edits, prefer issuing several `edit` calls in the same response over " +
+        "making them one at a time."
+    private let create BuiltinToolDefinition = BuiltinToolDefinition("create", CreateDescription,
+        InputSchema: JsonElement.Parse(
+            "{\"type\":\"object\",\"properties\":{" +
+            "\"path\":{\"type\":\"string\",\"description\":\"Absolute path of the new file. The path must not already exist.\"}," +
+            "\"file_text\":{\"type\":\"string\",\"description\":\"The full content to write to the new file.\"}}," +
+            "\"required\":[\"path\",\"file_text\"]}", schemaOptions))
+    private let edit BuiltinToolDefinition = BuiltinToolDefinition("edit", EditDescription,
+        InputSchema: JsonElement.Parse(
+            "{\"type\":\"object\",\"properties\":{" +
+            "\"path\":{\"type\":\"string\",\"description\":\"Absolute path of the existing file.\"}," +
+            "\"old_str\":{\"type\":\"string\",\"description\":\"Exact text to replace, as consecutive whole lines; " +
+            "MUST keep the file's leading and trailing whitespace. May be omitted only when the file is empty.\"}," +
+            "\"new_str\":{\"type\":\"string\",\"description\":\"Replacement text.\"}," +
+            "\"replace_all\":{\"type\":\"boolean\",\"description\":\"Replace every exact occurrence of `old_str`. Defaults to false.\"}," +
+            "\"edits\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":50,\"description\":\"Several replacements in this file, " +
+            "located in the original text and applied together or not at all. Excludes the top-level fields.\"," +
+            "\"items\":{\"type\":\"object\",\"properties\":{" +
+            "\"old_str\":{\"type\":\"string\",\"description\":\"Exact text to replace.\"}," +
+            "\"new_str\":{\"type\":\"string\",\"description\":\"Replacement text.\"}," +
+            "\"replace_all\":{\"type\":\"boolean\",\"description\":\"Replace every exact occurrence.\"}}," +
+            "\"required\":[\"old_str\",\"new_str\"]}}}," +
+            "\"required\":[\"path\"]}", schemaOptions),
+        Instructions: EditInstructions)
+    private let ablatedEdit BuiltinToolDefinition = edit with { Instructions = EditBatchingAblationInstructions }
     private let readMemories BuiltinToolDefinition = BuiltinToolDefinition("read_memories", "Read available memories.")
     private let emptySchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{}}")
     private let canonicalApplyPatch BuiltinToolDefinition = BuiltinToolDefinition("apply_patch",
@@ -96,7 +165,7 @@ internal shared class BuiltinToolPlan {
         case BuiltinToolRow.Search: []BuiltinToolDefinition{if facts.SearchName == "rg" { rg } else { grep }, glob}
         case BuiltinToolRow.Editing: if facts.EditingStyle == "apply-patch" && applyPatch != nil {
             []BuiltinToolDefinition{ResolveFreeform(applyPatch, facts.CustomTools), view}
-        } else { []BuiltinToolDefinition{view, create, edit} }
+        } else { []BuiltinToolDefinition{view, create, if facts.EditBatchingAblation { ablatedEdit } else { edit }} }
         default: Array.Empty[BuiltinToolDefinition]()
     }
 

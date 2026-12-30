@@ -46,6 +46,20 @@ public shared class StringKeys {
     public let S08_006 string = "S08-006"
     public let S08_007 string = "S08-007"
     public let S08_012 string = "S08-012"
+    public let S08_041 string = "S08-041"
+    public let S08_042 string = "S08-042"
+    public let S08_043 string = "S08-043"
+    public let S08_044 string = "S08-044"
+    public let S08_045 string = "S08-045"
+    public let S08_046 string = "S08-046"
+    public let S08_047 string = "S08-047"
+    public let S08_048 string = "S08-048"
+    public let S08_049 string = "S08-049"
+    public let S08_125 string = "S08-125"
+    public let S08_126 string = "S08-126"
+    public let S08_127 string = "S08-127"
+    public let S08_128 string = "S08-128"
+    public let S08_129 string = "S08-129"
     public let S08_164 string = "S08-164"
     public let S08_170 string = "S08-170"
     public let S08_171 string = "S08-171"
@@ -330,6 +344,31 @@ public shared class InterfaceStrings {
         StringEntry("S08-064", "<note>Content truncated. Call the fetch tool with a start_index of <n> to get more content.</note>",
             "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry("S08-065", "<error>No more content available.</error>"),
+        StringEntry(StringKeys.S08_041,
+            "Parent directory <dir> does not exist. You need to create it before creating the file.", "",
+            []SlotBinding{SlotBinding("dir", "dir")}),
+        StringEntry(StringKeys.S08_042,
+            "Path <path> already exists as a <file|directory>. Use `view` to check contents then edit it.", "",
+            []SlotBinding{SlotBinding("file|directory", "pathKind"), SlotBinding("path", "path")}),
+        StringEntry(StringKeys.S08_043, "Created file <path> with <n> characters", "",
+            []SlotBinding{SlotBinding("n", "n"), SlotBinding("path", "path")}),
+        StringEntry(StringKeys.S08_044, "File <path> updated with changes.", "",
+            []SlotBinding{SlotBinding("path", "path")}),
+        StringEntry.Literal(StringKeys.S08_045, "No changes made: old_str and new_str are the same"),
+        StringEntry(StringKeys.S08_046,
+            "No match found: old_str not found in <path>; no changes made; you might want to try again with correct old_str",
+            "", []SlotBinding{SlotBinding("path", "path")}),
+        StringEntry.Literal(StringKeys.S08_047, "No changes made; try again with a more specific old_str."),
+        StringEntry.Literal(StringKeys.S08_048, "Invalid inputs: old_str is required"),
+        StringEntry.Literal(StringKeys.S08_049, "Invalid inputs: new_str is required"),
+        StringEntry.Literal(StringKeys.S08_125, "Use either edits or old_str, new_str and replace_all, not both."),
+        StringEntry(StringKeys.S08_126, "Replaced <n> occurrence(s) in <path>.", "",
+            []SlotBinding{SlotBinding("n", "n"), SlotBinding("path", "path")}),
+        StringEntry(StringKeys.S08_127, "Applied <n> edit(s) to <path>.", "",
+            []SlotBinding{SlotBinding("n", "n"), SlotBinding("path", "path")}),
+        StringEntry.Literal(StringKeys.S08_128, "No edit was applied."),
+        StringEntry(StringKeys.S08_129, "Edits <i> and <j> overlap at lines <a>-<b>; no edit was applied.", "",
+            []SlotBinding{SlotBinding("a", "a"), SlotBinding("b", "b"), SlotBinding("i", "i"), SlotBinding("j", "j")}),
         StringEntry.Literal(StringKeys.S08_164, "<shell context is being reconfigured; retry the command>"),
         StringEntry.Literal(StringKeys.S08_170, "path not absolute"),
         StringEntry.Literal(StringKeys.S08_171, "The file change exceeds the permission diff limit."),

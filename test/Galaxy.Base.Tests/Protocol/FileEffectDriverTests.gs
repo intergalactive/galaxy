@@ -773,10 +773,11 @@ public class FileEffectDriverTests {
             ToolResultShaping.Shape(call, ToolBackendResult(durationMs,
                 ToolResult(text, ToolResultType.Success, SessionLog: diff), if edit != nil { []ToolFileEdit{edit} } else { nil }))
 
-        public func Failure(call EffectCall, durationMs long, text string, timedOut bool) ToolExecutionEnvelope ->
+        public func Failure(call EffectCall, durationMs long, text string, timedOut bool,
+                            error string?) ToolExecutionEnvelope ->
             ToolExecutionEnvelope(durationMs, call,
                 ToolResult(text, if timedOut { ToolResultType.Timeout } else { ToolResultType.Failure },
-                    SessionLog: text, Error: text))
+                    SessionLog: text, Error: error ?? text))
     }
 
     private func ApprovingInvoker() SessionToolInvoker ->

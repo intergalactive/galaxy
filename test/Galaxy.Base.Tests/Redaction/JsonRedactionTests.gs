@@ -19,6 +19,15 @@ public class JsonRedactionTests {
 
     private func Wrap(text string) string -> "{\"text\":${Quote(text)}}"
 
+    private func Fields(json string) string {
+        using let doc = JsonDocument.Parse(json)
+        let fields = StringBuilder()
+        for field in doc.RootElement.EnumerateObject() {
+            let _ = fields.Append(field.Name).Append('=').Append(field.Value.GetString()).Append(';')
+        }
+        return fields.ToString()
+    }
+
     @Fact
     public func StructuralRedactionPreservesDeeplyNestedOpaqueNames() {
         using let lease = filter.Register("sensitive")
@@ -113,6 +122,47 @@ public class JsonRedactionTests {
         using let other = filter.Register("drop")
         let json = "{\"text\":\"prefix \\u0041visible drop suffix\"}"
         Assert.Equal("******", Extract(filter.RedactJson(json)))
+    }
+
+    @Fact
+    public func PrettyPrintedEmbeddedJsonKeepsUnrelatedFields() {
+        using let lease = filter.Register("sensitive")
+        let embedded = "{\n  \"token\": \"sensitive\",\n  \"other\": \"keep\"\n}"
+        Assert.Equal("{\"token\":\"******\",\"other\":\"keep\"}", Extract(filter.RedactJson(Wrap(embedded))))
+    }
+
+    @Fact
+    public func PrettyPrintedEmbeddedJsonRewritesEscapedSplitAndDuplicateLeaves() {
+        using let lease = filter.Register("sensitive")
+        let embedded = "{\n  \"note\": \"line\\nbreak \\\"quoted\\\" \\u00e9\",\n" +
+            "  \"token\": \"sen\\u0073itive\",\n  \"token\": \"keep\",\n  \"token\": \"sensitive\"\n}"
+        Assert.Equal("note=line\nbreak \"quoted\" \u00e9;token=******;token=keep;token=******;",
+            Fields(Extract(filter.RedactJson(Wrap(embedded)))))
+        let inner = "{\n    \"token\": \"sensitive\",\n    \"keep\": \"yes\"\n}"
+        let nested = "{\n  \"payload\": ${Quote(inner)},\n  \"other\": \"keep\"\n}"
+        using let result = JsonDocument.Parse(Extract(filter.RedactJson(Wrap(nested))))
+        Assert.Equal("keep", result.RootElement.GetProperty("other").GetString())
+        Assert.Equal("token=******;keep=yes;", Fields(result.RootElement.GetProperty("payload").GetString()!!))
+    }
+
+    @Fact
+    public func PrettyPrintedEmbeddedJsonStillMasksUnaccountedMatches() {
+        using let shortEscape = filter.Register("nsecret")
+        using let serialized = filter.Register("\\u0041visible")
+        using let other = filter.Register("drop")
+        // The match runs through the short escape before "secret".
+        let split = "{\n  \"v\": \"a\\nsecret\",\n  \"other\": \"drop\",\n  \"keep\": \"keep\"\n}"
+        // The match is visible only in the original serialization.
+        let value = "{\n  \"v\": \"\\u0041visible\",\n  \"other\": \"drop\",\n  \"keep\": \"keep\"\n}"
+        // Property names are not rewritten, so the match cannot be accounted for.
+        let name = "{\n  \"\\u0041visible\": \"drop\",\n  \"keep\": \"keep\"\n}"
+        let duplicate = "{\n  \"v\": \"drop\",\n  \"v\": \"\\u0041visible\",\n  \"v\": \"keep\"\n}"
+        let nested = "{\n  \"payload\": ${Quote(value)},\n  \"keep\": \"keep\"\n}"
+        for embedded in []string{split, value, name, duplicate, nested} {
+            using let result = JsonDocument.Parse(filter.RedactJson("[${Quote(embedded)},\"unchanged\"]"))
+            Assert.Equal("******", result.RootElement[0].GetString())
+            Assert.Equal("unchanged", result.RootElement[1].GetString())
+        }
     }
 
     @Fact

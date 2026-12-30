@@ -34,6 +34,7 @@ internal class MatchBudget {
 
 internal class JsonRedactor {
     private const JsonDepthLimit int32 = 64
+    private const MaxEmbeddedDocuments int32 = 8
     private let index MatcherSnapshot
     private let logFields bool
     private let preserveStructure bool
@@ -307,7 +308,8 @@ internal class JsonRedactor {
         if safe != decoded {
             try {
                 using let document = JsonDocument.Parse("\"" + mapped + "\"")
-                if document.RootElement.GetString() == safe {
+                let masked = document.RootElement.GetString()
+                if masked == safe || (masked != nil && CoversDocument(decoded, masked, safe, 0)) {
                     return
                 }
             } catch (e Exception) when (e is JsonException or ArgumentException) {
@@ -315,6 +317,87 @@ internal class JsonRedactor {
             }
         }
         throw RedactionLimitException()
+    }
+
+    // An embedded document may be reserialized with different whitespace and
+    // escapes. Compare the decoded documents instead: every string the source
+    // scan masked must be rewritten to the same masked value, while strings
+    // the source scan left alone may be masked further by the rewrite.
+    private func CoversDocument(original string, masked string, safe string, rounds int32) bool {
+        let options = JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth}
+        try {
+            using let source = JsonDocument.Parse(original, options)
+            using let mapped = JsonDocument.Parse(masked, options)
+            using let rewrite = JsonDocument.Parse(safe, options)
+            return Covers(source.RootElement, mapped.RootElement, rewrite.RootElement, rounds, 0)
+        } catch (e Exception) when (e is JsonException or ArgumentException or InvalidOperationException) {
+            return false
+        }
+    }
+
+    private func Covers(original JsonElement, masked JsonElement, safe JsonElement, rounds int32, nesting int32) bool {
+        if original.ValueKind != masked.ValueKind || nesting >= Limits.MaxJsonNestingDepth {
+            return false
+        }
+        switch original.ValueKind {
+            case JsonValueKind.Object {
+                let count = original.GetPropertyCount()
+                if safe.ValueKind != JsonValueKind.Object || masked.GetPropertyCount() != count ||
+                    safe.GetPropertyCount() != count {
+                    return false
+                }
+                // Walk in order so duplicate names pair with their own values.
+                var left = original.EnumerateObject()
+                var middle = masked.EnumerateObject()
+                var right = safe.EnumerateObject()
+                while left.MoveNext() && middle.MoveNext() && right.MoveNext() {
+                    if !CoversText(ReadName(left.Current), ReadName(middle.Current), ReadName(right.Current), rounds) ||
+                        !Covers(left.Current.Value, middle.Current.Value, right.Current.Value, rounds, nesting + 1) {
+                        return false
+                    }
+                }
+                return true
+            }
+            case JsonValueKind.Array {
+                let count = original.GetArrayLength()
+                if safe.ValueKind != JsonValueKind.Array || masked.GetArrayLength() != count ||
+                    safe.GetArrayLength() != count {
+                    return false
+                }
+                for i in 0 ... count {
+                    if !Covers(original[i], masked[i], safe[i], rounds, nesting + 1) {
+                        return false
+                    }
+                }
+                return true
+            }
+            case JsonValueKind.String {
+                if safe.ValueKind != JsonValueKind.String {
+                    return JsonStringCodeUnits.Read(original) == JsonStringCodeUnits.Read(masked)
+                }
+                return CoversText(JsonStringCodeUnits.Read(original), JsonStringCodeUnits.Read(masked),
+                    JsonStringCodeUnits.Read(safe), rounds)
+            }
+            default {
+                let text = original.GetRawText()
+                if text == masked.GetRawText() {
+                    return true
+                }
+                return safe.ValueKind == masked.ValueKind && safe.GetRawText() == masked.GetRawText()
+            }
+        }
+    }
+
+    private func CoversText(original string?, masked string?, safe string?, rounds int32) bool {
+        if original == nil || masked == nil || safe == nil {
+            return false
+        }
+        if masked == original || masked == safe {
+            return true
+        }
+        // A changed leaf can itself be an embedded document that the rewrite
+        // reserialized; recurse within the embedded-document depth limit.
+        return rounds + 1 < MaxEmbeddedDocuments && CoversDocument(original, masked, safe, rounds + 1)
     }
 
     private func StringValue(text string, depth int32, budget MatchBudget, proxyValue bool = false) string {
@@ -327,7 +410,7 @@ internal class JsonRedactor {
                 var options = JsonDocumentOptions()
                 options.MaxDepth = JsonDepthLimit
                 using let nested = JsonDocument.Parse(text, options)
-                if depth >= 8 || index.SpansJsonSyntax(text) {
+                if depth >= MaxEmbeddedDocuments || index.SpansJsonSyntax(text) {
                     throw RedactionLimitException()
                 }
                 let rawMatch = index.HasMatch(text)

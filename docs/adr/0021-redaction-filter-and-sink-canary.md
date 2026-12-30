@@ -244,3 +244,17 @@ Other names keep their normal encoding and safety checks, and string values
 still use the existing redaction rules. Objects and arrays never buffer or
 re-serialize their descendants, including when opaque names occur at several
 levels while event emission holds the session write lock.
+
+## 2026-12-29 amendment: Account for original matches by decoded value
+
+[Issue #210](https://github.com/intergalactive/galaxy/issues/210) refines how a
+decoded rewrite accounts for original-serialization matches. The rewrite of an
+embedded document is compact, so comparing it with the source-masked text as a
+string masked every pretty-printed document. Instead, when the strings differ,
+both are parsed (with `Limits.MaxJsonNestingDepth`) together with the decoded
+original and walked in order. Structure and member order, including duplicate
+names, must agree. A string or name the source scan changed must have the same
+decoded value in the rewrite, recursing into an embedded document within the
+depth-eight limit. Strings the source scan left alone may be masked further.
+Anything else, including a parse failure or a match in a property name that the
+rewrite keeps, still masks the owning string.

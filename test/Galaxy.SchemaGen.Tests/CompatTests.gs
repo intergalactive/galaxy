@@ -264,6 +264,154 @@ public class CompatTests {
         Assert.Equal(blocking, report.HasBlocking)
     }
 
+    @Theory
+    @InlineData("direct", false)
+    @InlineData("anyOf", false)
+    @InlineData("then", false)
+    @InlineData("contains", false)
+    @InlineData("dependentSchemas", false)
+    @InlineData("propertyNames", false)
+    @InlineData("tagged oneOf", false)
+    @InlineData("member-tagged oneOf", false)
+    @InlineData("items", false)
+    @InlineData("prefixItems", false)
+    @InlineData("additionalProperties", false)
+    @InlineData("patternProperties", false)
+    @InlineData("else", false)
+    @InlineData("dependencies", false)
+    @InlineData("untyped tagged oneOf", true)
+    @InlineData("if through references", true)
+    @InlineData("not", true)
+    @InlineData("nested not", true)
+    @InlineData("definition not", true)
+    @InlineData("if", true)
+    @InlineData("overlapping oneOf", true)
+    @InlineData("bounded contains", true)
+    public func AlternativeWideningRequiresAMonotoneUseSite(site string, blocking bool) {
+        using let pair = CompatFixturePair()
+        let openObject = "\"type\":\"object\",\"required\":[\"type\"],\"additionalProperties\":true,"
+        let tag = "\"type\":{\"type\":\"string\",\"const\":\"directory\"}"
+        let directory = "{\"$$ref\":\"#/definitions/Directory\"}"
+        // A record with a null name fails Directory before the widening and matches it afterward.
+        let use = switch site {
+            case "anyOf": "{\"anyOf\":[$directory,{\"type\":\"string\"}]}"
+            case "then": "{\"if\":{\"type\":\"object\"},\"then\":$directory}"
+            case "contains": "{\"type\":\"array\",\"contains\":$directory}"
+            case "dependentSchemas": "{\"type\":\"object\",\"dependentSchemas\":{\"entry\":{\"properties\":{\"entry\":$directory}}}}"
+            case "propertyNames": "{\"type\":\"object\",\"propertyNames\":{\"anyOf\":[{\"type\":\"string\"},$directory]}}"
+            case "tagged oneOf": "{\"oneOf\":[$directory,{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"file\"}}}]}"
+            case "member-tagged oneOf": "{\"oneOf\":[$directory,{\"type\":\"object\",\"allOf\":[{\"required\":[\"type\"]}]," +
+                "\"properties\":{\"type\":{\"const\":\"file\"}}}]}"
+            case "items": "{\"type\":\"array\",\"items\":$directory}"
+            case "prefixItems": "{\"type\":\"array\",\"prefixItems\":[$directory]}"
+            case "additionalProperties": "{\"type\":\"object\",\"additionalProperties\":$directory}"
+            case "patternProperties": "{\"type\":\"object\",\"patternProperties\":{\"^d\":$directory}}"
+            case "else": "{\"if\":{\"type\":\"string\"},\"else\":$directory}"
+            case "dependencies": "{\"type\":\"object\",\"dependencies\":{\"entry\":{\"properties\":{\"entry\":$directory}}}}"
+            // Non-objects ignore `required` and `properties`, so tags alone do not separate these arms.
+            case "untyped tagged oneOf": "{\"oneOf\":[$directory,{\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"file\"}}}]}"
+            case "if through references": "{\"$$ref\":\"#/definitions/Chain\"}"
+            case "not": "{\"not\":$directory}"
+            case "nested not": "{\"not\":{\"anyOf\":[$directory,{\"type\":\"string\"}]}}"
+            case "if": "{\"if\":$directory,\"then\":{\"required\":[\"flag\"]}}"
+            case "overlapping oneOf": "{\"oneOf\":[$directory,{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{\"name\":{\"type\":\"null\"}}}]}"
+            case "bounded contains": "{\"type\":\"array\",\"contains\":$directory,\"maxContains\":1}"
+            default: directory
+        }
+        let negated = switch site {
+            case "definition not": ",\"Negated\":{\"not\":$directory}"
+            case "if through references": ",\"Chain\":{\"$$ref\":\"#/definitions/Conditional\"}," +
+                "\"Conditional\":{\"if\":{\"$$ref\":\"#/definitions/Alias\"},\"then\":{\"required\":[\"flag\"]}},\"Alias\":$directory"
+            default: ""
+        }
+        let before = "{\"definitions\":{\"Old\":{$openObject\"properties\":{$tag,\"name\":{\"type\":\"string\"}}}," +
+            "\"Next\":{$openObject\"properties\":{$tag,\"name\":{\"type\":[\"string\",\"null\"]}}}," +
+            "\"Legacy\":{\"type\":\"object\",\"required\":[\"type\",\"historical\"],\"properties\":{$tag,\"historical\":{\"type\":\"boolean\"}}}," +
+            "\"Directory\":{$openObject\"properties\":{$tag},\"anyOf\":[{\"$$ref\":\"#/definitions/Old\"},{\"$$ref\":\"#/definitions/Legacy\"}]}$negated}," +
+            "\"events\":{\"other.event\":{\"type\":\"object\",\"properties\":{\"entry\":$use}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("#/definitions/Old", "#/definitions/Next"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocking, report.HasBlocking)
+        if blocking {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal("/definitions/Directory/anyOf", finding.Path)
+            Assert.False(finding.Waivable)
+        }
+    }
+
+    @Theory
+    @InlineData("direct", false)
+    @InlineData("allOf", true)
+    @InlineData("if", true)
+    @InlineData("ref sibling", true)
+    @InlineData("owner", true)
+    @InlineData("inline owner", true)
+    public func UnevaluatedSiblingsKeepExplicitlyEvaluatedProperties(site string, blocking bool) {
+        using let pair = CompatFixturePair()
+        let target = "{\"$$ref\":\"#/definitions/Open\"}"
+        // Dropping `additionalProperties: true` stops evaluating {"a":1}, which unevaluatedProperties then rejects.
+        let use = switch site {
+            case "allOf": "{\"allOf\":[$target],\"unevaluatedProperties\":false}"
+            case "if": "{\"if\":$target,\"then\":true,\"unevaluatedProperties\":false}"
+            case "ref sibling": "{\"$$ref\":\"#/definitions/Open\",\"unevaluatedProperties\":false}"
+            default: target
+        }
+        let owner = "{\"type\":\"object\",\"additionalProperties\":true,\"unevaluatedProperties\":false}"
+        let definition = switch site {
+            case "owner": owner
+            case "inline owner": "{\"type\":\"object\"}"
+            default: "{\"type\":\"object\",\"additionalProperties\":true}"
+        }
+        let entry = if site == "inline owner" { owner } else { use }
+        let before = "{\"definitions\":{\"Open\":$definition}," +
+            "\"events\":{\"other.event\":{\"type\":\"object\",\"properties\":{\"entry\":$entry}}}}"
+        let expectedPath = if site == "inline owner" { "/events/other.event/properties/entry/additionalProperties" } else { "/definitions/Open/additionalProperties" }
+        pair.Change("session-events.schema.json", before, before.Replace(",\"additionalProperties\":true", ""))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocking, report.HasBlocking)
+        if blocking {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal(expectedPath, finding.Path)
+        }
+    }
+
+    @Theory
+    @InlineData("scalar", false, false)
+    @InlineData("scalar", true, true)
+    @InlineData("discriminated", false, false)
+    @InlineData("discriminated", true, true)
+    public func PublicItemWideningRequiresAMonotoneUseSite(kind string, negated bool, blocking bool) {
+        using let pair = CompatFixturePair()
+        let openObject = "\"type\":\"object\",\"required\":[\"type\"],\"additionalProperties\":true,"
+        let tag = "\"type\":{\"type\":\"string\",\"const\":\"directory\"}"
+        let definitions = if kind == "scalar" {
+            "\"Narrow\":{\"type\":\"string\",\"enum\":[\"existing\"]},\"Wide\":{\"type\":\"string\",\"enum\":[\"existing\",\"current\"]}"
+        } else {
+            "\"Old\":{$openObject\"properties\":{$tag,\"name\":{\"type\":\"string\"}}}," +
+            "\"Next\":{$openObject\"properties\":{$tag,\"name\":{\"type\":[\"string\",\"null\"]}}}," +
+            "\"Legacy\":{\"type\":\"object\",\"required\":[\"type\",\"historical\"],\"properties\":{$tag,\"historical\":{\"type\":\"boolean\"}}}," +
+            "\"OldDirectory\":{$openObject\"properties\":{$tag},\"anyOf\":[{\"$$ref\":\"#/definitions/Old\"},{\"$$ref\":\"#/definitions/Legacy\"}]}," +
+            "\"Wide\":{$openObject\"properties\":{$tag},\"anyOf\":[{\"$$ref\":\"#/definitions/Next\"},{\"$$ref\":\"#/definitions/Legacy\"}]}," +
+            "\"Narrow\":{\"type\":\"object\",\"x-discriminator\":\"type\",\"oneOf\":[{\"$$ref\":\"#/definitions/OldDirectory\"}]}," +
+            "\"WideItem\":{\"type\":\"object\",\"x-discriminator\":\"type\",\"oneOf\":[{\"$$ref\":\"#/definitions/Wide\"}]}"
+        }
+        let replacement = if kind == "scalar" { "Wide" } else { "WideItem" }
+        let excluded = if negated { ",\"excluded\":{\"not\":{\"$$ref\":\"#/definitions/Wide\"}}" } else { "" }
+        let before = "{\"definitions\":{$definitions},\"events\":{\"example\":{\"type\":\"object\",\"properties\":{" +
+            "\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Narrow\"},\"x-public-items\":\"#/definitions/Narrow\"}$excluded}}}}"
+        pair.Change("session-events.schema.json", before,
+            before.Replace("\"x-public-items\":\"#/definitions/Narrow\"", "\"x-public-items\":\"#/definitions/$replacement\""))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocking, report.HasBlocking)
+        if blocking {
+            let finding = Assert.Single(report.BlockingFindings)
+            Assert.Equal("/events/example/properties/items/x-public-items", finding.Path)
+        }
+    }
+
     @Fact
     public func PublicOverrideTargetCannotConstrainPreviouslyOpaqueFields() {
         using let pair = CompatFixturePair()

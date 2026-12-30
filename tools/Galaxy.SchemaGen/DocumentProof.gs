@@ -130,10 +130,11 @@ internal class DocumentProof {
         let handledVersion = afterVersion != nil && ProvesVersionedEventArray(before, after, beforeVersion, afterVersion, path)
         let publicItemSite = file == "session-events.schema.json" && path.StartsWith("/events/", StringComparison.Ordinal) &&
             path.Split('/').Length == 5 && path.Split('/')[3] == "properties"
+        let restrictiveUse = AnnotationSensitive(before, after)
         let changes = ChangedKeys(before, after).Where(key -> !SchemaDiffEngine.IsAnnotation(key) &&
             !(publicItemSite && key == "x-public-items") &&
             !(handledVersion && (key is "if" or "then" or "else")) &&
-            !(persisted && key == "additionalProperties" &&
+            !(persisted && !restrictiveUse && key == "additionalProperties" &&
                 (Field(before, key).ValueKind is JsonValueKind.Undefined or JsonValueKind.True) &&
                 (Field(after, key).ValueKind is JsonValueKind.Undefined or JsonValueKind.True)) &&
             !(eventDeclaration && (key is "visibility" or "stability")) &&
@@ -142,9 +143,10 @@ internal class DocumentProof {
         if changes.Length == 0 {
             return
         }
-        if persisted && (ProvesHistoricalObjectAlternative(before, after) ||
-                         (!UsedInDirection(before, after, CompatDirection.Response) &&
-                          ProvesOpenObjectAlternativeWidening(before, after))) { return }
+        if persisted && !restrictiveUse &&
+           (ProvesHistoricalObjectAlternative(before, after) ||
+            (!UsedInDirection(before, after, CompatDirection.Response) &&
+             ProvesOpenObjectAlternativeWidening(before, after))) { return }
         if changes.Contains("x-stability", StringComparer.Ordinal) {
             let marker = Field(after, "x-stability")
             if marker.ValueKind != JsonValueKind.Undefined && !(Text(after, "x-stability") is "stable" or "experimental") {
@@ -160,6 +162,11 @@ internal class DocumentProof {
             CompareEventChoices(before, after, Path(path, "oneOf"))
         let structural = changes.Where(key -> key != "x-stability" && !(handledChoices && key == "oneOf")).ToArray()
         if structural.Length == 0 {
+            return
+        }
+        // Inclusion proofs assume widening (or narrowing) carries through to every enclosing schema.
+        if restrictiveUse && !SameEffectiveSchema(before, after, HashSet[(JsonElement, JsonElement)]()) {
+            RejectEdit("unproven-change", Path(path, structural[0]), wholeNodeExperimental, before, after)
             return
         }
         let bothDirections = (direction == CompatDirection.Request || UsedInDirection(before, after, CompatDirection.Request)) &&
@@ -365,6 +372,7 @@ internal class DocumentProof {
         if SameEffectiveSchema(before, after, HashSet[(JsonElement, JsonElement)]()) { return true }
         let left = ResolveAliases(before, baseUses)
         let right = ResolveAliases(after, candUses)
+        if RestrictiveUse(before, after) || RestrictiveUse(left, right) { return false }
         if IsSimpleScalar(left) && IsSimpleScalar(right) {
             return ChangedKeys(left, right).All(key -> SchemaDiffEngine.IsAnnotation(key) ||
                 ProvesScalarInclusion(key, Field(left, key), Field(right, key)))
@@ -395,9 +403,22 @@ internal class DocumentProof {
             return oldTag.ValueKind == JsonValueKind.String && tags.Add(oldTag.GetString()!!) && Same(oldTag, newTag) &&
                 StringSet(Field(oldArm, "required"))?.Contains(tag) == true &&
                 StringSet(Field(newArm, "required"))?.Contains(tag) == true &&
+                (!RestrictiveUse(oldArm, newArm) || SameEffectiveSchema(oldArm, newArm, HashSet[(JsonElement, JsonElement)]())) &&
                 includes(oldArm, newArm, oldTag.GetString()!!)
         }).All(included -> included)
     }
+
+    private func RestrictiveUse(before JsonElement, after JsonElement) bool ->
+        baseUses.HasRestrictiveUse(before) || candUses.HasRestrictiveUse(after)
+
+    // `additionalProperties: true` evaluates properties, so it matters wherever unevaluated* keywords can observe it:
+    // at a restrictive use (which includes siblings of unevaluated*) and on a node that declares unevaluated* itself.
+    private func AnnotationSensitive(before JsonElement, after JsonElement) bool ->
+        RestrictiveUse(before, after) || DeclaresUnevaluated(before) || DeclaresUnevaluated(after)
+
+    private func DeclaresUnevaluated(node JsonElement) bool ->
+        node.ValueKind == JsonValueKind.Object &&
+        node.EnumerateObject().Any(field -> field.Name is "unevaluatedProperties" or "unevaluatedItems")
 
     private func SameEffectiveSchema(before JsonElement, after JsonElement, visited HashSet[(JsonElement, JsonElement)]) bool {
         if !visited.Add((before, after)) { return true }
@@ -407,9 +428,10 @@ internal class DocumentProof {
         if !left.Equals(before) || !right.Equals(after) { return SameEffectiveSchema(left, right, visited) }
         if left.ValueKind != right.ValueKind { return false }
         if left.ValueKind == JsonValueKind.Object {
+            let annotationNeutral = !AnnotationSensitive(left, right)
             let skip Func[JsonProperty, bool] = field -> schemaSite &&
                 ((field.Name != "x-raw-json" && SchemaDiffEngine.IsAnnotation(field.Name)) ||
-                 (field.NameEquals("additionalProperties") && field.Value.ValueKind == JsonValueKind.True))
+                 (annotationNeutral && field.NameEquals("additionalProperties") && field.Value.ValueKind == JsonValueKind.True))
             let old = left.EnumerateObject().Where(field -> !skip(field)).ToArray()
             return old.Length == right.EnumerateObject().Count(field -> !skip(field)) && old.All(field ->
                 right.TryGetProperty(field.Name, out let other) && SameEffectiveSchema(field.Value, other, visited))

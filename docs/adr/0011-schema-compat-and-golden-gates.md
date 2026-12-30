@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-17
-- **Updated:** 2026-12-22
+- **Updated:** 2026-12-29
 
 ## Context
 
@@ -140,3 +140,43 @@ stable and persisted findings still block.
 - [`CompatTests`](../../test/Galaxy.SchemaGen.Tests/CompatTests.gs) cover
   baseline isolation, directional proofs, persisted renames, scoped
   stability and fail-closed edits.
+
+## Update (2026-12-29): Widening proofs respect use-site polarity
+
+The persisted proofs that accept a widened definition, such as an open object
+alternative that now admits an optional `null`, assume that widening a
+subschema widens every schema that uses it. That holds only at monotone use
+sites. Under `not`, a widened definition makes the enclosing schema reject
+records it used to accept (#441).
+
+The gate now records, for each revision, every schema reachable from a
+restrictive use site, through inline children and resolved references.
+A definition or subschema with a restrictive use in either revision accepts
+only effectively identical edits (annotations aside). Inclusion proofs,
+optional-property additions and dual-write relaxations are not applied.
+
+| Keyword | Polarity of its subschemas |
+| --- | --- |
+| `properties`, `patternProperties`, `additionalProperties`, `items`, `prefixItems`, `additionalItems`, `unevaluatedItems`, `unevaluatedProperties`, `allOf`, `anyOf`, `then`, `else` | Monotone for validation: each applies its subschema as a conjunct or disjunct, so widening it can only accept more. This does not cover annotations; see the `unevaluated*` row. |
+| `dependentSchemas`, schema-valued `dependencies` | Monotone: the condition is the presence of a property, not the subschema's outcome. |
+| `propertyNames` | Monotone: every name must match, so a wider schema admits more names. |
+| `contains` | Monotone without `maxContains`. With `maxContains`, a wider subschema matches more items and can exceed the bound, so it is restrictive. |
+| `oneOf` | Restrictive: widening one arm can make a value match two arms. It is monotone only when it has one arm, or when the `oneOf` schema or every arm (through plain references) declares `type: "object"` and every arm declares a distinct string `const` for a property that the arm, an `allOf` member of the arm or the `oneOf` schema requires. Then at most one arm can match, and `oneOf` behaves as `anyOf`. Without the object type, non-object values ignore `required` and `properties`, so the tags do not separate the arms. The check accepts only the literal string `type: "object"` on the `oneOf` schema or on the arm itself. An array `type` such as `["object"]`, or an object type declared only through `allOf`, is not recognized, so such unions stay restrictive. This is stricter than necessary but fails closed. |
+| `not` | Restrictive: it inverts the result. Nested negations are not treated as cancelling. |
+| `if` | Restrictive: its result selects `then` or `else`. |
+| `unevaluatedProperties` or `unevaluatedItems`, its owner and siblings | Restrictive: every other subschema and reference target of that schema feeds annotations to the `unevaluated*` keyword, and so do the owner's own keywords, such as its `properties` and `additionalProperties`. An edit that is wider or identical for validation can evaluate fewer properties or items. For example, `{"type":"object","additionalProperties":true}` to `{"type":"object"}` under `{"allOf":[X],"unevaluatedProperties":false}` rejects `{"a":1}`. So does `{"type":"object","additionalProperties":true,"unevaluatedProperties":false}` to the same schema without `additionalProperties`. At a restrictive site, and on any node where either revision declares `unevaluated*`, adding or removing `additionalProperties: true` is therefore a change, not a no-op, and the node accepts only effectively identical edits. |
+| Any other keyword that contains a schema | Restrictive until a rule proves it monotone. |
+
+Definitions are polarity roots, so an unreferenced definition that applies
+`not` to another definition still protects it. Discriminated item and
+public-item inclusion proofs apply the same rule to each arm.
+[`CompatTests`](../../test/Galaxy.SchemaGen.Tests/CompatTests.gs) cover each
+restrictive keyword, the monotone sites that keep the proof, `unevaluated*`
+siblings reached through `allOf`, `if` and `$ref`, a definition or inline
+property that declares `unevaluated*` itself, an `if` reached through a
+reference chain, and widened public-item and discriminated-arm targets under
+`not`.
+
+Production schemas use no `unevaluated*` keywords. Every persisted `oneOf`
+union (session events and message attachments) declares `type: "object"`, so
+it stays monotone.

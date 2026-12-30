@@ -1,6 +1,6 @@
 # ADR-0193: Launch fresh contained processes for session shells
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by [ADR-0217](0217-shell-environment-and-output-capture.md)
 - **Date:** 2026-12-29
 
 ## Context
@@ -25,6 +25,8 @@ execution.
   If the drain times out, fail the execution while preserving its exit
   code, dispose the process, and observe late reader faults without waiting
   again. Stop and close can interrupt the drain immediately.
+  ADR-0217 replaces this drain with a 500 ms grace and a 10 s ceiling that
+  complete with the exit code.
   An interrupted execution waits for process disposal, but does not wait
   again for output readers: they can remain pending even after successful
   disposal. The manager observes late reader faults and reports any

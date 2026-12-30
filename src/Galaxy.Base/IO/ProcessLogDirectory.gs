@@ -10,10 +10,23 @@ import System.Threading
 
 internal class ProcessLogDirectory : IDisposable {
     private let handle SafeFileHandle
+    private let privateOnly bool
 
-    internal init(path string) {
-        handle = if OperatingSystem.IsWindows() { WindowsAtomicFile.PinLogDirectory(path) }
+    internal init(path string, privateOnly bool = false) {
+        this.privateOnly = privateOnly
+        handle = if OperatingSystem.IsWindows() { WindowsAtomicFile.PinLogDirectory(path, privateOnly) }
                  else { UnixFilePermissions.OpenDirectory(path) }
+        if privateOnly && !OperatingSystem.IsWindows() {
+            try {
+                let info = UnixFilePermissions.Read(handle)
+                if info.User != UnixFilePermissions.EffectiveUser() || (info.Mode & 0x3F) != 0 {
+                    throw UnauthorizedAccessException()
+                }
+            } catch (Exception) {
+                handle.Dispose()
+                rethrow
+            }
+        }
     }
 
     public func Dispose() -> handle.Dispose()
@@ -48,6 +61,10 @@ internal class ProcessLogDirectory : IDisposable {
 
     internal func Open(name string, mode FileMode, exclusive bool = false) SafeFileHandle {
         if OperatingSystem.IsWindows() {
+            if privateOnly {
+                if mode != FileMode.CreateNew { throw ArgumentOutOfRangeException(nameof(mode)) }
+                return WindowsAtomicFile.CreatePrivateLogEntry(handle, name)
+            }
             let disposition = switch mode {
                 case FileMode.Open: 1u
                 case FileMode.CreateNew: 2u

@@ -234,6 +234,7 @@ public class EmbeddedHostStartTests {
         let missing = temp.ChildPath("missing")
         let escaped = missing.Replace("\\", "\\\\")
         let dataArg = "--data-dir=$data"
+        let bundleTarget = "${BundledSearchBinaries.Platform}-${BundledSearchBinaries.ArchitectureName}"
         let prefix = InterfaceStrings.Format("S01-026", []StringSlot{StringSlot("error", "")})
         Assert.Equal("Failed to configure standalone runtime: ", prefix)
         let rows = [](string, []string, string){
@@ -253,6 +254,9 @@ public class EmbeddedHostStartTests {
             ("S01-062", []string{dataArg, "--offline", "--offline-allow-host=[::1]:65536", "--log-level=loud"}, "invalid --offline-allow-host '[::1]:65536'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-074", []string{dataArg, "--log-level=loud", "--log-dir=relative"}, "invalid --log-level 'loud'; expected none, error, warn, info, debug or trace"),
             ("S01-075", []string{dataArg, "--log-dir=relative"}, "--log-dir requires an absolute path"),
+            ("S01-007", []string{dataArg, "--bundled-binary-root=relative"}, "--bundled-binary-root requires an absolute path"),
+            ("S01-010", []string{dataArg, "--bundled-binary-root=$missing"},
+                "failed to initialize bundled search binaries at $escaped; provide an absolute root containing executable ripgrep/bin/$bundleTarget/rg and tgrep/bin/$bundleTarget/tgrep assets (.exe on Windows)"),
             ("S01-076", []string{dataArg, "--containment-helper", "relative"}, "--containment-helper requires an absolute path"),
             ("S01-076", []string{dataArg, "--containment-helper="}, "--containment-helper requires an absolute path")
         }

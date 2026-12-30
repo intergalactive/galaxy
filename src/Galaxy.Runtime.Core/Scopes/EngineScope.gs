@@ -24,6 +24,7 @@ internal enum RequestShutdownPhase { Running, Preparing, Finalizing }
 internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let Process ProcessScope
     internal let Knobs EnvironmentKnobRegistry
+    internal let RipgrepDirectory string?
     internal let ServerId uint32
     internal let HostId uint32
     internal let RuntimeInstanceId Guid
@@ -137,9 +138,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                   environment EnvironmentSnapshot?, runtimeInstanceId Guid, completeHostLaunch bool,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
                   policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?, fetch EngineFetch,
-                  secrets RuntimeSecrets, execution ExecutionRouter, knobs EnvironmentKnobRegistry) {
+                  secrets RuntimeSecrets, execution ExecutionRouter, knobs EnvironmentKnobRegistry,
+                  ripgrepDirectory string?) {
         Process = process
         Knobs = knobs
+        RipgrepDirectory = ripgrepDirectory
         Fetch = fetch
         Secrets = secrets
         Execution = execution

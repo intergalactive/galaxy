@@ -93,7 +93,8 @@ public class ProcessScope {
                              executionLaunchers ExecutionLaunchers? = nil,
                              replayOverride IModelReplayFactory? = nil,
                              dialOverride Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
-                             resolveOverride Func[string, CancellationToken, Task[[]IPAddress]]? = nil) EngineScope {
+                             resolveOverride Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
+                             runtimeModulePath string? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let secrets = RuntimeSecrets.Open(launch, Redaction, openPersistentSecrets)
         let settings = prepared ?? PrepareSettings(launch)
@@ -133,6 +134,7 @@ public class ProcessScope {
         }
         let router = NativeRouter(routes, registry)
         let runtimeKnobs = knobs ?? EnvironmentKnobRegistry.Process
+        let ripgrepDirectory = ShellEnvironment.RuntimeRipgrepDirectory(runtimeModulePath, launch.BundledBinaryRoot)
         let fetchStartup = FetchStartupEnvironment(environment, runtimeKnobs)
         let execution = ExecutionRouter(FeatureHooks, executionLaunchers ?? ExecutionLaunchers())
         let replay = FeatureHooks.ModelReplay.Lookup()
@@ -146,7 +148,7 @@ public class ProcessScope {
                 engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
                     captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), completeLaunch != nil,
                     settings.Resolution, settings.Snapshot, settings.Sources, connectionToken, fetch, secrets,
-                    execution, runtimeKnobs)
+                    execution, runtimeKnobs, ripgrepDirectory)
                 if completeLaunch == nil { engine.IsPublished = true }
             }
         } catch (Exception) {

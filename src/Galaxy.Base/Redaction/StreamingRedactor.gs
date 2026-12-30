@@ -11,6 +11,7 @@ public class StreamingRedactor : IDisposable {
     private let filter RedactionFilter
     private let writer TextWriter
     private let registeredOnly bool
+    private let normalizeShellLines bool
     private let segment Action[int64, string, int32, int32, bool]?
     private let pending StringBuilder = StringBuilder()
     private let pass RedactionPass = RedactionPass()
@@ -29,10 +30,11 @@ public class StreamingRedactor : IDisposable {
     internal prop Drained int64 -> drained
 
     internal init(filter RedactionFilter, writer TextWriter, registeredOnly bool = false,
-                  segment Action[int64, string, int32, int32, bool]? = nil) {
+                  segment Action[int64, string, int32, int32, bool]? = nil, normalizeShellLines bool = false) {
         this.filter = filter
         this.writer = writer
         this.registeredOnly = registeredOnly
+        this.normalizeShellLines = normalizeShellLines
         this.segment = segment
     }
 
@@ -42,7 +44,7 @@ public class StreamingRedactor : IDisposable {
         if chunk.Length == 0 {
             return
         }
-        let snapshot = filter.Snapshot()
+        let snapshot = filter.Snapshot(normalizeShellLines)
         scan.Prepare(snapshot, accepted, pending)
         var offset = 0
         while offset < chunk.Length {
@@ -71,9 +73,16 @@ public class StreamingRedactor : IDisposable {
         }
     }
 
-    private func Drain(count int32) {
-        let safe = pass.Run(nil, pending.ToString(), count, nil, hits, drained, preceding, scanTokens: !registeredOnly,
-            segment: if segment == nil { nil } else { OnSegment })
+    internal func DrainShellLine() {
+        let available = pending.Length - scan.Tail(accepted)
+        if available > 0 { Drain(available) }
+    }
+
+    private func Drain(count int32, finalInput bool = false) {
+        let boundary = if count > 0 && count < pending.Length &&
+            char.IsHighSurrogate(pending[count - 1]) && char.IsLowSurrogate(pending[count]) { count - 1 } else { count }
+        let safe = pass.Run(nil, pending.ToString(), boundary, nil, hits, drained, preceding, scanTokens: !registeredOnly,
+            segment: if segment == nil { nil } else { OnSegment }, finalInput: finalInput)
         if pass.Cut > 0 {
             preceding = pending[pass.Cut - 1]
         }
@@ -99,11 +108,11 @@ public class StreamingRedactor : IDisposable {
             complete = true
             if pending.Length != 0 {
                 if scan.HasPending {
-                    let snapshot = filter.Snapshot()
+                    let snapshot = filter.Snapshot(normalizeShellLines)
                     scan.Prepare(snapshot, accepted, pending)
                     hits.AddRange(scan.Finish(snapshot.Client))
                 }
-                Drain(pending.Length)
+                Drain(pending.Length, finalInput: true)
             }
             scan.Clear()
             writer.Flush()
@@ -112,4 +121,11 @@ public class StreamingRedactor : IDisposable {
 
     public func Flush() { Complete() }
     public func Dispose() { Complete() }
+
+    internal func DiscardPending() {
+        complete = true
+        let _ = pending.Clear()
+        hits.Clear()
+        scan.Clear()
+    }
 }

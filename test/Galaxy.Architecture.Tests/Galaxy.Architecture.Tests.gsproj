@@ -15,6 +15,7 @@
     <Compile Include="../Shared/ScriptedModelClient.gs" Link="ScriptedModelClient.gs" />
     <ProjectReference Include="..\Fixtures\Architecture\NetworkDialFixture\NetworkDialFixture.csproj" />
     <ProjectReference Include="..\Fixtures\Architecture\ExecutionBypassFixture\ExecutionBypassFixture.csproj" />
+    <ProjectReference Include="..\Fixtures\Architecture\OpaqueJsonFixture\OpaqueJsonFixture.gsproj" />
     <ProjectReference Include="..\..\tools\Galaxy.StringCatalog\Galaxy.StringCatalog.gsproj" />
     <ConformanceProject Include="..\..\conformance\**\*.gsproj" />
     <ProjectReference Include="@(ConformanceProject)" />

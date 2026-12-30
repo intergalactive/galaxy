@@ -101,13 +101,14 @@ public class NativeCatalogTests {
         using let assembly = ManagedAssembly(image)
         let exposure = CoreExposure(assembly)
         let candidates = exposure.Check(exposure.Entries.ToArray())
-        Assert.True(candidates.Length == 3, string.Join(Environment.NewLine, candidates))
+        let routes = []string{
+            "OverloadBase`1", "ExplicitDispatchBase", "InheritedDispatch",
+            "NarrowSource", "NarrowerSource", "ReusedSource",
+            "ForwardedExplicit", "ForwardedObserver", "ForwardedOverride"
+        }
+        Assert.True(candidates.Length == routes.Length, string.Join(Environment.NewLine, candidates))
         // Match by receiver route, not merely by the set of bodies across all calls.
-        let expected = string.Join(Environment.NewLine, []string{
-            Candidate(candidates, "OverloadBase`1"),
-            Candidate(candidates, "ExplicitDispatchBase"),
-            Candidate(candidates, "InheritedDispatch")
-        }) + Environment.NewLine
+        let expected = string.Join(Environment.NewLine, routes.Select(route -> Candidate(candidates, route))) + Environment.NewLine
 
         let jit = await FixtureTools.Run(sdk, []string{image, "--dispatch"})
         let native = await FixtureTools.Run(nativePath, []string{"--dispatch"})
@@ -117,9 +118,11 @@ public class NativeCatalogTests {
     }
 
     private func Candidate(candidates []string, name string) string {
-        let prefix = "ProcessGlobalMutator: method "
+        let prefix = "ProcessGlobalMutator: "
         let candidate = Assert.Single(candidates.Where(line -> line.Contains(" SeamHost.$name::", StringComparison.Ordinal)))
         Assert.StartsWith(prefix, candidate, StringComparison.Ordinal)
-        return candidate.Substring(prefix.Length)
+        let entry = candidate.Substring(prefix.Length)
+        // Method markers omit the entry kind; property markers keep it.
+        return if entry.StartsWith("method ", StringComparison.Ordinal) { entry.Substring("method ".Length) } else { entry }
     }
 }

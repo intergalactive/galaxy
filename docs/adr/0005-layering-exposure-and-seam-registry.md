@@ -127,3 +127,26 @@ change the Core rule: `Galaxy.Runtime.Core` still references neither leaf, and
 ([ADR-0092](0092-tool-vocabulary-and-component-boundaries.md)). The
 [project layering test](../../test/Galaxy.Base.Tests/NoticeAndLayoutTests.gs)
 pins both reference lists.
+
+## Amendment — 2026-12-29 ([#51](https://github.com/intergalactive/galaxy/issues/51))
+
+The `--dispatch` probe now also covers transitive `MethodImpl` chains and
+type-forwarded interface contracts. It still runs inside the existing parity
+test, so it adds no CI job, build, or publish. Every candidate R5 reports for
+the host must be written, in route order, by the JIT and NativeAOT runs.
+
+- A visible virtual getter is overridden by two covariant getter overrides.
+  Each override takes a new slot that is bound by a `MethodImpl`, so the
+  second override reaches the visible slot only through the first. A sibling
+  overrides the first new slot implicitly.
+- `IObserver<T>`, `string`, and `Exception` are referenced through the
+  `System.Runtime` facade, which forwards them to `System.Private.CoreLib`.
+  One type implements `OnError(Exception)` explicitly. Another implements it
+  implicitly, and a derived type overrides that body.
+- If forwarded references and definitions do not resolve to one canonical
+  identity, the implicit bodies are missed. Both base implementers also
+  declare a mutator decoy that dispatch never reaches. A decoy becomes a
+  candidate if an unresolved contract falls back to exposing every public
+  virtual method.
+
+These probes still do not establish general CLR dispatch equivalence.

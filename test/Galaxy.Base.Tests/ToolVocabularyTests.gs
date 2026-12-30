@@ -64,6 +64,18 @@ public class ToolVocabularyTests {
         Assert.Equal("{\"keep\":[{\"value\":\"\\uDC00\"}]}", entry.GetProperty("metadata").GetRawText())
     }
 
+    @Fact
+    public func RuntimeSurfaceProjectionCopiesEscapedLoneSurrogatesRaw() {
+        using let definition = JsonDocument.Parse("{\"name\":\"lookup\",\"description\":\"\\ud800\",\"\\udc00\":{\"k\":[1e0]}," +
+            "\"isTerminal\":false,\"input_schema\":{}}")
+        let schema = "{\"type\":\"object\",\"properties\":{\"\\ud800\":{\"description\":\"\\udc00\"}}}"
+        using let input = JsonDocument.Parse(schema)
+        let entry = ToolMetadata.FromRuntimeSurface("lookup", ToolSource.External, definition.RootElement, true, false,
+            input.RootElement)
+        Assert.Equal("{\"name\":\"lookup\",\"description\":\"\\ud800\",\"\\udc00\":{\"k\":[1e0]}," +
+            "\"isTerminal\":true,\"overridesBuiltInTool\":false,\"input_schema\":$schema}", entry.Value.GetRawText())
+    }
+
     @Theory
     @InlineData("{\"nested\":[{\"\\uD800\":\"kept\",\"RUNTIME\\u004DanagedDefer\":true,\"\\u0061\":1e0}]}",
         "{\"nested\":[{\"\\uD800\":\"kept\",\"\\u0061\":1e0}]}")

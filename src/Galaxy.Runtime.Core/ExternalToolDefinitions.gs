@@ -7,6 +7,7 @@ import System.Buffers
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Linq
+import System.Runtime.InteropServices
 import System.Text.Json
 
 internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArray[SessionTool], Warnings ImmutableArray[string]) {
@@ -51,7 +52,7 @@ internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArr
                                       "skipPermission", "overridesBuiltInTool", "hasHandler", "metadata"} {
                     if tool.TryGetProperty(field, out let value) && (field != "metadata" || value.ValueKind == JsonValueKind.Object) {
                         writer.WritePropertyName(field)
-                        value.WriteTo(writer)
+                        writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(value), skipInputValidation: true)
                     }
                 }
                 if overrides && !tool.TryGetProperty("defer", out _) { writer.WriteString("defer", "never") }
@@ -95,7 +96,9 @@ internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArr
             using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: Limits.MaxJsonNestingDepth + 4})
             writer.WriteStartArray()
             for tool in tools {
-                if let metadata = tool.ExternalMetadata { metadata.WriteTo(writer) }
+                if let metadata = tool.ExternalMetadata {
+                    writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(metadata), skipInputValidation: true)
+                }
             }
             writer.WriteEndArray()
             writer.Flush()
@@ -127,8 +130,7 @@ internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArr
         private func HasReference(value JsonElement) bool {
             if value.ValueKind == JsonValueKind.Object {
                 for property in value.EnumerateObject() {
-                    if property.NameEquals("$$ref") || property.NameEquals("$$dynamicRef") ||
-                        property.NameEquals("$$recursiveRef") || HasReference(property.Value) { return true }
+                    if IsReferenceKeyword(property) || HasReference(property.Value) { return true }
                 }
             } else if value.ValueKind == JsonValueKind.Array {
                 for item in value.EnumerateArray() {
@@ -136,6 +138,15 @@ internal data class ExternalToolDefinitions(Wire JsonElement, Tools ImmutableArr
                 }
             }
             return false
+        }
+
+        private func IsReferenceKeyword(property JsonProperty) bool {
+            try {
+                return property.NameEquals("$$ref") || property.NameEquals("$$dynamicRef") || property.NameEquals("$$recursiveRef")
+            } catch (InvalidOperationException) {
+                // A name with an escaped lone surrogate cannot be a reference keyword.
+                return false
+            }
         }
     }
 }

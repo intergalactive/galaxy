@@ -103,6 +103,18 @@ public class PreparedPromptContextTests {
         Assert.Same(first, second)
     }
 
+    @Fact
+    public func CanonicalJsonFingerprintsEscapedLoneSurrogates() {
+        let lone = Fingerprint("[{\"b\":1,\"\\ud800\":\"\\udc00\"}]")
+        Assert.Equal(lone, Fingerprint("[{\"\\uD800\":\"\\uDC00\",\"b\":1.0}]"))
+        Assert.NotEqual(lone, Fingerprint("[{\"b\":1,\"\\ud801\":\"\\udc00\"}]"))
+        Assert.NotEqual(lone, Fingerprint("[{\"b\":1,\"\\ud800\":\"\\udc01\"}]"))
+        Assert.NotEqual(lone, Fingerprint("[{\"b\":1,\"\\\\ud800\":\"\\\\udc00\"}]"))
+        Assert.NotEqual(Fingerprint("\"\\ud800\""), Fingerprint("\"\\ufffd\""))
+    }
+
+    private func Fingerprint(text string) string -> PreparedPromptCache.Fingerprint(JsonElement.Parse(text))
+
     private async func CaptureAsync(input string) Task[PromptCapture] {
         let clock = ManualTimeProvider()
         let env = Dictionary[string, string?]()

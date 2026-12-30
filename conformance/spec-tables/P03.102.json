@@ -1,0 +1,26 @@
+{
+  "testCoverage": {
+    "07b-U017": [
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.DefaultThresholdSpillsAboveTwentyKilobytesPrivatelyAndCloseDeletesTheFile",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.SizeFormatGoldensRoundHalfAwayFromZero",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.LongLogWithoutSpillUsesHeadBlankLineAndCatalogSuffix",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.HeadNeverSplitsASurrogatePair",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.HostByteCapShortensTheHeadThenFallsBackToTheShortMarkers",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.LeanProfileUsesAScaledThresholdAndAShortPreview"
+    ],
+    "08a-U033": [
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.DefaultThresholdSpillsAboveTwentyKilobytesPrivatelyAndCloseDeletesTheFile",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.KeepTempFilesKnobLeavesSpillFilesAfterClose",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.DisabledLargeOutputNeverSpills",
+      "xunit:Galaxy.Base.Tests.Protocol.ExternalToolRoundTripTests.DisposingTheRootSessionWithoutACloseReasonDeletesSpillFiles",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.ModelTextOverThresholdSpillsPrivatelyWithTheCatalogMessage",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.JsonIsPrettyPrintedInTheFileAndSizedBeforeFormatting",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.FailedWriteKeepsTheOriginalResultAndLogsTheFailure",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.OnlyASuccessfulLogSpillNamesItsPathAndAFailedLogWriteKeepsTheOriginal",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.CleanupDeletesSpillsUnlessKeepTempFilesIsSet",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.ReadingASpillFileRecordsTheSpillingCallOnTheExecuteToolSpan",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.SeparateLogSpillsEvenIfTheModelWriteFails",
+      "xunit:Galaxy.Base.Tests.LargeOutputSpillTests.SkipLargeOutputProcessingAndProgramChildrenKeepRawResults"
+    ]
+  }
+}

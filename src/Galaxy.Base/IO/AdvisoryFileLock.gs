@@ -19,11 +19,41 @@ public sealed class CrossProcessLockException(path string, cause CrossProcessLoc
 
 public sealed class AdvisoryFileLease : IDisposable {
     private var release Action?
+    private let handle SafeFileHandle?
+    private let missing bool
     public let TargetPath string
 
-    internal init(path string, release Action) {
+    internal init(path string, handle SafeFileHandle?, missing bool, release Action) {
         TargetPath = path
+        this.handle = handle
+        this.missing = missing
         this.release = release
+    }
+
+    internal func ReadRevision() Guid? {
+        if handle == nil { return if missing { Guid.Empty } else { nil } }
+        try {
+            let length = RandomAccess.GetLength(handle)
+            if length == 0L { return Guid.Empty }
+            let bytes = GC.AllocateUninitializedArray[uint8](16)
+            if length == bytes.Length && RandomAccess.Read(handle, bytes, 0L) == bytes.Length {
+                let revision = Guid(bytes)
+                if revision != Guid.Empty { return revision }
+            }
+        } catch (IOException) {
+            // A read can still display values without a usable mutation receipt.
+        }
+        return nil
+    }
+
+    internal func AdvanceRevision() Guid {
+        let revision = Guid.NewGuid()
+        let file = handle!!
+        let bytes = revision.ToByteArray()
+        RandomAccess.Write(file, bytes, 0L)
+        if RandomAccess.GetLength(file) != bytes.Length { RandomAccess.SetLength(file, bytes.Length) }
+        RandomAccess.FlushToDisk(file)
+        return revision
     }
 
     public func Dispose() {
@@ -60,31 +90,51 @@ public shared class AdvisoryFileLock {
         throw PlatformNotSupportedException()
     }
 
-    public async func AcquireAsync(path string, clock TimeProvider, cancellationToken CancellationToken,
-                                   crossProcess bool = true) Task[AdvisoryFileLease] {
+    public func AcquireAsync(path string, clock TimeProvider, cancellationToken CancellationToken,
+                             crossProcess bool = true) Task[AdvisoryFileLease] ->
+        AcquireCoreAsync(path, clock, cancellationToken, crossProcess, false)
+
+    internal func AcquireObservationAsync(path string, clock TimeProvider,
+                                          cancellationToken CancellationToken) Task[AdvisoryFileLease] ->
+        AcquireCoreAsync(path, clock, cancellationToken, false, true)
+
+    private async func AcquireCoreAsync(path string, clock TimeProvider, cancellationToken CancellationToken,
+                                        crossProcess bool, observe bool) Task[AdvisoryFileLease] {
         cancellationToken.ThrowIfCancellationRequested()
         let target = ResolveForAcquisition(path, crossProcess)
         let entry = Retain(target)
         var entered = false
         var handle SafeFileHandle? = nil
+        var missing = false
         try {
             await EnterAsync(target, entry, clock, cancellationToken).ConfigureAwait(false)
             entered = true
             cancellationToken.ThrowIfCancellationRequested()
             if crossProcess {
                 handle = await AcquireCrossProcessAsync(target + ".lock", clock, cancellationToken).ConfigureAwait(false)
+            } else if observe {
+                // Reads must neither create the sidecar nor wait for a foreign writer.
+                let sidecar = target + ".lock"
+                try {
+                    handle = if OperatingSystem.IsWindows() { WindowsAtomicFile.TryOpenLease(sidecar, true) }
+                        else { TryOpenUnixLease(sidecar, existingOnly: true) }
+                } catch (FileNotFoundException) {
+                    missing = true
+                } catch (e Exception) when (IsUnusable(e)) {
+                    // This snapshot cannot authorize a guarded write.
+                }
             }
             cancellationToken.ThrowIfCancellationRequested()
             if !PathComparer.Equals(target, Resolve(path)) { throw AtomicFileWriter.DestinationChanged(path) }
-            return OwnLease(target, entry, handle)
+            return OwnLease(target, entry, handle, missing)
         } catch (Exception) {
             Release(target, entry, entered, handle)
             rethrow
         }
     }
 
-    private func OwnLease(target string, entry Entry, handle SafeFileHandle?) AdvisoryFileLease ->
-        AdvisoryFileLease(target, () -> Release(target, entry, true, handle))
+    private func OwnLease(target string, entry Entry, handle SafeFileHandle?, missing bool) AdvisoryFileLease ->
+        AdvisoryFileLease(target, handle, missing, () -> Release(target, entry, true, handle))
 
     private func ResolveForAcquisition(path string, crossProcess bool) string {
         try {
@@ -185,7 +235,8 @@ public shared class AdvisoryFileLock {
         }
     }
 
-    internal func TryOpenUnixLease(path string, beforeDarwinPublish Action? = nil) SafeFileHandle? {
+    internal func TryOpenUnixLease(path string, beforeDarwinPublish Action? = nil,
+                                  existingOnly bool = false) SafeFileHandle? {
         let parent = Path.GetDirectoryName(path)!!
         let name = Path.GetFileName(path)
         using let directory = UnixFilePermissions.OpenDirectory(parent)
@@ -199,6 +250,7 @@ public shared class AdvisoryFileLock {
         }
         UnixFilePermissions.RequirePrivateParent(directory, parent)
         let existing = UnixFilePermissions.ReadAt(directory, name)
+        if existing == nil && existingOnly { throw FileNotFoundException(nil, path) }
         if existing != nil { CheckLeaseFile(path, existing.Value, user) }
         let darwin = OperatingSystem.IsMacOS()
         if existing == nil && OperatingSystem.IsMacOS() {

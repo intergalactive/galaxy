@@ -119,7 +119,7 @@ internal shared class WindowsAtomicFile {
                 // Legacy Windows replacement cannot overwrite an open target, even with delete sharing.
                 original?.Dispose()
             }
-            WriteStage(parent, target, exists, temporary, durable, access, write, flush, delay, validate, inspectStage, applyDacl)
+            WriteStage(parent, target, exists, temporary, durable, access, write, flush, delay, validate, inspectStage, applyDacl, expectation)
         } finally {
             for pin in directoryPins { pin.Dispose() }
         }
@@ -127,9 +127,11 @@ internal shared class WindowsAtomicFile {
 
     private func WriteStage(parent SafeFileHandle, target string, exists bool, temporary string, durable bool, access RawSecurityDescriptor?,
                             write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan], validate Action,
-                            inspectStage Action[SafeFileHandle]?, applyDacl Action[SafeFileHandle]?) {
+                            inspectStage Action[SafeFileHandle]?, applyDacl Action[SafeFileHandle]?,
+                            expectation AtomicFileExpectation?) {
         let stageRights = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.Synchronize |
-            FileSystemRights.ChangePermissions | FileSystemRights.ReadPermissions
+            FileSystemRights.ChangePermissions | FileSystemRights.ReadPermissions |
+            (if expectation != nil { FileSystemRights.ReadAttributes } else { FileSystemRights(0) })
         let rights = if exists { stageRights } else { stageRights | FileSystemRights.TakeOwnership }
         let privateAcl = PrivateStageDescriptor()
         using let handle = CreateStage(parent, temporary, uint32(rights), durable, privateAcl)
@@ -141,6 +143,7 @@ internal shared class WindowsAtomicFile {
                 throw IOException("Staged file '$temporary' was not created with its protected current-user DACL.")
             }
             inspectStage?.Invoke(handle)
+            if expectation != nil { expectation.StagedIdentity = Identity(handle, temporary) }
             {
                 using let borrowed = SafeFileHandle(handle.DangerousGetHandle(), false)
                 using let stream = FileStream(borrowed, FileAccess.Write)
@@ -687,15 +690,16 @@ internal shared class WindowsAtomicFile {
         return Path.Combine(FinalPath(parent, parentPath, true), Path.GetFileName(resolved))
     }
 
-    internal func TryOpenLease(path string) SafeFileHandle? {
+    internal func TryOpenLease(path string, existingOnly bool = false) SafeFileHandle? {
         let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {
-            // OPEN_ALWAYS, exclusive data access, and do not follow a lock-file reparse point.
-            let handle = CreateFile(name, 0xC0000000u, 0, IntPtr.Zero, 4, OpenReparsePoint, IntPtr.Zero)
+            // OPEN_EXISTING or OPEN_ALWAYS, exclusive data access, and do not follow reparse points.
+            let handle = CreateFile(name, 0xC0000000u, 0, IntPtr.Zero, if existingOnly { 3u } else { 4u }, OpenReparsePoint, IntPtr.Zero)
             if handle.IsInvalid {
                 let error = Marshal.GetLastPInvokeError()
                 handle.Dispose()
                 if error == 32 || error == 33 { return nil }
+                if existingOnly && error == 2 { throw FileNotFoundException(nil, path) }
                 throw Win32Failure("Cannot open the file lease", path, error)
             }
             try {

@@ -47,6 +47,8 @@ internal sealed class FileState {
     internal var Bytes ReadOnlyMemory[uint8]? = nil
     internal var Snapshot JsonFileSnapshot? = nil
     internal var Revision int64 = 0L
+    internal var LeaseRevision Guid? = nil
+    internal var Identity (int64, int64, int64)? = nil
 }
 
 internal shared class FileStateRegistry {
@@ -80,10 +82,10 @@ public sealed class JsonFileStore {
     }
 
     public async func ReadAsync(cancellationToken CancellationToken) Task[JsonFileSnapshot] {
-        using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, cancellationToken, false).ConfigureAwait(false)
+        using let lease = await AdvisoryFileLock.AcquireObservationAsync(path, clock, cancellationToken).ConfigureAwait(false)
         let state = State(lease.TargetPath)
         let baseline = await AtomicFileRead.CaptureAsync(lease.TargetPath, clock, cancellationToken).ConfigureAwait(false)
-        return Observe(lease.TargetPath, state, baseline?.Bytes)
+        return Observe(lease.TargetPath, state, baseline, lease.ReadRevision())
     }
 
     // A nil argument removes a key; a JsonElement of kind Null stores JSON null.
@@ -158,7 +160,7 @@ public sealed class JsonFileStore {
         let file = lease.TargetPath
         let state = State(file)
         let baseline = await AtomicFileRead.CaptureAsync(file, clock, cancellationToken).ConfigureAwait(false)
-        let current = Observe(file, state, baseline?.Bytes)
+        let current = Observe(file, state, baseline, lease.ReadRevision())
         if !current.CanWrite { throw InvalidConfigurationException(file) }
         afterRead?.Invoke()
         let values = OrderedDictionary[string, JsonElement](current.Values, StringComparer.Ordinal)
@@ -177,22 +179,37 @@ public sealed class JsonFileStore {
         let committed = Parse(file, state, bytes, current.BaselineRevision, revisions)
         if !committed.CanWrite { throw InvalidConfigurationException(file) }
         cancellationToken.ThrowIfCancellationRequested()
-        AtomicFileWriter.WriteObserved(path, file, baseline, bytes)
+        // Persist the token first: an interrupted write may invalidate a receipt,
+        // but must not publish the data while leaving the old token in place.
+        let leaseRevision = lease.AdvanceRevision()
+        let identity = AtomicFileWriter.WriteObserved(path, file, baseline, bytes)
         // After publication there is no cancellation point before refreshing the cache.
         state.Bytes = bytes
         state.Revision = revision
+        state.LeaseRevision = leaseRevision
+        state.Identity = identity
         state.Snapshot = committed
         return committed
     }
 
-    private func Observe(file string, state FileState, bytes ReadOnlyMemory[uint8]?) JsonFileSnapshot {
+    private func Observe(file string, state FileState, baseline AtomicFileBaseline?, leaseRevision Guid?) JsonFileSnapshot {
+        let bytes = baseline?.Bytes
+        let identity = baseline?.Identity
+        let cachedIdentity = state.Identity
+        let sameIdentity = if identity == nil || cachedIdentity == nil {
+            identity == nil && cachedIdentity == nil
+        } else { identity.Value == cachedIdentity.Value }
+        let cachedRevision = state.LeaseRevision
         let previous = state.Snapshot
-        if previous != nil && SameBytes(bytes, state.Bytes) { return previous }
+        if previous != nil && leaseRevision != nil && cachedRevision != nil && cachedRevision.Value == leaseRevision.Value &&
+            sameIdentity && SameBytes(bytes, state.Bytes) { return previous }
         let revision = state.Revision + 1L
         let revisions = Dictionary[string, int64](StringComparer.Ordinal)
         let snapshot = Parse(file, state, bytes, revision, revisions)
         state.Bytes = bytes
         state.Revision = revision
+        state.LeaseRevision = leaseRevision
+        state.Identity = identity
         state.Snapshot = snapshot
         return snapshot
     }

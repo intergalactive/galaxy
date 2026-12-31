@@ -20,6 +20,74 @@ import Xunit
 
 public class PersistenceTests {
     @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SameValueRewriteInAnotherProcessInvalidatesGuardedWrites(legacy bool) Task {
+        using let dir = TestTempDirectory()
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(45))
+        let token = watchdog.Token
+        let path = dir.ChildPath("settings.json")
+        let store = JsonFileStore(path, TimeProvider.System)
+        if legacy {
+            File.WriteAllText(path, "{\n  \"key\": true\n}\n")
+            // Create an empty, correctly permissioned sidecar as an older runtime would.
+            using let lease = await AdvisoryFileLock.AcquireAsync(path, TimeProvider.System, token)
+        } else {
+            let _ = await store.WriteKeyAsync("key", JsonElement.Parse("true"), token)
+        }
+        let snapshot = await store.ReadAsync(token)
+        let before = File.ReadAllText(path)
+        using let child = StartChild("persistence-rewrite", path)
+        try {
+            await child.WaitForExitAsync(token)
+            Assert.Equal(0, child.ExitCode)
+            Assert.Equal(before, File.ReadAllText(path))
+            let _ = await Assert.ThrowsAsync[StaleConfigurationException](() ->
+                store.DeleteKeyIfUnchangedAsync("key", snapshot, token))
+            let _ = await Assert.ThrowsAsync[StaleConfigurationException](() ->
+                store.ReplaceAsync(snapshot, JsonElement.Parse("{}"), token))
+            Assert.Equal(before, File.ReadAllText(path))
+            let current = await store.ReadAsync(token)
+            let deleted = await store.DeleteKeyIfUnchangedAsync("key", current, token)
+            Assert.False(deleted.Values.ContainsKey("key"))
+        } finally {
+            if !child.HasExited { child.Kill() }
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SameBytesRenameWithoutRevisionChangeInvalidatesGuardedDelete(legacy bool) Task {
+        using let dir = TestTempDirectory()
+        let token = CancellationToken.None
+        let clock = TimeProvider.System
+        let path = dir.ChildPath("settings.json")
+        let store = JsonFileStore(path, clock)
+        if legacy {
+            File.WriteAllText(path, "{\n  \"key\": true\n}\n")
+            using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, token)
+        } else {
+            let written = await store.WriteKeyAsync("key", JsonElement.Parse("true"), token)
+            Assert.Same(written, await store.ReadAsync(token))
+        }
+        let snapshot = await store.ReadAsync(token)
+        let sidecar = File.ReadAllBytes(path + ".lock")
+        let before = File.ReadAllText(path)
+        {
+            // An older writer holds the same lease but replaces only the target.
+            using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, token)
+            let staging = dir.ChildPath("replacement.json")
+            File.Copy(path, staging)
+            File.Move(staging, path, true)
+        }
+        Assert.Equal[uint8](sidecar, File.ReadAllBytes(path + ".lock"))
+        let _ = await Assert.ThrowsAsync[StaleConfigurationException](() ->
+            store.DeleteKeyIfUnchangedAsync("key", snapshot, token))
+        Assert.Equal(before, File.ReadAllText(path))
+    }
+
+    @Theory
     @InlineData("settings.json", false)
     @InlineData("config.json", true)
     public async func TwoProcessesDoNotLoseUpdates(fileName string, global bool) Task {
@@ -189,6 +257,9 @@ public class PersistenceTests {
         using let child = StartChild("persistence-hold", path)
         try {
             Assert.Equal("ready", await child.StandardOutput.ReadLineAsync(token))
+            let store = JsonFileStore(path, TimeProvider.System)
+            let readWhileHeld = await store.ReadAsync(token)
+            Assert.Empty(readWhileHeld.Values)
             let acquiring = AdvisoryFileLock.AcquireAsync(path, clock, token)
             Assert.False(acquiring.IsCompleted)
             await AdvanceToJustBeforeLeaseDeadline(clock, token)
@@ -200,6 +271,8 @@ public class PersistenceTests {
             child.StandardInput.Close()
             await child.WaitForExitAsync(token)
             Assert.Equal(0, child.ExitCode)
+            let _ = await Assert.ThrowsAsync[StaleConfigurationException](() ->
+                store.ReplaceAsync(readWhileHeld, JsonElement.Parse("{}"), token))
             using let recovered = await AdvisoryFileLock.AcquireAsync(path, clock, token)
             let notADirectory = dir.ChildPath("regular-file")
             File.WriteAllText(notADirectory, "")

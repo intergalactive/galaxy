@@ -73,7 +73,10 @@ internal shared class UnixAtomicFile {
             if entry == nil || !identity.SameIdentity(entry.Value) {
                 throw IOException("The staged file '$temporary' changed before commit.")
             }
-            if expectation != nil { CheckBaseline(directory, name, target, expectation.Baseline) }
+            if expectation != nil {
+                CheckBaseline(directory, name, target, expectation.Baseline)
+                expectation.StagedIdentity = (identity.Device, identity.Inode, 0L)
+            }
             if !SameAcl(ValidateTarget(path, target, directory, directoryStatus, metadata), acl) {
                 throw AtomicFileWriter.DestinationChanged(path)
             }

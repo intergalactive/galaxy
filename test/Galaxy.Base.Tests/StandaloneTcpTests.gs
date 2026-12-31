@@ -22,6 +22,7 @@ import System.Reflection
 import System.Text
 import System.Text.Json
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 import Xunit
 
@@ -377,12 +378,8 @@ public class StandaloneTcpTests {
             Assert.True(writer.TryEnqueue(Encoding.UTF8.GetBytes("{}")))
             await sink.Entered.Task.WaitAsync(watchdog)
             runtime.ConnectionCompleteInput(id)
-            let draining = shutdown.DrainAsync(id)
-            await clock.FirstAttempt.Task.WaitAsync(watchdog)
-            clock.Advance(TimeSpan.FromMilliseconds(29_999))
-            await clock.LastMillisecond.Task.WaitAsync(watchdog)
-            Assert.False(draining.IsCompleted)
-            clock.Advance(TimeSpan.FromMilliseconds(1))
+            let draining = clock.TrackDrain(shutdown, id)
+            await clock.AdvanceToDrainDeadlineAsync(draining, TimeSpan.FromSeconds(30), watchdog)
             Assert.False(await draining.WaitAsync(watchdog))
             Assert.False(writer.Completion.IsCompleted)
             Assert.True(managed.ContainsKey(id))
@@ -472,17 +469,42 @@ public class StandaloneTcpTests {
 
     private class TcpDrainClock : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider()
-        internal let FirstAttempt TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        internal let LastMillisecond TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private let inDrain AsyncLocal[bool] = AsyncLocal[bool]()
+        private let armed Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
 
-        internal func Advance(duration TimeSpan) -> clock.Advance(duration)
+        internal func TrackDrain(shutdown StandaloneShutdown, id uint32) Task[bool] {
+            inDrain.Value = true
+            try { return shutdown.DrainAsync(id) }
+            finally { inDrain.Value = false }
+        }
+
+        internal async func AdvanceToDrainDeadlineAsync(draining Task[bool], budget TimeSpan, watchdog TimeSpan) Task {
+            using let deadline = CancellationTokenSource(watchdog)
+            var remaining = budget
+            for {
+                let next = armed.Reader.ReadAsync(deadline.Token).AsTask()
+                let _ = await Task.WhenAny(next, draining).WaitAsync(deadline.Token)
+                Assert.False(draining.IsCompleted, "Drain completed before its deadline.")
+                let due = await next
+                if due >= remaining {
+                    let lastStep = TimeSpan.FromTicks(1)
+                    clock.Advance(remaining - lastStep)
+                    Assert.False(draining.IsCompleted, "Drain completed before its deadline.")
+                    clock.Advance(lastStep)
+                    return
+                }
+                clock.Advance(due)
+                remaining -= due
+            }
+        }
+
         public override func GetTimestamp() int64 -> clock.GetTimestamp()
         public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
         public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = clock.CreateTimer(callback, state, dueTime, period)
-            if dueTime == TimeSpan.FromSeconds(1) { let _ = FirstAttempt.TrySetResult() }
-            if dueTime == TimeSpan.FromMilliseconds(1) { let _ = LastMillisecond.TrySetResult() }
+            // Ignore timers from the transport teardown and other engine work.
+            if inDrain.Value && dueTime > TimeSpan.Zero { let _ = armed.Writer.TryWrite(dueTime) }
             return timer
         }
     }

@@ -10,21 +10,26 @@ import Xunit
 
 public class SystemPromptPurityTests {
     private const CoreNamespace string = "Galaxy.Runtime.Core.Prompts."
+    private const TagCatalogType string = "Galaxy.Base.Tools.ModelVisibleTags"
     private const WhitespaceType string = "Galaxy.Base.Strings.PromptWhitespace"
     private const PromptStringsType string = "Galaxy.Base.Strings.PromptStrings"
 
     @Fact
     public func AssemblerAndSharedTrimHaveNoAmbientAccess() {
         using let core = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.Core.dll"))
+        using let tagCatalog = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Base.dll"))
         using let strings = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Base.Strings.dll"))
         let violations = List[string]()
-        Check(core, owner -> owner.StartsWith(CoreNamespace, StringComparison.Ordinal), violations)
+        // The shared tag catalog only formats text. Audit its implementation as well as the prompt caller.
+        Check(core, owner -> owner.StartsWith(CoreNamespace, StringComparison.Ordinal), violations, allowTagFormatting: true)
+        Check(tagCatalog, owner -> owner == TagCatalogType, violations)
         Check(strings, owner -> owner == WhitespaceType, violations)
         Check(strings, owner -> owner == PromptStringsType, violations)
         Assert.True(violations.Count == 0, string.Join("\n", violations))
     }
 
-    private func Check(image ManagedAssembly, inScope Func[string, bool], violations List[string]) {
+    private func Check(image ManagedAssembly, inScope Func[string, bool], violations List[string],
+                       allowTagFormatting bool = false) {
         let resolver = UninstantiatedTypeNames(image)
         var methods = 0
         for handle in image.Metadata.MethodDefinitions {
@@ -53,6 +58,8 @@ public class SystemPromptPurityTests {
                         if !inScope(target.DeclaringType) &&
                             !(target.DeclaringType == WhitespaceType && target.MethodName == "Trim") &&
                             !(target.DeclaringType == PromptStringsType && target.MethodName == "Get") &&
+                            !(allowTagFormatting && target.DeclaringType == TagCatalogType &&
+                                target.MethodName is ("Start" or "Wrap")) &&
                             !PureFrameworkCall(target) {
                             violations.Add("$origin calls ${target.FullKey()}")
                         }

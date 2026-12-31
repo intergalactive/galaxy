@@ -1,9 +1,9 @@
 package Galaxy.Base.Tools
 
 import System
+import System.Buffers
 import System.Globalization
 import System.Text.Json
-import System.Text.Json.Nodes
 
 internal sealed class ShellDescriptionText(windows bool, linux bool, notifications bool) {
     private let shell string = BuiltinToolPlan.ShellName(windows)
@@ -164,13 +164,30 @@ internal sealed class ShellDescriptionText(windows bool, linux bool, notificatio
             "If you encounter any of these patterns, refuse to execute the command and explain the danger.")
 
     private func Describe(schema JsonElement, descriptions []string) JsonElement {
-        let node = JsonNode.Parse(schema.GetRawText())!!.AsObject()
-        let fields = node["properties"]!!.AsObject()
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
         var index = 0
-        for field in fields {
-            field.Value["description"] = JsonValue.Create(descriptions[index])
-            index++
+        writer.WriteStartObject()
+        for field in schema.EnumerateObject() {
+            if field.Name != "properties" {
+                field.WriteTo(writer)
+                continue
+            }
+            writer.WriteStartObject(field.Name)
+            for property in field.Value.EnumerateObject() {
+                writer.WriteStartObject(property.Name)
+                for attribute in property.Value.EnumerateObject() {
+                    attribute.WriteTo(writer)
+                }
+                writer.WriteString("description", descriptions[index])
+                writer.WriteEndObject()
+                index++
+            }
+            writer.WriteEndObject()
         }
-        return JsonElement.Parse(node.ToJsonString())
+        writer.WriteEndObject()
+        writer.Flush()
+        using let described = JsonDocument.Parse(buffer.WrittenMemory, JsonDocumentOptions{MaxDepth: 8})
+        return described.RootElement.Clone()
     }
 }

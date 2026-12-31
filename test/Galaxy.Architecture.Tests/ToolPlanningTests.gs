@@ -138,6 +138,16 @@ public class ToolPlanningTests {
             if owner == "System.Span`1" { return target.MethodName == "get_Item" }
             if owner == "System.Text.Json.JsonDocumentOptions" { return target.MethodName == "set_MaxDepth" }
         }
+        if caller is "Galaxy.Base.Tools.BuiltinToolPlan" or "Galaxy.Base.Tools.ShellDescriptionText" {
+            if owner == "System.Globalization.CultureInfo" { return target.MethodName == "get_InvariantCulture" }
+            if owner == "System.Int32" {
+                return target.MethodName == "ToString" &&
+                    target.Signature.Contains("System.IFormatProvider", StringComparison.Ordinal)
+            }
+            if caller == "Galaxy.Base.Tools.ShellDescriptionText" && owner == "System.Text.Json.JsonDocumentOptions" {
+                return target.MethodName == "set_MaxDepth"
+            }
+        }
         if target.Signature.Contains("System.IO.", StringComparison.Ordinal) { return false }
         return owner.StartsWith("System.Collections.Generic.", StringComparison.Ordinal) ||
             owner.StartsWith("System.Collections.Immutable.ImmutableArray", StringComparison.Ordinal) ||

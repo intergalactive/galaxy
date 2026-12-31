@@ -22,8 +22,10 @@ instructions, including whether to wait for notification or read in a loop.
   instructions stay separate from the function description and parameter
   descriptions; they do not capture a repository path or working directory.
 - Keep the tag catalog in the tool layer so both shell text and the runtime
-  can use it without duplicating markers. Bash alone includes the refusal
-  block for shell expansion that tries to hide or construct commands.
+  can use it without duplicating markers. The prompt purity gate scans the
+  shared formatter itself; the tool-plan gate permits only invariant wait
+  formatting and bounded, in-memory schema annotation. Bash alone includes
+  the refusal block for shell expansion that tries to hide or construct commands.
 - Check the original prose with named directive predicates, word-count
   bounds, and a golden for the complete variant matrix. The existing tool
   array golden also covers wire serialization. To refresh after reviewing

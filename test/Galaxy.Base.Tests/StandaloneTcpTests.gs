@@ -449,6 +449,7 @@ public class StandaloneTcpTests {
                 runtime.RetireTcpConnection(id)
                 Assert.True(managed.ContainsKey(id))
             }
+            Assert.False(quiesced.Task.IsCompleted, "The writer is still held in the sink.")
             sink.Release.SetResult()
             await quiesced.Task.WaitAsync(watchdog)
             // Quiescence can be reported before the owning scope publishes task completion.
@@ -522,7 +523,8 @@ public class StandaloneTcpTests {
 
         public func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
             Entered.SetResult()
-            return ValueTask(Release.Task.WaitAsync(TestWatchdog.Timeout))
+            // The test's finally releases the sink even if a watchdog expires.
+            return ValueTask(Release.Task)
         }
 
         public func FlushAsync(cancellationToken CancellationToken) ValueTask -> ValueTask.CompletedTask

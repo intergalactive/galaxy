@@ -52,10 +52,17 @@ Owner decision intergalactive/galaxy#685 settles the timed-out write case:
     `resolvedPath` and, when needed, `encodedPath`.
   - `resolvedPath` keeps the provider's spelling. The manager splits
     off the parent at the provider's separator, resolves the parent
-    with the provider, and rejoins with the same separator. It never
+    with the provider, and rejoins in the resolved parent's syntax. It never
     rewrites the path in host form, so a slash-rooted target path stays
     POSIX on a Windows host. A root parent keeps its separator (`/`
     or `C:\`).
+  - Under the decision in intergalactive/galaxy#752, ordinary Unicode
+    (including valid surrogate pairs) needs no `encodedPath`. Otherwise
+    the record preserves native Unix bytes or Windows UTF-16 code units.
+  - A content preimage records the original permission mode when the
+    provider supplies it. That is not the mode of the private backup.
+    Unmeasured per-file deltas are absent; initial snapshot totals are
+    zero. P04.41 computes measured deltas at finalization.
   - A read-only turn produces no snapshot.
   - Each turn holds at most 500 paths. Later new paths count toward
     `omittedFileCount` and set `wasFileSetCapped`.
@@ -74,7 +81,8 @@ Owner decision intergalactive/galaxy#685 settles the timed-out write case:
     turn wins.
   - Content up to 10 MiB is copied into the session directory's backup
     store.
-  - Staging faults return no lease, and the tool result does not change.
+  - Staging faults record a skipped preimage, and the tool result does
+    not change.
 - **Settlement.**
   - Settlement is an extension of the write worker. It runs before the
     driver's pending work completes, so the path mutex stays held through
@@ -110,21 +118,25 @@ Owner decision intergalactive/galaxy#685 settles the timed-out write case:
     it on the drain would be sync-over-async on the disposal path. The
     drain is wired in with P04.
 - **Backup files.**
-  - On Linux and macOS, the backup directories are opened component by
-    component with `O_NOFOLLOW | O_DIRECTORY`, so a symlink fails instead
-    of being followed.
-  - Directories are mode `0700`. Blobs are written through a private
-    staging file, mode `0600`, and renamed into place.
+  - Under intergalactive/galaxy#752, the store descends from the filesystem
+    root without following links and verifies the private session
+    directory on its open handle. It pins that anchor once for the store's
+    lifetime. Descents, directory creation, blob opens and publication are
+    relative to held directory handles, never reconstructed path names.
+  - Linux and macOS use `openat`/`mkdirat`-style operations. Directories
+    are owner-only (`0700`); blobs are staged privately (`0600`) and
+    renamed into place.
+  - Windows opens entries without following reparse points, checks the
+    opened directory identities against relative reopens, and requires a
+    private owner DACL. File creation and rename have no path fallback.
+    If the filesystem cannot supply these guarantees, the capture is
+    skipped without changing the tool result.
 
 ### Interim choices
 
 The following choices fill gaps in the specification. Each one is interim
 until the specification says otherwise.
 
-- **Paths and line counts.**
-  - `encodedPath` is set only for lone UTF-16 surrogates.
-  - Line deltas are `0`.
-  - The file mode is not captured.
 - **Enablement.**
   - Steering `user.message` deliveries do not begin turns.
   - Nothing is captured without a session directory, which requires
@@ -134,10 +146,6 @@ until the specification says otherwise.
   - `omittedFileCount` is counted at staging time.
   - A staging or verification read has its own 30 s deadline. A staging
     timeout gives a skipped preimage.
-- **Backup files.**
-  - Ancestors of the session directory are trusted.
-  - Windows backups rely on reparse-point checks, not handle-relative
-    opens.
 - **Restore.** A minimal restore precedes the full rewind operation.
 
 ## Alternatives Considered

@@ -18,7 +18,7 @@ internal data class EncodedNativePath(Encoding string, Value string)
 
 internal data class FileState(Kind FileStateKind, ContentHash string? = nil, BackupFile string? = nil,
                               Size int64? = nil, ResolvedPath string? = nil, EncodedPath EncodedNativePath? = nil,
-                              Target string? = nil, Reason string? = nil) {
+                              Target string? = nil, Reason string? = nil, Mode UnixFileMode? = nil) {
     shared {
         internal let Absent FileState = FileState(FileStateKind.Absent)
         internal func Skipped(reason string) FileState -> FileState(FileStateKind.Skipped, Reason: reason)
@@ -43,11 +43,12 @@ internal interface IRewindBackupStore {
 }
 
 // Backups live in the session directory, never in the user's working tree.
-internal sealed class RewindBackupStore(sessionDirectory string) : IRewindBackupStore {
+internal sealed class RewindBackupStore(sessionDirectory string) : IRewindBackupStore, IDisposable {
     private let files RewindBackupFiles = RewindBackupFiles(sessionDirectory, []string{"rewind-file-snapshots", "backups"})
 
     public func Write(contentHash string, bytes []uint8) { files.Write(contentHash, bytes) }
     public func TryRead(contentHash string, maxBytes int32) ([]uint8)? -> files.TryRead(contentHash, maxBytes)
+    public func Dispose() { files.Dispose() }
 }
 
 internal sealed class RewindTurn(eventId string, userMessage string) {
@@ -165,6 +166,7 @@ internal sealed class RewindCaptureManager(backups IRewindBackupStore, clock Tim
             fenced = true
             active = nil
         }
+        if let disposable = backups as IDisposable { disposable.Dispose() }
     }
 
     // Interim restore of the captured suffix that starts at eventId; the full rewind algorithm is separate.
@@ -270,7 +272,8 @@ internal sealed class RewindCaptureManager(backups IRewindBackupStore, clock Tim
         }
         let hash = Hash(bytes)
         if stage { backups.Write(hash, bytes) }
-        return FileState(FileStateKind.Content, hash, if stage { hash } else { nil }, int64(bytes.Length), resolved, encoded)
+        return FileState(FileStateKind.Content, hash, if stage { hash } else { nil }, int64(bytes.Length), resolved, encoded,
+            Mode: if stage { stat.PermissionMode } else { nil })
     }
 
     private async func ResolvedPathAsync(files IWorkspaceFiles, path string, token CancellationToken) Task[string?] {
@@ -283,7 +286,10 @@ internal sealed class RewindCaptureManager(backups IRewindBackupStore, clock Tim
             let physical = await files.RealPathAsync(path.Substring(0, if root { split + 1 } else { split }), token)
                 .ConfigureAwait(false)
             let name = path.Substring(split + 1)
-            return if physical.EndsWith(separator) { physical + name } else { physical + separator + name }
+            let physicalSplit = SeparatorIndex(physical)
+            if physicalSplit == physical.Length - 1 && physicalSplit >= 0 { return physical + name }
+            let nativeSeparator = if physicalSplit >= 0 { physical[physicalSplit] } else { separator }
+            return physical + nativeSeparator + name
         } catch (OperationCanceledException) when token.IsCancellationRequested {
             rethrow
         } catch (Exception) {
@@ -349,7 +355,16 @@ internal sealed class RewindCaptureManager(backups IRewindBackupStore, clock Tim
     }
 
     shared {
-        internal func PathHash(path string) string -> Hash(Encoding.UTF8.GetBytes(path)).Substring(0, 32)
+        internal func PathHash(path string) string {
+            try {
+                let encoded = Encode(path)
+                let bytes = if encoded == nil { Encoding.UTF8.GetBytes(path) } else { Convert.FromBase64String(encoded.Value) }
+                return Hash(bytes).Substring(0, 32)
+            } catch (IOException) {
+                // A skipped record can still name malformed provider input.
+                return Hash(WideBytes(path)).Substring(0, 32)
+            }
+        }
 
         internal func Hash(bytes []uint8) string -> Convert.ToHexStringLower(SHA256.HashData(bytes))
 
@@ -362,24 +377,48 @@ internal sealed class RewindCaptureManager(backups IRewindBackupStore, clock Tim
         private func SeparatorIndex(path string) int32 ->
             if WindowsSpelling(path) { path.LastIndexOfAny([]char{'/', '\\'}) } else { path.LastIndexOf('/') }
 
-        private func WindowsSpelling(path string) bool -> OperatingSystem.IsWindows() && !path.StartsWith('/')
+        private func WindowsSpelling(path string) bool ->
+            path.StartsWith('\\') || (path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':')
 
-        // Interim: only lone UTF-16 surrogates need a lossless spelling; Unix byte paths arrive already decoded.
+        // Unix providers can represent an undecodable byte 0x80–0xFF as U+DC80–U+DCFF.
         private func Encode(path string) EncodedNativePath? {
             for i in 0 ... path.Length {
                 let c = path[i]
                 if Char.IsHighSurrogate(c) && i + 1 < path.Length && Char.IsLowSurrogate(path[i + 1]) { continue }
                 if Char.IsLowSurrogate(c) && i > 0 && Char.IsHighSurrogate(path[i - 1]) { continue }
                 if Char.IsSurrogate(c) {
-                    let units = GC.AllocateArray[uint8](path.Length * 2)
-                    for j in 0 ... path.Length {
-                        units[2 * j] = uint8(int32(path[j]) & 0xFF)
-                        units[2 * j + 1] = uint8(int32(path[j]) >> 8)
-                    }
-                    return EncodedNativePath("windowsWide", Convert.ToBase64String(units))
+                    if !WindowsSpelling(path) { return EncodeUnixBytes(path) }
+                    return EncodedNativePath("windowsWide", Convert.ToBase64String(WideBytes(path)))
                 }
             }
             return nil
+        }
+
+        private func WideBytes(path string) []uint8 {
+            let units = GC.AllocateArray[uint8](path.Length * 2)
+            for i in 0 ... path.Length {
+                units[2 * i] = uint8(int32(path[i]) & 0xFF)
+                units[2 * i + 1] = uint8(int32(path[i]) >> 8)
+            }
+            return units
+        }
+
+        private func EncodeUnixBytes(path string) EncodedNativePath {
+            let utf8 = UTF8Encoding(false, true)
+            using let bytes = MemoryStream()
+            var start = 0
+            for i in 0 ... path.Length {
+                let c = int32(path[i])
+                if Char.IsHighSurrogate(path[i]) && i + 1 < path.Length && Char.IsLowSurrogate(path[i + 1]) { continue }
+                if Char.IsLowSurrogate(path[i]) && i > 0 && Char.IsHighSurrogate(path[i - 1]) { continue }
+                if !Char.IsSurrogate(path[i]) { continue }
+                if c < 0xDC80 || c > 0xDCFF { throw IOException("The provider path has no lossless Unix spelling.") }
+                bytes.Write(utf8.GetBytes(path.Substring(start, i - start)))
+                bytes.WriteByte(uint8(c - 0xDC00))
+                start = i + 1
+            }
+            bytes.Write(utf8.GetBytes(path.Substring(start)))
+            return EncodedNativePath("unixBytes", Convert.ToBase64String(bytes.ToArray()))
         }
     }
 }

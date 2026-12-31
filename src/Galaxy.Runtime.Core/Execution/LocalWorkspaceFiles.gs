@@ -5,11 +5,14 @@ import System
 import System.Collections.Generic
 import System.Globalization
 import System.IO
+import System.Security.AccessControl
 import System.Security.Cryptography
+import System.Security.Principal
 import System.Threading
 import System.Threading.Tasks
 
-internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentFiles, IWorkspaceLocalPaths, IWorkspaceNoFollowReads {
+internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentFiles, IWorkspaceLocalPaths, IWorkspaceNoFollowReads,
+                                           IPrivateFileCreation {
     shared {
         internal let Instance LocalWorkspaceFiles = LocalWorkspaceFiles()
 
@@ -102,6 +105,26 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentF
                 FileAccess.Write, FileShare.Read, 4096, FileOptions.Asynchronous)
         } else { UnixAtomicFile.OpenWorkspaceFile(entry, FileAccess.Write, overwrite) }
         return ValueTask[Stream](output)
+    }
+
+    public func CreatePrivateAsync(path string, token CancellationToken) ValueTask[PrivateFile] {
+        token.ThrowIfCancellationRequested()
+        let absolute = Absolute(path)
+        let parent = RealPath(Path.GetDirectoryName(absolute)!!, token)
+        let destination = Path.Combine(parent, Path.GetFileName(absolute))
+        if OperatingSystem.IsWindows() {
+            let security = FileSecurity()
+            security.SetAccessRuleProtection(true, false)
+            let user = WindowsIdentity.GetCurrent().User ?? throw IOException("The current user has no security identifier.")
+            security.SetOwner(user)
+            security.AddAccessRule(FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow))
+            return ValueTask[PrivateFile](PrivateFile(destination,
+                FileSystemAclExtensions.Create(FileInfo(destination), FileMode.CreateNew,
+                    FileSystemRights.Write | FileSystemRights.Synchronize, FileShare.None, 4096, FileOptions.Asynchronous, security)))
+        }
+        return ValueTask[PrivateFile](PrivateFile(destination, FileStream(destination, FileStreamOptions{
+            Mode: FileMode.CreateNew, Access: FileAccess.Write, Share: FileShare.None, Options: FileOptions.Asynchronous,
+            UnixCreateMode: UnixFileMode.UserRead | UnixFileMode.UserWrite })))
     }
 
     public func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]] {
@@ -220,7 +243,8 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentF
                 default: WorkspaceEntryKind.Other
             }
             let time = DateTimeOffset.FromUnixTimeSeconds(entry.ModificationTime).AddTicks(entry.ModificationTimeNanoseconds / 100L)
-            return WorkspaceStat(kind, if kind == WorkspaceEntryKind.File { entry.Size } else { nil }, time)
+            return WorkspaceStat(kind, if kind == WorkspaceEntryKind.File { entry.Size } else { nil }, time,
+                nil, if kind == WorkspaceEntryKind.File { UnixFileMode(entry.Mode & 0xFFF) } else { nil })
         }
         // Named pipes live in the device namespace and cannot be statted as filesystem entries.
         let windowsPath = path.Replace('/', '\\')

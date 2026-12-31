@@ -6,19 +6,22 @@ import Galaxy.Base.Replay
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Replay
 import System
+import System.Buffers
 import System.Collections.Generic
+import System.Text.Json
 import System.Text.Json.Nodes
 
 internal sealed class ReplayTransportFactory : IModelReplayFactory {
     public prop FeatureId string -> "replay"
+    private const NestingLimit int32 = 1000
 
     public func Create(launch LaunchConfiguration, redaction RedactionFilter) Func[ModelReplayRequest, ModelReplayReply?]? {
         guard let index = launch.ReplayIndex else { return nil }
-        return ReplayTransport(ReplayMatcher(index, redaction)).Dispatch
+        return ReplayTransport(ReplayMatcher(index, redaction), index).Dispatch
     }
 
     shared {
-        internal func Compare(matcher ReplayMatcher, request ModelReplayRequest) ReplayMatch {
+        internal func Compare(matcher ReplayMatcher, request ModelReplayRequest, missOnly bool = false) ReplayMatch {
             let options = ReplayNormalizationOptions(request.WorkingDirectory, request.SessionDirectory,
                 windowsPathFlavor: request.WindowsPathFlavor)
             let origins = if let projected = request.RelocatedImages {
@@ -29,21 +32,50 @@ internal sealed class ReplayTransportFactory : IModelReplayFactory {
                 }
                 result
             } else { nil }
-            return matcher.Match(JsonObject.Create(request.ComparisonBody)!!, options, request.ShellToolName, origins)
+            return matcher.Match(JsonObject.Create(request.ComparisonBody)!!, options, request.ShellToolName, origins, missOnly)
         }
     }
 
-    private sealed class ReplayTransport(matcher ReplayMatcher) {
+    private sealed class ReplayTransport(matcher ReplayMatcher, index RecordingIndex) {
         internal func Dispatch(request ModelReplayRequest) ModelReplayReply? {
-            guard let renderer = ReplayReplyRenderers.Find(request.Wire) else { return nil }
+            guard let renderer = ReplayReplyRenderers.Find(request.Wire) else { return Unrenderable(request) }
             let match = Compare(matcher, request)
-            if match is ReplayMatchedHold { return ModelReplayReply.Hold }
-            let reply = switch match {
-                case answer is ReplayMatchedReply: RenderReply(renderer, request, answer)
-                case error is ReplayMatchedError: renderer.RenderError(error.Error, error.Mappings)
-                default: nil
+            if match is ReplayMatchedReply answer {
+                let reply = RenderReply(renderer, request, answer)
+                return if reply != nil {
+                    ModelReplayReply.Answer(reply.Status, reply.Headers, reply.Body, answer.Conversation, answer.ReplyIndex)
+                } else { Unrenderable(request) }
             }
-            return if reply != nil { ModelReplayReply(reply.Status, reply.Headers, reply.Body) } else { nil }
+            if match is ReplayMatchedError error {
+                let reply = renderer.RenderError(error.Error, error.Mappings)
+                return ModelReplayReply.Answer(reply.Status, reply.Headers, reply.Body, error.Conversation, Terminal(error.Conversation))
+            }
+            if match is ReplayMatchedHold hold { return ModelReplayReply.HoldAt(hold.Conversation, Terminal(hold.Conversation)) }
+            if match is ReplayMatchMiss miss { return Missed(miss) }
+            return nil
+        }
+
+        // The reply cannot be rendered, but the matcher may still normalize the request for diagnostics.
+        private func Unrenderable(request ModelReplayRequest) ModelReplayReply? ->
+            if Compare(matcher, request, missOnly: true) is ReplayMatchMiss miss { Missed(miss) } else { nil }
+
+        private func Missed(miss ReplayMatchMiss) ModelReplayReply -> ModelReplayReply.Missed(miss.Messages, Closest(miss.Closest))
+
+        // A terminal error or hold answers after the conversation's last message.
+        private func Terminal(conversation int32) int32 -> index.Recording.Conversations[conversation].Messages.Length
+
+        private func Closest(closest ReplayClosest?) ModelReplayClosest? ->
+            if let found = closest {
+                ModelReplayClosest(found.Conversation, found.Position, ToElement(found.Expected), ToElement(found.Actual))
+            } else { nil }
+
+        private func ToElement(node JsonNode?) JsonElement? {
+            if node == nil { return nil }
+            let buffer = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(buffer)
+            node.WriteTo(writer)
+            writer.Flush()
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: NestingLimit})
         }
 
         private func RenderReply(renderer IReplayReplyRenderer, request ModelReplayRequest, answer ReplayMatchedReply) ReplayWireReply? {

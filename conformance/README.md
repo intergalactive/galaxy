@@ -23,6 +23,12 @@ in that entry rather than declaring its key twice.
 - Run `dotnet run --project conformance/runner -- validate` to check all
   fragments. See [ADR-0133](../docs/adr/0133-conformance-manifest-fragments.md).
 
+## SDK driver operations
+
+| Operation | Arguments and result |
+| --- | --- |
+| `defineTool` | Accepts tool declaration fields and optional `handler` callback behavior. Returns the wire declaration with `hasHandler` derived from handler presence, default description `""`, and default parameters `{"type":"object"}`. Does not invoke the handler. |
+
 ## Runtime tier
 
 After building the solution, pass the .NET driver and the runtime executable
@@ -50,5 +56,12 @@ non-correlation payload values, renumbers IDs consistently, and coalesces only
 adjacent streaming chunks with equivalent links. `observe` still sees every
 notification.
 Runtime recordings are hand-authored and sanitized.
-`replay-001` uses a copy of the one-turn Anthropic recording; the integration
+`replay-001` and `replay-002` use a copy of the a0 Anthropic recording; the integration
 test checks that it matches the source under `recordings/p03/`.
+Before the last `client.stop` or `client.forceStop` (or after the last step),
+the runner calls `replay.finish` on a scenario with a `recording`. Before
+finish it waits for deferred model RPCs to reach a replay decision or return.
+It does not wait for a held RPC to return: force-stopping the client can be
+what releases it. The scenario fails if the report has any miss or a
+nonzero `unused` count. A
+scenario's recording must therefore hold only the replies it uses.

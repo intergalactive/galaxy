@@ -31,6 +31,62 @@ public class ExternalToolRoundTripTests {
     private const SessionId string = "round-trip"
     private const Tools string = "[{\"name\":\"lookup\",\"description\":\"external\",\"parameters\":{\"type\":\"object\"}}]"
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SetReplyPrecedesRequestsUsingTheRegistrationOnTheOwnerWriter(replace bool) Task {
+        let beforeReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let hooks = RequestPipelineHooks{BeforeToolSetReply: (_, _) -> {
+            beforeReply.SetResult()
+            return releaseReply.Task
+        }}
+        await using let rig = Rig.Open(registerAtCreate: replace, requestHooks: hooks)
+        using let observer = rig.Engine.OpenConnection(authenticated: true)
+        using let attached = observer.AttachSession(rig.Session)
+        rig.Owner.RecordClient(nil, false, true)
+        let ownerFrames = Channel.CreateUnbounded[JsonElement]()
+        let observerFrames = Channel.CreateUnbounded[JsonElement]()
+        let ownerWriter = rig.Owner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureToolFrames(ownerFrames), _ -> {})
+        let _ = observer.StartWriter(NdjsonCodec(Pipe().Reader), CaptureToolFrames(observerFrames), _ -> {})
+        // Use the same on-wire declaration in the replacement case: only the SDK handler may have changed.
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.tools.set\",\"params\":{\"sessionId\":\"$SessionId\",\"tools\":$Tools}}"))))
+        let set = rig.Engine.Requests.Start(rig.Owner, request, ownerWriter).Completion
+        try {
+            await beforeReply.Task.WaitAsync(watchdog)
+            let turn = rig.Start("{\"q\":\"x\"}")
+            let id = await rig.NextRequestAsync()
+            let early = await observerFrames.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(id.ToString(), early.GetProperty("params").GetProperty("event").GetProperty("data").GetProperty("requestId").GetString())
+            // Ensure the owner has been evaluated before releasing the reply, regardless of fanout order.
+            await rig.Session.EventDelivery.DrainDispatchedAsync().WaitAsync(watchdog)
+            releaseReply.SetResult()
+            let first = await ownerFrames.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(1, first.GetProperty("id").GetInt32())
+            Assert.Equal("{}", first.GetProperty("result").GetRawText())
+            let delivered = await ownerFrames.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(id.ToString(), delivered.GetProperty("params").GetProperty("event").GetProperty("data").GetProperty("requestId").GetString())
+            let result = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+                "{\"requestId\":\"$id\",\"result\":\"ok\"}")
+            Assert.True(result.GetProperty("success").GetBoolean())
+            Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        } finally {
+            releaseReply.TrySetResult()
+            await set.WaitAsync(watchdog)
+        }
+    }
+
+    private func CaptureToolFrames(frames Channel[JsonElement]) IOutboundFrameSink ->
+        InProcessFrameSink(frame -> {
+            let body = JsonElement.Parse(frame.Span)
+            if body.TryGetProperty("id", out _) ||
+               (body.GetProperty("method").ValueEquals("session.event") &&
+                body.GetProperty("params").GetProperty("event").GetProperty("type").ValueEquals("external_tool.requested")) {
+                let _ = frames.Writer.TryWrite(body)
+            }
+        })
+
     @Fact
     public async func FirstOfTwoSubscribedAnswersWinsAndCompletesOnce() Task {
         await using let rig = Rig.Open()
@@ -430,6 +486,169 @@ public class ExternalToolRoundTripTests {
     }
 
     @Fact
+    public async func DefaultThresholdSpillsAboveTwentyKilobytesPrivatelyAndCloseDeletesTheFile() Task {
+        await using let rig = Rig.Open()
+        rig.Phase.OrderedStarts = true
+        let turn = rig.Start("{\"q\":\"at\"}", "{\"q\":\"over\"}")
+        let atThreshold = String('a', 20480)
+        let over = String('b', 20481)
+        for text in []string{atThreshold, over} {
+            let id = await rig.NextRequestAsync()
+            let answered = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+                "{\"requestId\":\"$id\",\"result\":\"$text\"}")
+            Assert.True(answered.GetProperty("success").GetBoolean())
+        }
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        Assert.Equal(2, rig.Client.ToolMessages.Count)
+        Assert.Equal(atThreshold, rig.Client.ToolMessages[0])
+        let spilled = rig.Client.ToolMessages[1]
+        let label = "Saved to: "
+        let firstLine = spilled.Substring(0, spilled.IndexOf('\n'))
+        let path = firstLine.Substring(firstLine.IndexOf(label) + label.Length)
+        Assert.Equal(LargeOutputMessage.Build(over, 20481L, path, "grep", "full"), spilled)
+        Assert.Equal("Output too large to read at once (20.0 KB). Saved to: $path", firstLine)
+        Assert.EndsWith("Preview (first 500 chars):\n" + String('b', 500), spilled)
+        let temp = await LocalWorkspaceFiles.Instance.RealPathAsync(Path.GetTempPath(), CancellationToken.None)
+        Assert.Equal(temp, Path.GetDirectoryName(path))
+        Assert.Matches("^[0-9]+-galaxy-tool-output-[0-9a-f]{32}\\.txt\\z", Path.GetFileName(path))
+        Assert.Equal(over, File.ReadAllText(path))
+        LargeOutputSpillTests.AssertPrivate(path)
+        Assert.Equal("call-2", rig.Route.LargeOutput.SpillSource(path))
+
+        let logs = rig.Route.Events.Read(nil, 100).Where(record -> record.Type == "tool.execution_complete")
+            .ToDictionary(record -> record.Snapshot().Data.GetProperty("toolCallId").GetString()!!,
+                record -> record.Snapshot().Data.GetProperty("result").GetProperty("detailedContent").GetString()!!)
+        Assert.Equal(String('a', 5000) + "\n\n[Truncated — full output (20.0 KB)]", logs["call-1"])
+        Assert.Equal(String('b', 5000) + "\n\n[Truncated — full output (20.0 KB) temporarily saved to $path]", logs["call-2"])
+        Assert.Equal(1, rig.Route.LargeOutput.Count())
+
+        let destroyed = await Rpc(rig.Owner, nil, "session.destroy", "{\"sessionId\":\"$SessionId\"}")
+        Assert.True(destroyed.GetProperty("success").GetBoolean())
+        Assert.False(File.Exists(path))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func LeanModelUsesItsThresholdUnlessTheSettingsExplicitlyOverrideIt(configured bool) Task {
+        using let config = TestTempDirectory("large-output-lean")
+        if configured {
+            File.WriteAllText(config.ChildPath("settings.json"), "{\"tools\":{\"largeOutput\":{\"maxSizeBytes\":20480}}}")
+        }
+        await using let rig = Rig.Open(configDirectory: config.Path, options:
+            ",\"model\":\"test/small\",\"providers\":[{\"name\":\"test\",\"baseUrl\":\"https://model.invalid\"}]," +
+            "\"models\":[{\"provider\":\"test\",\"id\":\"small\",\"contextProfile\":\"lean\",\"maxPromptTokens\":32768}]")
+        rig.Phase.OrderedStarts = true
+        let turn = rig.Start("{\"q\":\"at\"}", "{\"q\":\"over\"}")
+        let at = String('a', 10485)
+        let over = String('b', 10486)
+        for text in []string{at, over} {
+            let id = await rig.NextRequestAsync()
+            let _ = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+                "{\"requestId\":\"$id\",\"result\":\"$text\"}")
+        }
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        Assert.Equal(at, rig.Client.ToolMessages[0])
+        if configured { Assert.Equal(over, rig.Client.ToolMessages[1]) }
+        else { Assert.Contains("Saved to:", rig.Client.ToolMessages[1]) }
+    }
+
+    @Fact
+    public async func FailedExternalToolReceiptRetainsItsShapedExplicitLog() Task {
+        using let directory = TestTempDirectory("large-output-failure")
+        await using let rig = Rig.Open(options: ",\"largeOutput\":{\"outputDir\":${JsonSerializer.Serialize(directory.Path)}}")
+        let turn = rig.Start("{\"q\":\"fail\"}")
+        let id = await rig.NextRequestAsync()
+        let log = String('l', 30000)
+        let _ = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+            "{\"requestId\":\"$id\",\"result\":{\"resultType\":\"failure\",\"textResultForLlm\":\"short error\"," +
+            "\"error\":\"short error\",\"sessionLog\":\"$log\"}}")
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        Assert.Equal("short error", Assert.Single(rig.Client.ToolMessages))
+        let nativeDir = await LocalWorkspaceFiles.Instance.RealPathAsync(directory.Path, CancellationToken.None)
+        let path = Assert.Single(Directory.GetFiles(nativeDir))
+        Assert.Equal(log, File.ReadAllText(path))
+        let complete = Assert.Single(rig.Route.Events.Read(nil, 100).Where(record -> record.Type == "tool.execution_complete"))
+            .Snapshot().Data
+        Assert.False(complete.GetProperty("success").GetBoolean())
+        Assert.Equal("short error", complete.GetProperty("error").GetProperty("message").GetString())
+        Assert.Equal("failure", complete.GetProperty("error").GetProperty("code").GetString())
+        Assert.Equal(String('l', 5000) + "\n\n[Truncated — full output (29.3 KB) temporarily saved to $path]",
+            complete.GetProperty("result").GetProperty("detailedContent").GetString())
+    }
+
+    @Fact
+    public async func FailedCleanupRetriesAfterTheRouteIsRemoved() Task {
+        using let directory = TestTempDirectory("large-output-retry")
+        let host = RetryingSpillHost()
+        await using let rig = Rig.Open(host)
+        let fs = SpillFaultFiles(delete: (path string, token CancellationToken) -> {
+            if rig.Engine.Routes.MatchesGeneration(rig.Route.Key) { throw IOException("Transient deletion failure.") }
+            File.Delete(path)
+            return ValueTask.CompletedTask
+        })
+        let registry = LargeOutputRegistry(() -> fs, TimeProvider.System, host.Warnings.Enqueue, () -> false,
+            rig.Engine.Process.SpillCleanup)
+        host.Registry = registry
+        let policy = LargeOutputPolicy.Resolve(LargeOutputConfig(OutputDir: directory.Path), LargeOutputConfig.Unset, nil, nil, 128000L)
+        let spill = (await registry.WriteAsync("retry", "output", policy, CancellationToken.None))!!
+        await rig.Session.DisposeAsync()
+        Assert.False(rig.Engine.Routes.MatchesGeneration(rig.Route.Key))
+        Assert.Single(host.Warnings)
+        Assert.False(File.Exists(spill.NativePath))
+    }
+
+    @Fact
+    public async func KeepTempFilesKnobLeavesSpillFilesAfterClose() Task {
+        using let directory = TestTempDirectory("large-output-keep")
+        await using let rig = Rig.Open(options: ",\"largeOutput\":{\"outputDir\":${JsonSerializer.Serialize(directory.Path)}}",
+            environment: Dictionary[string, string?]{["GALAXY_KEEP_TEMP_FILES"] = "true"})
+        let turn = rig.Start("{\"q\":\"x\"}")
+        let id = await rig.NextRequestAsync()
+        let _ = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+            "{\"requestId\":\"$id\",\"result\":\"${String('k', 30000)}\"}")
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        let file = Assert.Single(Directory.GetFiles(directory.Path))
+        let destroyed = await Rpc(rig.Owner, nil, "session.destroy", "{\"sessionId\":\"$SessionId\"}")
+        Assert.True(destroyed.GetProperty("success").GetBoolean())
+        Assert.True(File.Exists(file))
+    }
+
+    @Fact
+    public async func DisposingTheRootSessionWithoutACloseReasonDeletesSpillFiles() Task {
+        using let directory = TestTempDirectory("large-output-dispose")
+        await using let rig = Rig.Open(options: ",\"largeOutput\":{\"outputDir\":${JsonSerializer.Serialize(directory.Path)}}")
+        let turn = rig.Start("{\"q\":\"x\"}")
+        let id = await rig.NextRequestAsync()
+        let _ = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+            "{\"requestId\":\"$id\",\"result\":\"${String('z', 30000)}\"}")
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        let file = Assert.Single(Directory.GetFiles(directory.Path))
+        await rig.Session.DisposeAsync()
+        Assert.False(File.Exists(file))
+        Assert.Equal(0, rig.Route.LargeOutput.Count())
+    }
+
+    @Fact
+    public async func DisabledLargeOutputNeverSpills() Task {
+        using let directory = TestTempDirectory("large-output-disabled")
+        await using let rig = Rig.Open(
+            options: ",\"largeOutput\":{\"enabled\":false,\"outputDir\":${JsonSerializer.Serialize(directory.Path)}}")
+        let turn = rig.Start("{\"q\":\"x\"}")
+        let id = await rig.NextRequestAsync()
+        let text = String('d', 30000)
+        let _ = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+            "{\"requestId\":\"$id\",\"result\":\"$text\"}")
+        Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        Assert.Equal[string]([]string{text}, rig.Client.ToolMessages)
+        Assert.Empty(Directory.GetFiles(directory.Path))
+        let receipt = Assert.Single(rig.Route.Events.Read(nil, 100).Where(record -> record.Type == "tool.execution_complete"))
+        Assert.Equal(String('d', 5000) + "\n\n[Truncated — full output (29.3 KB)]",
+            receipt.Snapshot().Data.GetProperty("result").GetProperty("detailedContent").GetString())
+        Assert.Equal(0, rig.Route.LargeOutput.Count())
+    }
+
+    @Fact
     public async func NullResultAnswersWithEmptyText() Task {
         await using let rig = Rig.Open()
         let turn = rig.Start("{\"q\":\"x\"}")
@@ -610,10 +829,15 @@ public class ExternalToolRoundTripTests {
             Assert.DoesNotContain(rig.Route.Events.TailEphemeral(), record -> record.Type == "external_tool.completed")
         }
 
-        private func OpenTestEngine(host IHostProtocolEngine, phase ITurnToolPhaseFactory? = nil) EngineScope {
+        private func OpenTestEngine(host IHostProtocolEngine, phase ITurnToolPhaseFactory? = nil,
+                                    environment Dictionary[string, string?]? = nil, configDirectory string? = nil,
+                                    requestHooks RequestPipelineHooks? = nil) EngineScope {
             let process = ProcessScope(HostScopeFixture.CreateRegistry(host, toolPhase: phase ?? RecordingPhaseFactory()))
-            let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
-            return process.OpenEngine(LaunchConfiguration(), knobs: knobs)
+            let knobs = EnvironmentKnobRegistry(LogEnvironment(environment ?? Dictionary[string, string?]()), TimeProvider.System)
+            let launch = if configDirectory != nil {
+                LaunchConfiguration(dataDirectory: configDirectory, configSources: []string{configDirectory})
+            } else { LaunchConfiguration() }
+            return process.OpenEngine(launch, knobs: knobs, requestHooks: requestHooks)
         }
 
         private async func Rpc(connection ConnectionScope, session SessionScope?, method string, args string) Task[JsonElement] {
@@ -646,9 +870,11 @@ public class ExternalToolRoundTripTests {
 
         shared {
             internal func Open(host IHostProtocolEngine? = nil, registerAtCreate bool = true, definitions string = Tools,
-                               options string = "") Rig {
+                               options string = "", environment Dictionary[string, string?]? = nil,
+                               configDirectory string? = nil, requestHooks RequestPipelineHooks? = nil) Rig {
                 let phase = RecordingPhaseFactory()
-                let engine = OpenTestEngine(host ?? RuntimeCore.CreateStandaloneHostProtocolEngine(), phase)
+                let engine = OpenTestEngine(host ?? RuntimeCore.CreateStandaloneHostProtocolEngine(), phase, environment,
+                    configDirectory, requestHooks)
                 let owner = engine.OpenConnection(authenticated: true)
                 let tools = if registerAtCreate { ",\"tools\":$definitions" } else { "" }
                 let _ = Rpc(owner, nil, "session.create",
@@ -673,6 +899,18 @@ public class ExternalToolRoundTripTests {
             Owner.Dispose()
             await Engine.DisposeAsync()
         }
+    }
+
+    private sealed class RetryingSpillHost : SessionHost, IHostProtocolEngine {
+        internal var Registry LargeOutputRegistry? = nil
+        internal let Warnings ConcurrentQueue[string] = ConcurrentQueue[string]()
+
+        public prop FeatureId string -> "retrying-spill-host"
+        public func CreateSessionHost() SessionHost -> this
+        internal override func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
+                                             operation SessionConstructionOperation, token CancellationToken) SessionScope ->
+            SessionCreate.Construct(connection, settings, operation, token)
+        internal override func CleanupLargeOutputAsync(session SessionScope) Task -> Registry?.CleanupAsync() ?? Task.CompletedTask
     }
 
     // Wraps the runtime tool phase to record each round-trip effect and to stop a waiting call on demand.

@@ -305,6 +305,7 @@ static async Task ProbeEngineAsync()
     var pipeOptions = new PipeOptions(pauseWriterThreshold: 1024, resumeWriterThreshold: 512);
     var toSdk = new Pipe(pipeOptions);
     var fromSdk = new Pipe(pipeOptions);
+    // The default probe also runs standalone, without the SDK test driver's watchdog.
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
     var engine = new SdkRpcRequests(new SdkJsonTransport(toSdk.Reader, fromSdk.Writer, framing),
         resolveCallback: (method, parameters) => method == "model.resolve" && parameters is { } args

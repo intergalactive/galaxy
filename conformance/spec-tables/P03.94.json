@@ -1,0 +1,20 @@
+{
+  "testCoverage": {
+    "16b-U014": [
+      "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.ReplayFinishCountsARepeatedReplyEachTimeButItsPositionOnce",
+      "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.ReplayFinishReportsEveryPositionUsedAndAMissAtTheRecordingEnd",
+      "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.ReplayMissReportRedactsTheClosestRecordedAndLiveMessages",
+      "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.ReplayMissAgainstAnEmptyRecordingHasNoClosest",
+      "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.ReplayFinishIsUnavailableWithoutReplay",
+      "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.FinishReplayFailsLocallyWithoutTheReplayFeature",
+      "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.FinishReplaySendsAnEmptyObjectAndReadsTheReport",
+      "xunit:Galaxy.Conformance.Tests.RunnerTests.ReplayScenarioCallsFinishBeforeTheLastStopAndFailsOnMissOrUnused",
+      "xunit:Galaxy.Conformance.Tests.RuntimeTierIntegrationTests.A0FailsTheScenarioWhenARecordedReplyIsUnused"
+    ],
+    "16b-U024": [
+      "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.ReplayFinishCountsARepeatedReplyEachTimeButItsPositionOnce",
+      "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.ReplayFinishIsUnavailableWithoutReplay",
+      "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.FinishReplayFailsLocallyWithoutTheReplayFeature"
+    ]
+  }
+}

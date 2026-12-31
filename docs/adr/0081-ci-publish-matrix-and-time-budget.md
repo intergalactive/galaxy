@@ -590,10 +590,10 @@ the shared 30-second watchdog. Assertions stay as they are. Overlap stays off.
 | SDK session-event, create-session, custom-tool, lifecycle and TCP waits | 5–10 s | Watchdog |
 | `DotnetDriverTests` child-process timeouts and driver waits | 5–10 s | Watchdog |
 | `RequestPipelineTests` teardown barriers and timer expectations | 5–10 s | Watchdog |
-| `FetchTests` loopback connect timeout and stream backstops | 10 s | Watchdog |
+| `FetchTests` loopback connect timeout and stream backstops | 10 s | Watchdog; the expired-connection test also uses the shared 30 s watchdog instead of cutting the connect budget to 15 s |
 | `BenchmarkTests` helper-stop wait | 5 s | Watchdog |
 | Unix SDK pipe probes | 8–10 s | Outer watchdog; each probe names its stage |
-| Containment fixture self-test output drain | 3 s | 30 s fixture constant |
+| Containment fixture self-test output drain | 3 s | 30 s fixture constant; the pumps are independent of the 15 s startup and exit watchdog and are canceled during cleanup |
 | Generated-contracts collection wait | 5 s | 30 s, matching the watchdog |
 
 These bounds stay:
@@ -604,9 +604,12 @@ These bounds stay:
   advances the clock, so wall-clock load cannot expire them.
 - The `PeerEntryTests` and `RunnerTests` deadline checks, and the
   `FetchTests` idle timeout, which assert product behaviour.
+- The default SDK trim probe's JSON-RPC engine keeps its 10-second bound.
+  The [standalone NativeAOT invocation](0023-dotnet-sdk-options-validation-and-errors.md)
+  has no SDK test driver to time it out.
 - Cleanup waits whose result is ignored or only adds diagnostics to an
   existing failure, such as the SDK probe cleanup drain and the benchmark
   helper reaping.
 
-Bounds above 10 seconds, such as the 15-second hang limits and per-class
-watchdogs, are left as they are.
+Other bounds above 10 seconds, such as the 15-second hang limits and
+per-class watchdogs, are left as they are.

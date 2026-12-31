@@ -25,12 +25,10 @@ internal sealed class SdkSessionTools {
     // Finished request ids, oldest first, so a redelivered request never runs a handler twice.
     private let finished HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let finishedOrder Queue[string] = Queue[string]()
-    // The tool set sent by an in-flight setTools; requests for its new names wait for the reply.
     private var pendingSet Dictionary[string, AIFunction]? = nil
-    private var pendingOutcome TaskCompletionSource[bool]? = nil
+    private let held LinkedList[ToolCall] = LinkedList[ToolCall]()
 
     internal const FinishedRequestLimit int32 = 4096
-    internal const SetNotAppliedText string = "The tool is not available because the session tool set was not applied."
 
     internal init(sessionId string, rpc SdkRpcRequests?,
                   callFeature Func[string, string, JsonElement?, int32, CancellationToken, Task[JsonElement]]?,
@@ -52,24 +50,44 @@ internal sealed class SdkSessionTools {
     }
 
     internal func BeginSet(next Dictionary[string, AIFunction]) {
-        lock gate {
-            pendingSet = next
-            pendingOutcome = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        }
+        lock gate { pendingSet = next }
     }
 
-    // Applies the pending set only when the runtime accepted it, then releases the requests parked on it.
     internal func CompleteSet(applied bool) {
-        var outcome TaskCompletionSource[bool]? = nil
+        let ready = List[ToolCall]()
         lock gate {
             if applied {
                 if let next = pendingSet { handlers = next }
             }
-            outcome = pendingOutcome
             pendingSet = nil
-            pendingOutcome = nil
+            while held.First is LinkedListNode[ToolCall] node {
+                let call = node.Value
+                held.RemoveFirst()
+                call.Held = nil
+                let unavailable = InvocationUnavailable()
+                if !unavailable && handlers.TryGetValue(call.ToolName, out let handler) {
+                    call.Function = handler
+                    call.Source = CancellationTokenSource.CreateLinkedTokenSource(stop)
+                    ready.Add(call)
+                } else {
+                    FinishLocked(call, remember: unavailable)
+                }
+            }
         }
-        let _ = outcome?.TrySetResult(applied)
+        // Queue in arrival order, but let each handler run independently of the others.
+        for call in ready {
+            SdkClientConnection.Observe(Task.Run(() -> RunAsync(call)))
+        }
+    }
+
+    internal func DiscardHeld() {
+        lock gate {
+            while held.First is LinkedListNode[ToolCall] node {
+                held.RemoveFirst()
+                node.Value.Held = nil
+                FinishLocked(node.Value, remember: true)
+            }
+        }
     }
 
     // Runs under the session gate at enqueue, so deduplication and cancellation follow event order.
@@ -82,29 +100,37 @@ internal sealed class SdkSessionTools {
         if string.IsNullOrEmpty(requestId) { return nil }
         lock gate {
             if calls.ContainsKey(requestId) || finished.Contains(requestId) { return nil }
-            var function AIFunction? = nil
-            var awaiting Task[bool]? = nil
-            if handlers.TryGetValue(name, out let current) && current != nil {
-                function = current
-            } else if let next = pendingSet {
-                // The runtime may already use the set it is still answering; park the call until the reply.
-                if next.TryGetValue(name, out let added) && added != nil {
-                    function = added
-                    awaiting = pendingOutcome?.Task
-                }
+            let current AIFunction? = if handlers.TryGetValue(name, out let active) { active } else { nil }
+            if pendingSet is Dictionary[string, AIFunction] next &&
+               next.TryGetValue(name, out let replacement) && !Object.ReferenceEquals(current, replacement) {
+                let call = NewCall(requested, name, requestId, replacement)
+                call.Held = held.AddLast(call)
+                return nil
             }
-            guard let handler = function else { return nil }
-            let call = ToolCall(requestId, name, handler, data, requested.Envelope.AgentId, CancellationTokenSource.CreateLinkedTokenSource(stop))
-            call.Awaiting = awaiting
-            calls.Add(requestId, call)
+            guard let handler = current else { return nil }
+            let call = NewCall(requested, name, requestId, handler)
+            call.Source = CancellationTokenSource.CreateLinkedTokenSource(stop)
             return _ -> RunAsync(call)
         }
+    }
+
+    private func NewCall(event ExternalToolRequestedEvent, name string, requestId string, handler AIFunction) ToolCall {
+        let call = ToolCall(requestId, name, handler, event.Data, event.Envelope.AgentId)
+        calls.Add(requestId, call)
+        return call
     }
 
     internal func MarkCompleted(event SessionEvent) {
         guard let completed = event as ExternalToolCompletedEvent else { return }
         lock gate {
-            if calls.TryGetValue(completed.Data.RequestId, out let call) { call.Cancelled = true }
+            if calls.TryGetValue(completed.Data.RequestId, out let call) {
+                call.Cancelled = true
+                if let node = call.Held {
+                    held.Remove(node)
+                    call.Held = nil
+                    FinishLocked(call, remember: true)
+                }
+            }
         }
     }
 
@@ -113,7 +139,7 @@ internal sealed class SdkSessionTools {
         var call ToolCall? = nil
         lock gate { let _ = calls.TryGetValue(completed.Data.RequestId, out call) }
         if let running = call {
-            try { running.Source.Cancel() }
+            try { running.Source?.Cancel() }
             catch (ObjectDisposedException) { }
         }
         return Task.FromResult(true)
@@ -122,23 +148,16 @@ internal sealed class SdkSessionTools {
     private async func RunAsync(call ToolCall) Task {
         // Handlers must not inherit the trace of whoever started the client or the reader.
         Activity.Current = nil
+        let source = call.Source!!
         try {
-            if let awaiting = call.Awaiting {
-                if !(await awaiting.ConfigureAwait(false)) {
-                    if !TryClaim(call) { return }
-                    if let delivery = await TryAnswerAsync(call, nil, SetNotAppliedText).ConfigureAwait(false) {
-                        let _ = await TryAnswerAsync(call, nil, ErrorText(delivery)).ConfigureAwait(false)
-                    }
-                    return
-                }
-            }
+            if !TryClaim(call) { return }
             var result JsonElement? = nil
             var error string? = nil
             try {
                 let value = await InvokeAsync(call).ConfigureAwait(false)
                 result = Normalize(call.Function, value)
             } catch (failure Exception) {
-                if !call.Source.IsCancellationRequested { eventLog?.LogCallbackError("tool handler", "external_tool.requested", failure) }
+                if !source.IsCancellationRequested { eventLog?.LogCallbackError("tool handler", "external_tool.requested", failure) }
                 error = ErrorText(failure)
             }
             if !TryClaim(call) { return }
@@ -152,14 +171,14 @@ internal sealed class SdkSessionTools {
                 let _ = await TryAnswerAsync(call, nil, ErrorText(delivery)).ConfigureAwait(false)
             }
         } finally {
-            lock gate {
-                if calls.TryGetValue(call.RequestId, out let current) && current == call {
-                    let _ = calls.Remove(call.RequestId)
-                    RememberFinished(call.RequestId)
-                }
-            }
-            call.Source.Dispose()
+            lock gate { FinishLocked(call, remember: true) }
+            source.Dispose()
         }
+    }
+
+    private func FinishLocked(call ToolCall, remember bool) {
+        if remember { RememberFinished(call.RequestId) }
+        let _ = calls.Remove(call.RequestId)
     }
 
     private async func TryAnswerAsync(call ToolCall, result JsonElement?, error string?) Task[Exception?] {
@@ -181,13 +200,16 @@ internal sealed class SdkSessionTools {
     private func TryClaim(call ToolCall) bool {
         lock gate {
             // Cancelled is set at enqueue of external_tool.completed, before the token is cancelled.
-            if call.Cancelled || disconnected.Invoke() { return false }
+            if call.Cancelled || InvocationUnavailable() { return false }
             return true
         }
     }
 
+    private func InvocationUnavailable() bool ->
+        stop.IsCancellationRequested || disconnected.Invoke() || rpc?.Termination.IsCompleted == true
+
     private async func InvokeAsync(call ToolCall) Task[object?] {
-        let token = call.Source.Token
+        let token = call.Source!!.Token
         let data = call.Data
         var available IReadOnlyList[JsonElement]? = nil
         if call.ToolName == "tool_search_tool" && SdkToolDeclarations.HasFlag(call.Function, GalaxyTool.OverrideKey) {
@@ -242,7 +264,7 @@ internal sealed class SdkSessionTools {
     }
 
     private func AnswerAsync(call ToolCall, result JsonElement?, error string?) Task[JsonElement] {
-        guard let connection = rpc else { throw InvalidOperationException("The SDK session is disconnected.") }
+        guard let connection = rpc else { throw SessionDisconnectedException() }
         let parameters = SessionToolsHandlePendingToolCallParams{
             SessionId: sessionId, RequestId: call.RequestId, Result: result ?? default(JsonElement), Error: error
         }
@@ -316,9 +338,11 @@ internal sealed class SdkSessionTools {
         }
     }
 
-    private sealed class ToolCall(RequestId string, ToolName string, Function AIFunction, Data ExternalToolRequestedData,
-                                  AgentId string?, Source CancellationTokenSource) {
+    private sealed class ToolCall(RequestId string, ToolName string, function AIFunction, Data ExternalToolRequestedData,
+                                  AgentId string?) {
         internal var Cancelled bool = false
-        internal var Awaiting Task[bool]? = nil
+        internal var Held LinkedListNode[ToolCall]? = nil
+        internal var Function AIFunction = function
+        internal var Source CancellationTokenSource? = nil
     }
 }

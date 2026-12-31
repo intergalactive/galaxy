@@ -24,9 +24,11 @@ internal sealed class SessionCreatePlan(
     internalId string, options JsonElement, cwd string?, trust bool, tools SessionToolPolicy,
     readToolInputs Func[SessionToolInputs], external ExternalToolDefinitions,
     permission InitialPermissionMode, runtimeInstance Guid, emitStart bool,
-    dispatch RequestDispatch?, shellOptions ShellOptions, inheritedShells ShellManager?, subagent bool = false) {
+    dispatch RequestDispatch?, shellOptions ShellOptions, inheritedShells ShellManager?,
+    largeOutput LargeOutputConfig, subagent bool = false) {
     internal let Id string = internalId
     internal let Options JsonElement = options
+    internal let LargeOutput LargeOutputConfig = largeOutput
     internal let Cwd string? = cwd
     internal let Trust bool = trust
     internal let Tools SessionToolPolicy = tools
@@ -242,10 +244,12 @@ internal shared class SessionCreate {
 
     // Future entry points pass their normalized options here; a runtime child also supplies its creator.
     internal func CreateAsync(connection ConnectionScope, input JsonElement, token CancellationToken,
-                              creator SessionScope? = nil, emitStart bool = true) Task[JsonElement] {
+                              creator SessionScope? = nil, emitStart bool = true,
+                              rawOptions ReadOnlyMemory[uint8] = default(ReadOnlyMemory[uint8])) Task[JsonElement] {
         let engine = connection.Engine
         let options = if input.ValueKind == JsonValueKind.Undefined { JsonElement.Parse("{}") } else { input }
         if options.ValueKind != JsonValueKind.Object { throw Invalid("Session options must be an object.") }
+        let largeOutput = LargeOutputConfig.PrepareOption(options, rawOptions) ?? LargeOutputConfig.Unset
         let permission = ReadPermission(options)
         if creator != nil && creator.Engine != engine {
             throw Invalid("The creating session belongs to another runtime.")
@@ -268,7 +272,7 @@ internal shared class SessionCreate {
         let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
         let readInputs = PlanToolInputs(engine, id, options, policy, external.Wire)
         let settings = SessionCreatePlan(id, options, cwd, trust, policy, readInputs, external, permission,
-            engine.RuntimeInstanceId, emitStart, dispatch, shellOptions, creator?.Route?.Services.Shells, creator != nil)
+            engine.RuntimeInstanceId, emitStart, dispatch, shellOptions, creator?.Route?.Services.Shells, largeOutput, creator != nil)
         let key = dispatch?.RequestKey ?? Guid.NewGuid().ToString("D")
         let requestKey = "${connection.ConnectionId}:$key"
         return ConstructAndReportAsync(connection, creator, trust, policy, settings, requestKey, token)

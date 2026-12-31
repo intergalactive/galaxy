@@ -76,7 +76,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                     invokeTool Func[TurnAttemptContext, TurnToolCall, SessionEventCore.RunWriter,
                                         CancellationToken, Task[TurnToolEffect]]? = nil,
                                     steering SessionQueue? = nil,
-                                    readEffort Func[string?]? = nil) {
+                                    readEffort Func[string?]? = nil,
+                                    largeOutput Func[TurnAttemptContext, ITurnToolOutputProcessor?]? = nil) {
     private data class PreparedRun(Capture PromptCapture?, Prompt PreparedPromptContext?, Skip bool = false)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -84,7 +85,9 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         internal var TurnEnd EventEmission?
         internal var TerminalError EventEmission?
         internal var FailSendWait bool
-        internal var ClientTurnId string?
+        internal var ReplayDecision ReplayDecisionTag?
+
+        internal func SetClientTurnId(id string?) { ReplayDecision = if id == nil { nil } else { ReplayDecisionTag(id) } }
         internal prop Parent RunFrame? -> parent
         internal prop IsActive bool -> Volatile.Read(in active) != 0
 
@@ -103,7 +106,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     private var draining int32
     internal var BeforeFinishAttemptForTest Action[AttemptOutcome]? = nil
     // The running turn's client turn ID; consumed steering hands it over.
-    internal prop RunClientTurnId string? -> activeRun.Value?.ClientTurnId
+    internal prop RunClientTurnId string? -> activeRun.Value?.ReplayDecision?.ClientTurnId
     private let promptCache PreparedPromptCache = PreparedPromptCache()
     private let preparation UserMessagePreparation = userMessages ?? UserMessagePreparation(clock)
 
@@ -165,8 +168,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         activeRun.Value = frame
         let configured = ConfigureRun(work)
         let root = string.IsNullOrEmpty(configured.AgentId)
-        frame.ClientTurnId = (configured.Input?.Item as FifoItem.Messages)?.TurnClientTurnId ??
-            configured.Input?.TurnOptions?.ClientTurnId
+        frame.SetClientTurnId((configured.Input?.Item as FifoItem.Messages)?.TurnClientTurnId ??
+            configured.Input?.TurnOptions?.ClientTurnId)
         if root { await writer.EmitAsync(RunStart(configured)).ConfigureAwait(false) }
         using let setup = TurnCancellationSignal()
         using let mainLink = setup.Link(run.MainToken)
@@ -393,7 +396,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 // Consumed entries are recorded even when the attempt is cancelled meanwhile.
                 await preparation.EmitSteeringAsync(entry, interactionId, context.TurnId,
                     context.PreparedPrompt?.AgentMode ?? work.AgentMode, cwd, writer, CancellationToken.None).ConfigureAwait(false)
-                frame.ClientTurnId = entry.Options.Options.ClientTurnId
+                frame.SetClientTurnId(entry.Options.Options.ClientTurnId)
             }
         }
     }
@@ -406,7 +409,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model,
             Reasoning: if let effort = ReasoningPolicy.ParseEffort(work.Effort) { ProviderReasoningOptions(effort) } else { nil },
             Origin: origin, FlagSnapshot: flagSnapshot, StreamProgress: progress, ReplayEnvironment: captured?.Replay,
-            ToolVision: captured?.UserModel?.Vision == true, ToolsExecuteInPhase: toolPhase != nil && invokeTool != nil)
+            ToolVision: captured?.UserModel?.Vision == true, ToolsExecuteInPhase: toolPhase != nil && invokeTool != nil,
+            ReplayDecision: activeRun.Value?.ReplayDecision)
 
     private func ConfigureRun(work TurnRunWork) TurnRunWork {
         let batch = work.Input?.Item as FifoItem.Messages
@@ -846,7 +850,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 let emission = EventEmission("tool.execution_complete", receipt, AgentId: context.Origin?.AgentId)
                 let _ = await writer.EmitAsync(emission).ConfigureAwait(false)
             })
-        let execution = toolPhase!!.RunAsync(batch, token)
+        let output = largeOutput?.Invoke(context)
+        let execution = toolPhase!!.RunAsync(if output == nil { batch } else { batch with { Output = output } }, token)
         let outcome = await execution.ConfigureAwait(false)
         token.ThrowIfCancellationRequested()
         context.Conversation?.RewriteToolCalls(ready.AssistantMessageStart, batch.Calls, outcome.EffectiveToolCalls)

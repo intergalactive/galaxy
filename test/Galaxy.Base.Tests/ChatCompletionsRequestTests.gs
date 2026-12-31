@@ -170,6 +170,53 @@ public class ChatCompletionsRequestTests {
         Assert.IsType[ReplayMatchedReply](ReplayTransportFactory.Compare(matcher, resized))
     }
 
+    private const UserThenError string = "format: 1\nruntimeVersion: test\nconversations:\n  - messages:\n" +
+        "      - {role: user, content: first}\n" +
+        "    error: {status: 400, code: invalid_request_error, message: Fixture rejects the run.}\n"
+
+    private func ChatReplayRequest(source string) (ModelReplayRequest, RedactionFilter) {
+        let config = ProviderConfig{Type: ProviderConfigType("openai"), BaseUrl: "http://127.0.0.1:8000/v1"}
+        let redaction = RedactionFilter(TimeProvider.System)
+        using let binding = ProviderConfiguration.Validate(config, redaction, _ -> {})
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
+        let key = ProviderKey("fixture", binding.Binding.Kind)
+        using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, binding)})
+        using let turn = fetch.CreateProviderTurn(providers, key, "fixture/test", "test", "test", nil, _ -> nil)
+        let attempt = turn.PrepareAttempt(turn.PrepareHistory(JsonElement.Parse(source), nil))
+        let context = TurnAttemptContext("turn", ScriptedModelClient.Config(), ContinuationState(), "turnStart")
+        return (ModelReplayRequest(attempt, turn, context), redaction)
+    }
+
+    @Fact
+    public func ReplayMissOnAWireWithoutARendererReportsTheLiveCountAndClosest() {
+        let (request, redaction) = ChatReplayRequest("{\"messages\":[{\"role\":\"user\",\"content\":\"first\"}," +
+            "{\"role\":\"assistant\",\"content\":\"between\"},{\"role\":\"user\",\"content\":\"second\"}]}")
+        Assert.Equal("chat", request.Wire)
+        let launch = LaunchConfiguration()
+        launch.ReplayIndex = RecordingIndex(RecordingReader.Parse(Encoding.UTF8.GetBytes(UserThenError)))
+        let dispatch = ReplayTransportFactory().Create(launch, redaction)!!
+        for _ in 0 ... 2 {
+            let reply = Assert.IsType[ModelReplayReply](dispatch(request))
+            Assert.True(reply.IsMiss)
+            Assert.Equal(3, reply.MissMessages)
+            let closest = Assert.IsType[ModelReplayClosest](reply.MissClosest)
+            Assert.Equal(0, closest.Conversation)
+            Assert.Equal(1, closest.Position)
+            Assert.Equal("between", closest.Actual!!.GetProperty("content").GetString())
+        }
+    }
+
+    @Fact
+    public func MissOnlyComparisonLeavesARecordedErrorAnswerable() {
+        let (request, redaction) = ChatReplayRequest("{\"messages\":[{\"role\":\"user\",\"content\":\"first\"}]}")
+        let matcher = ReplayMatcher(RecordingIndex(RecordingReader.Parse(Encoding.UTF8.GetBytes(UserThenError))), redaction)
+        let counted = Assert.IsType[ReplayMatchMiss](ReplayTransportFactory.Compare(matcher, request, missOnly: true))
+        Assert.Equal(1, counted.Messages)
+        Assert.Equal(1, counted.Closest!!.Position)
+        Assert.IsType[ReplayMatchedError](ReplayTransportFactory.Compare(matcher, request))
+        Assert.IsType[ReplayMatchMiss](ReplayTransportFactory.Compare(matcher, request))
+    }
+
     @Fact
     public func ChatRelocatesHttpsImagesAndUsesScreenshotLeadInAtTheCap() {
         let raw = JsonElement.Parse("{\"messages\":[{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[" +

@@ -80,7 +80,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                    rejectedThinkingBindings ConcurrentDictionary[(ProviderKey, string), bool],
                                    redaction RedactionFilter? = nil, modelDisplayName string? = nil,
                                    maxPromptTokens int64? = nil, replayProxy ModelReplayProxy? = nil,
-                                   thinkingControls ChatThinkingControlSupport? = nil) : IDisposable {
+                                   thinkingControls ChatThinkingControlSupport? = nil, replayRun ModelReplayRun? = nil) : IDisposable {
     internal let Route ProviderRoute = route
     internal let Model ModelIdentity = model
     internal let MaxOutputTokens float64? = maxOutputTokens
@@ -98,6 +98,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     internal let ModelDisplayName string? = modelDisplayName
     internal let MaxPromptTokens int64? = maxPromptTokens
     internal let ReplayProxy ModelReplayProxy? = replayProxy
+    internal let ReplayRun ModelReplayRun? = replayRun
     private let callId string = Guid.NewGuid().ToString("N")
     private let chatThinking ChatThinkingControlSupport = thinkingControls ?? ChatThinkingControlSupport()
     private var turnClient ProviderHttpClient? = client

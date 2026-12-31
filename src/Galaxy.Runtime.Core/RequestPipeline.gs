@@ -4,6 +4,7 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -27,6 +28,7 @@ internal class RequestPipelineHooks {
     internal prop BeforeHandshakeReply Func[Request, CancellationToken, Task]? { get; init; }
     internal prop BeforeCreateReply Func[Request, CancellationToken, Task]? { get; init; }
     internal prop BeforeResumeReply Func[Request, CancellationToken, Task]? { get; init; }
+    internal prop BeforeToolSetReply Func[Request, CancellationToken, Task]? { get; init; }
     internal prop OnConnectionClose Func[ConnectionScope, CancellationToken, Task]? { get; init; }
 }
 
@@ -41,6 +43,7 @@ internal class RequestDispatch {
     internal prop HandshakeReply PreparedHandshake?
     internal prop SessionLease IDisposable?
     internal prop ToolSetSlot ToolSetOrder.Slot?
+    internal var ExternalToolReply ExternalToolReplyGate? = nil
     internal prop RequestKey string? { get; init; }
     internal prop OnReplyFailure Action? { get; init; }
     // Tests shrink the segments to split escapes and surrogate pairs.
@@ -153,6 +156,7 @@ internal class RequestDispatch {
             let (body, encoded) = WriteReply(request, result, error)
             let succeeded = error == nil && encoded
             let enqueued = publish(body, succeeded ? notifications : nil, nil)
+            ResolveExternalToolReply(connection, enqueued && succeeded)
             return enqueued && succeeded
         }
         if !Object.ReferenceEquals(eventGates[0].Connection, connection) {
@@ -173,6 +177,7 @@ internal class RequestDispatch {
                     return false
                 }
             }
+
             if !encoded {
                 let _ = publish(body, nil, nil)
                 return false
@@ -185,6 +190,13 @@ internal class RequestDispatch {
                 return true
             })
             return true
+        }
+    }
+
+    internal func ResolveExternalToolReply(connection ConnectionScope, queued bool) {
+        if let reply = ExternalToolReply {
+            lock connection.Engine.SessionGate { reply.ResolveLocked(queued) }
+            ExternalToolReply = nil
         }
     }
 
@@ -435,7 +447,11 @@ internal class RequestPipeline {
             try {
                 result = await InvokeOrderedAsync(connection, request, dispatch, lifetime, admissionToken, token).ConfigureAwait(false)
                 let beforeReply = if dispatch.HandshakeReply != nil { hooks.BeforeHandshakeReply } else {
-                    if request.Method == SessionCreate.Method { hooks.BeforeCreateReply } else { nil }
+                    switch request.Method {
+                        case SessionCreate.Method: hooks.BeforeCreateReply
+                        case ExternalToolRpc.SetMethod: hooks.BeforeToolSetReply
+                        default: nil
+                    }
                 }
                 if beforeReply != nil {
                     await engine.InvokeWorkAsync(() -> beforeReply.Invoke(request, token)).ConfigureAwait(false)
@@ -474,6 +490,7 @@ internal class RequestPipeline {
                     retained, notifications, onFlushed, handshakeReply),
                 connection.LifetimeToken).ConfigureAwait(false)
         } finally {
+            dispatch.ResolveExternalToolReply(connection, false)
             dispatch.DiscardEventGates()
             dispatch.SessionLease?.Dispose()
             connection.RemoveInbound(id, lifetime)
@@ -529,7 +546,8 @@ internal class RequestPipeline {
             }
             if (method == SessionCreate.Method || method == SessionResume.Method) &&
                 engine.Queries != nil && router.HasInboundBinding(method) {
-                return InvokeBodyAsync(connection, method, parameters, token)
+                return InvokeResultAsync(connection.Dispatch(method, parameters, nil, token,
+                    rawOptions: request.Message.RawParametersUtf8), method)
             }
             if SessionQueries.IsLifecycle(method) && router.HasInboundBinding(method) {
                 return Task.FromResult(SessionQueries.Invoke(connection, method, parameters, token))

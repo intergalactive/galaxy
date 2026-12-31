@@ -36,6 +36,7 @@ public class ProcessScope {
     internal let HostEvents HostEventBus = HostEventBus()
     internal let ShellResolution ShellResolver = ShellResolver()
     internal let SessionHost SessionHost
+    internal let SpillCleanup LargeOutputCleanup
     internal prop Catalog ModelCatalog -> catalog ?? ModelCatalog.BuiltIn
     private let catalog ModelCatalog?
     private let gate object = Object()
@@ -57,6 +58,8 @@ public class ProcessScope {
         let _ = featureHooks.Registrations()
         FeatureHooks = featureHooks
         Logging = ProcessLogging(Redaction)
+        SpillCleanup = LargeOutputCleanup((message string) ->
+            Logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.LargeOutput", message))
         let protocol = featureHooks.HostProtocolEngine.Lookup()
         SessionHost = if protocol.IsCompiledOut { SessionHost() } else { protocol.Provider.CreateSessionHost() }
         this.beforeClosingConnections = beforeClosingConnections
@@ -122,6 +125,7 @@ public class ProcessScope {
             FeatureFlagRpc.Register(registry)
             ModelQueries.Register(registry)
             ExternalToolRpc.Register(registry)
+            ReplayFinishRpc.Register(registry, launch)
         }
         for route in routes {
             if route.EngineHandled && route.Scope == "clientGlobal" &&

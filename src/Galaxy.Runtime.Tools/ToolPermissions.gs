@@ -67,7 +67,7 @@ public interface IToolPermissionGate {
     func Evaluate(request ToolPermissionRequest) ToolPermissionDecision;
 }
 
-public class SessionToolInvoker(gate IToolPermissionGate? = nil) {
+public class SessionToolInvoker(gate IToolPermissionGate? = nil, output IToolOutputProcessor? = nil) {
     public func Invoke(call ToolCall, request ToolPermissionRequest,
                        dispatch Func[ToolCall, ToolExecutionEnvelope]) ToolExecutionEnvelope {
         return Denial(call, request) ?? dispatch(call)
@@ -87,9 +87,16 @@ public class SessionToolInvoker(gate IToolPermissionGate? = nil) {
     internal async func DispatchAsync(call ToolCall, request ToolDispatchRequest, backend IToolDispatchBackend,
                                      token CancellationToken) Task[ToolExecutionEnvelope] {
         token.ThrowIfCancellationRequested()
-        let result = await backend.DispatchAsync(request, token).ConfigureAwait(false)
+        using let occurrence = output?.StartCall(call.Id, call.Input.Name)
+        let bound = if occurrence == nil { request } else { request with { ReadObserver = occurrence } }
+        let result = await backend.DispatchAsync(bound, token).ConfigureAwait(false)
         token.ThrowIfCancellationRequested()
-        return ToolResultShaping.Shape(call, result)
+        let shaped = ToolResultShaping.Shape(call, result)
+        if occurrence == nil { return shaped }
+        if ToolResultShaping.Skips(call, result.Result) { return shaped }
+        let processed = await occurrence.ProcessAsync(result.Result.TextResultForLlm, result.Result.SessionLog, token)
+            .ConfigureAwait(false)
+        return ToolResultShaping.Apply(shaped, processed)
     }
 
     internal func Denial(call ToolCall, request ToolPermissionRequest) ToolExecutionEnvelope? {

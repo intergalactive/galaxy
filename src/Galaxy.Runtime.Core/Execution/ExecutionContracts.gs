@@ -136,16 +136,23 @@ public sealed class WorkspaceStat {
     public let LastWriteUtc DateTimeOffset
     // Optional trusted count for this exact stat snapshot, supplied by the selected target.
     public let LineCount int32?
+    internal let PermissionMode UnixFileMode?
 
     public convenience init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset) {
         init(kind, length, lastWriteUtc, nil)
     }
 
-    public init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset, lineCount int32?) {
+    public convenience init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset, lineCount int32?) {
+        init(kind, length, lastWriteUtc, lineCount, nil)
+    }
+
+    internal init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset, lineCount int32?,
+                  permissionMode UnixFileMode?) {
         Kind = kind
         Length = length
         LastWriteUtc = lastWriteUtc
         LineCount = lineCount
+        PermissionMode = permissionMode
     }
 }
 
@@ -166,6 +173,13 @@ public interface IWorkspaceFiles {
     func RealPathAsync(path string, token CancellationToken) ValueTask[string];
     // Opaque, comparable within the target; nil means the file is absent.
     func ProbeChangeAsync(path string, token CancellationToken) ValueTask[string?];
+}
+
+internal data class PrivateFile(NativePath string, Stream Stream)
+
+// Returns the resolved path used for exclusive owner-only creation (mode 0600 or an owner-only DACL).
+internal interface IPrivateFileCreation {
+    func CreatePrivateAsync(path string, token CancellationToken) ValueTask[PrivateFile];
 }
 
 public interface IWorkspaceLocalPaths {

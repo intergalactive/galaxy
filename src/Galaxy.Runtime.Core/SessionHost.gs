@@ -48,7 +48,10 @@ public open class SessionHost {
     internal open func TimeOutSessionAsync(session SessionScope, token CancellationToken) Task ->
         session.ReleaseHostResourceAsync(SessionShutdownKind.TimedOut, token)
     internal open func CleanupSessionAsync(session SessionScope) Task -> Task.CompletedTask
-    internal open func CleanupLargeOutputAsync(session SessionScope) Task -> Task.CompletedTask
+    internal open func CleanupLargeOutputAsync(session SessionScope) Task {
+        guard let route = session.Route else { return Task.CompletedTask }
+        return route.LargeOutput.CleanupAsync()
+    }
     internal open func FinalizeSessionCloseAsync(session SessionScope) Task -> Task.CompletedTask
     internal open func DisposeSessionStageAsync(session SessionScope, stage SessionDisposalStage) Task -> Task.CompletedTask
     internal open func ResolveDetachedPromptsAsync(attachment SessionAttachment) Task -> Task.CompletedTask

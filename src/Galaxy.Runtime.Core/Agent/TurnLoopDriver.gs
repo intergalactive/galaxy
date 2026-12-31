@@ -849,7 +849,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             async (_, receipt) -> {
                 let emission = EventEmission("tool.execution_complete", receipt, AgentId: context.Origin?.AgentId)
                 let _ = await writer.EmitAsync(emission).ConfigureAwait(false)
-            })
+            }) with { Interrupted = (calls, elapsed) -> TurnToolFeedback.RecordInterruptionAsync(calls, elapsed, context, writer) }
         let output = largeOutput?.Invoke(context)
         let execution = toolPhase!!.RunAsync(if output == nil { batch } else { batch with { Output = output } }, token)
         let outcome = await execution.ConfigureAwait(false)

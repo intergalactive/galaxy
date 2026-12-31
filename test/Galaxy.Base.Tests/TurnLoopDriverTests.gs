@@ -33,6 +33,7 @@ import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.Diagnostics
 import System.Globalization
 import System.IO
 import System.IO.Pipelines
@@ -46,6 +47,147 @@ import System.Threading.Tasks
 import Xunit
 
 public class TurnLoopDriverTests {
+    @Theory
+    @InlineData(112, false)
+    @InlineData(219, false)
+    @InlineData(308, true)
+    @InlineData(517, true)
+    public async func ToolPhaseOrdersPermutedCompletionsAndInterruption(seed int32, abort bool) Task {
+        let watchdog = TestWatchdog.Timeout
+        let order = []int32{0, 1, 2, 3}
+        Random(seed).Shuffle(order.AsSpan())
+        let done = order.Select(_ -> TaskCompletionSource[TurnToolEffect](TaskCreationOptions.RunContinuationsAsynchronously)).ToArray()
+        let permission = TaskCompletionSource[TurnToolEffect](TaskCreationOptions.RunContinuationsAsynchronously)
+        let started = Channel.CreateUnbounded[int32]()
+        using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture(nil),
+            invokeTool: (_ TurnAttemptContext, call TurnToolCall, _ SessionEventCore.RunWriter, token CancellationToken) -> {
+                let slot = JsonElement.Parse(call.Input).GetProperty("slot").GetInt32()
+                let _ = started.Writer.TryWrite(slot)
+                return (if slot < done.Length { done[slot] } else { permission }).Task.WaitAsync(watchdog, token)
+            })
+        using let events = rig.Events.SubscribeBroadcast()
+        using let run = rig.Cancellation.BeginRun()
+        let count = if abort { 6 } else { 4 }
+        let calls = Enumerable.Range(0, count).Select(slot ->
+            ToolCall(if slot < done.Length { "done-$slot" } else { "parked" },
+                FunctionInput("fixture", "{\"slot\":$slot}"))).ToArray()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            Response("tool_calls", calls: calls, useToolNames: true), Response("stop", "done")
+        })
+        let pending = rig.Driver.RunAsync(Work(model), run)
+        for slot in 0 ... count { Assert.Equal(slot, await started.Reader.ReadAsync().AsTask().WaitAsync(watchdog)) }
+        for slot in order {
+            done[slot].SetResult(TurnToolEffect("result-$slot", TurnToolResult.Success,
+                JsonElement.Parse("[{\"content\":\"context-$slot\",\"source\":\"fixture\"}]")))
+            let complete = await ObserveToolCompletionAsync(events, watchdog)
+            Assert.Equal("done-$slot", complete.Snapshot().Data.GetProperty("toolCallId").GetString())
+            Assert.Contains(rig.Events.ReadConversation().ChatMessages, message ->
+                message.Role == MessageRole.Tool && (message.Content as TextContent)?.Value == "result-$slot")
+        }
+        if abort {
+            rig.Clock.Advance(TimeSpan.FromMilliseconds(112))
+            await rig.Cancellation.AbortAsync().WaitAsync(watchdog)
+            let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(watchdog))
+            Assert.IsType[FailedRun.AbortedRun](failed.Failure)
+        } else { Assert.IsType[RunResult.Completed](await pending.WaitAsync(watchdog)) }
+        let records = rig.Events.Read(nil, 100)
+        let starts = records.Where(row -> row.Type == "tool.execution_start").ToArray()
+        let completes = records.Where(row -> row.Type == "tool.execution_complete").ToArray()
+        Assert.Equal(count, starts.Length)
+        Assert.Equal(4, completes.Length)
+        Assert.True(starts.Last().Ordinal < completes.First().Ordinal)
+        let injections = records.Where(row -> row.Type == "session.context_message").ToArray()
+        let interrupts = rig.Events.TailEphemeral().Where(row -> row.Type == "agent.interrupted")
+        if abort {
+            Assert.Empty(injections)
+            let interruption = Assert.Single(interrupts)
+            Assert.True(completes.Last().Ordinal < interruption.Ordinal)
+            let payload = interruption.Snapshot().Data
+            Assert.Equal("tool_call", payload.GetProperty("activity").GetString())
+            Assert.Equal(112L, payload.GetProperty("elapsedMs").GetInt64())
+            Assert.Equal[string]([]string{"parked", "parked"}, payload.GetProperty("toolCallIds")
+                .EnumerateArray().Select(value -> value.GetString()!!))
+            Assert.Equal[string]([]string{"fixture", "fixture"}, payload.GetProperty("toolNames")
+                .EnumerateArray().Select(value -> value.GetString()!!))
+        } else {
+            Assert.Empty(interrupts)
+            Assert.Equal[string](order.Select(slot -> "context-$slot"),
+                injections.Select(row -> row.Snapshot().Data.GetProperty("content").GetString()!!))
+            Assert.True(completes.Last().Ordinal < injections.First().Ordinal)
+        }
+        let history = rig.Events.ReadPersistedConversation().ChatMessages
+        Assert.Equal[string](Enumerable.Range(0, 4).Select(slot -> "result-$slot"),
+            history.Where(message -> message.Role == MessageRole.Tool).Select(message -> (message.Content as TextContent)!!.Value))
+    }
+
+    @Fact
+    public async func ToolPhaseAbortReapsTheShellTreeAndRetainsCompletedSibling() Task {
+        let windows = OperatingSystem.IsWindows()
+        let name = if windows { "powershell" } else { "bash" }
+        let clock = ShellEscalationClock(driveOutputGrace: true)
+        let shells = ShellManager(_ -> ShellManagerTests.Local(), ShellResolver(), EnvironmentKnobRegistry.Process, clock,
+            if windows { ShellKind.PowerShell } else { ShellKind.Bash })
+        let output = Channel.CreateUnbounded[string]()
+        let dotnet = ExecutionTests.Dotnet()
+        let fixture = Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll")
+        let command = if windows {
+            "& '" + dotnet.Replace("'", "''") + "' '" + fixture.Replace("'", "''") + "' shell-tree"
+        } else {
+            "'" + dotnet.Replace("'", "'\\''") + "' '" + fixture.Replace("'", "'\\''") + "' shell-tree"
+        }
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture(nil, name),
+            invokeTool: async (_ TurnAttemptContext, call TurnToolCall, _ SessionEventCore.RunWriter, token CancellationToken) -> {
+                if call.Id == "sibling" { return TurnToolEffect("sibling result", TurnToolResult.Success) }
+                let execution = shells.RunCommandAsync(command, AppContext.BaseDirectory, ShellManagerTests.NativeEnvironment(),
+                    TimeSpan.FromMinutes(10), token, id: "tree", output: chunk -> {
+                        if chunk.Stream == ShellStream.Stdout { let _ = output.Writer.TryWrite(chunk.Text) }
+                    })
+                let _ = await execution.WaitAsync(watchdog.Token)
+                return TurnToolEffect("unexpected natural exit", TurnToolResult.Success)
+            })
+        using let events = rig.Events.SubscribeBroadcast()
+        using let run = rig.Cancellation.BeginRun()
+        let arguments = JsonSerializer.Serialize(Dictionary[string, string]{["command"] = command})
+        let calls = []ToolCall{ToolCall("tree", FunctionInput(name, arguments)), ToolCall("sibling", FunctionInput("fixture", "{}"))}
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{Response("tool_calls", calls: calls, useToolNames: true)})
+        let pending = rig.Driver.RunAsync(Work(model), run)
+        let members = List[Process]()
+        try {
+            for _ in 0 ... 3 {
+                let line = await output.Reader.ReadAsync(watchdog.Token)
+                members.Add(Process.GetProcessById(int32.Parse(line.Trim())))
+            }
+            Assert.All(members, member -> Assert.False(member.HasExited))
+            let sibling = await ObserveToolCompletionAsync(events, TestWatchdog.Timeout)
+            Assert.Equal("sibling", sibling.Snapshot().Data.GetProperty("toolCallId").GetString())
+            await rig.Cancellation.AbortAsync().WaitAsync(watchdog.Token)
+            await clock.DriveUntilAsync(pending, watchdog.Token)
+            let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(watchdog.Token))
+            Assert.IsType[FailedRun.AbortedRun](failed.Failure)
+            Assert.Equal(ShellStatus.Cancelled, Assert.Single(shells.List()).State!!.Status)
+            for member in members { await member.WaitForExitAsync(watchdog.Token) }
+            Assert.Single(rig.Events.Read(nil, 100).Where(row -> row.Type == "tool.execution_complete"))
+            let interruption = Assert.Single(rig.Events.TailEphemeral().Where(row -> row.Type == "agent.interrupted"))
+            Assert.True(sibling.Ordinal < interruption.Ordinal)
+            Assert.Equal("tree", interruption.Snapshot().Data.GetProperty("toolCallIds")[0].GetString())
+            Assert.Equal(name, interruption.Snapshot().Data.GetProperty("toolNames")[0].GetString())
+        } finally {
+            for member in members { member.Dispose() }
+            using let cleanup = CancellationTokenSource(TestWatchdog.Timeout)
+            await clock.DriveUntilAsync(shells.CloseAsync(), cleanup.Token)
+        }
+    }
+
+    private async func ObserveToolCompletionAsync(events ChannelReader[RecordedSessionEvent],
+                                                  timeout TimeSpan) Task[RecordedSessionEvent] {
+        using let watchdog = CancellationTokenSource(timeout)
+        for {
+            let record = await events.ReadAsync(watchdog.Token)
+            if record.Type == "tool.execution_complete" { return record }
+        }
+    }
+
     @Theory
     @InlineData(false, false)
     @InlineData(true, false)
@@ -357,12 +499,16 @@ public class TurnLoopDriverTests {
         }
     }
 
-    private func PhaseCapture(model string?) PromptCapture ->
-        PreparationCapture("/work") with { Model = if model != nil { ModelIdentity(model, model, model) } else { nil }, BuildTools = () ->
-            SessionToolSurface(ImmutableArray.Create(SessionTool("fixture", SessionToolSource.Custom,
+    private func PhaseCapture(model string?, builtin string? = nil) PromptCapture ->
+        PreparationCapture("/work") with { Model = if model != nil { ModelIdentity(model, model, model) } else { nil }, BuildTools = () -> {
+            let tools = ImmutableArray.Create(SessionTool("fixture", SessionToolSource.Custom,
                 JsonElement.Parse("{\"type\":\"function\",\"function\":{\"name\":\"fixture\",\"parameters\":" +
-                    "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\"}}}}}"))),
-                ImmutableArray[string].Empty) }
+                    "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\"}}}}}")))
+            return SessionToolSurface(if builtin == nil { tools } else {
+                tools.Add(SessionTool(builtin, SessionToolSource.Builtin, JsonElement.Parse(
+                    "{\"type\":\"function\",\"function\":{\"name\":\"$builtin\",\"parameters\":{\"type\":\"object\"}}}")))
+            }, if builtin == nil { ImmutableArray[string].Empty } else { ImmutableArray.Create(builtin) })
+        } }
 
     @Fact
     public async func ToolStartsFollowAssistantInRequestOrderBeforeHandoff() Task {

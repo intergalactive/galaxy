@@ -14,6 +14,7 @@ internal data class EventEmission(Type string, Data JsonElement, Ephemeral bool?
     internal prop ResumeReplyConnection uint32? { get; init; }
     internal prop JoinedActiveWork bool { get; init; }
     internal prop ResumeSelection EventModelSelection? { get; init; }
+    internal prop UseExplicitDurability bool { get; init; }
 }
 
 internal data class PendingMessageChange[T](Result T, Apply Action? = nil, SuppressPreview bool = false,

@@ -7,7 +7,7 @@ import System.Linq
 import System.Text
 import System.Text.RegularExpressions
 
-// One row of the 18 §12 tag index (or of the interim supplement): its backtick items and the
+// One row of the 18 §12 tag index: its backtick items and the
 // replay marking of its Section column.
 internal data class TagIndexRow(Items IReadOnlyList[string], Tags IReadOnlyList[string], Direct bool, Indirect bool)
 
@@ -23,7 +23,8 @@ internal shared class TagIndexLint {
         RegexOptions.CultureInvariant)
     private let catalogReference Regex = Regex("^ModelVisibleTags\\s*\\.\\s*([A-Za-z_][A-Za-z0-9_]*)$", RegexOptions.CultureInvariant)
     private let identifier Regex = Regex("^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant)
-    private let tagLiteral Regex = Regex("</?(?:[A-Za-z][A-Za-z0-9_-]*(?=[\\s>/\\x01]|$)|\\x01)", RegexOptions.CultureInvariant)
+    private let tagLiteral Regex = Regex("(?<!\\(\\?)</?(?:[A-Za-z][A-Za-z0-9_-]*(?=[\\s>/\\x01]|$)|\\x01)|\\[\\[PLAN\\]\\]",
+        RegexOptions.CultureInvariant)
 
     internal func ReadIndex(markdown string) IReadOnlyList[TagIndexRow] {
         let rows = List[TagIndexRow]()
@@ -39,7 +40,7 @@ internal shared class TagIndexLint {
             }
             let items = backtick.Matches(cells[0]).Select(match -> match.Groups[1].Value).ToList()
             let tags = List[string]()
-            if tagTable {
+            if tagTable && !cells[0].Contains("(literal value, not a tag)", StringComparison.Ordinal) {
                 for item in items {
                     let name = tagName.Match(item)
                     if name.Success { tags.Add(name.Groups[1].Value) }
@@ -73,7 +74,7 @@ internal shared class TagIndexLint {
         return removed
     }
 
-    // Catalog entries the index (or the interim supplement) does not list.
+    // Catalog entries the index does not list.
     internal func Undeclared(tags IEnumerable[string], markers IEnumerable[string],
                              rows IReadOnlyList[TagIndexRow]) IReadOnlyList[string] {
         let indexTags = HashSet[string](rows.SelectMany(row -> row.Tags), StringComparer.Ordinal)
@@ -118,9 +119,27 @@ internal shared class TagIndexLint {
     internal func TagLiterals(name string, source string) IReadOnlyList[string] {
         let hits = List[string]()
         for found in Literals(source) {
+            // Spec 08 §9.2.3's shell-busy result is bracketed prose, not a <command> tag.
+            if name == "Galaxy.Runtime.Tools/ToolPhase.gs" && found.Item2 ==
+                "<command with shellId: \u0001 is already running, wait for output with read_\u0001, stop it with stop_\u0001 tool>" {
+                continue
+            }
             if tagLiteral.IsMatch(found.Item2) {
                 hits.Add("$name:${found.Item1}: tag literal \"${found.Item2.Replace(Hole, '$')}\"; use ModelVisibleTags")
             }
+        }
+        return hits
+    }
+
+    internal func PromptMarkup(name string, text string, rows IReadOnlyList[TagIndexRow]) IReadOnlyList[string] {
+        let hits = List[string]()
+        for token in tagLiteral.Matches(text) {
+            let tag = tagName.Match(token.Value)
+            if tag.Success && rows.Any(row -> row.Tags.Contains(tag.Groups[1].Value)) { continue }
+            let end = token.Index + token.Length
+            let literal = token.Value + (if tag.Success && end < text.Length && text[end] == '>' { ">" } else { "" })
+            if rows.Any(row -> row.Items.Contains(literal)) { continue }
+            hits.Add("$name: '${token.Value}' is not in the 18 §12 index")
         }
         return hits
     }

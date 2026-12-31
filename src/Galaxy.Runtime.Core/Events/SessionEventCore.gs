@@ -1058,7 +1058,8 @@ internal class SessionEventCore : IDisposable {
             let (processed, controls) = Preprocess(emission)
             var input = processed with { Data = stamp?.Invoke(processed) ?? processed.Data }
             if input.Data.ValueKind != JsonValueKind.Object { throw EventEmissionException("Expected an object in event data.") }
-            let ephemeral = EventEmissionFields.Ephemeral(input.Type, input.Data, input.Ephemeral)
+            let ephemeral = if input.UseExplicitDurability { input.Ephemeral }
+                else { EventEmissionFields.Ephemeral(input.Type, input.Data, input.Ephemeral) }
             let envelope = envelopes.PrepareLive(input with { Ephemeral = ephemeral })
             let matcher = redaction?.Snapshot()
             if prompt != nil {

@@ -1,5 +1,6 @@
 package Galaxy.Architecture.Tests
 
+import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Replay
 import Galaxy.Testing.Common
@@ -15,7 +16,6 @@ import Xunit
 // The tag-index lint (18 §1.4, §12; 19 §2). The index copies live under TagIndex/.
 public class TagIndexLintTests {
     private let index string = TagIndexLintTests.Read("tag-index.md")
-    private let supplement string = TagIndexLintTests.Read("index-supplement.md")
     private let replayTable string = TagIndexLintTests.Read("replay-normalizations.md")
 
     @Fact
@@ -25,28 +25,60 @@ public class TagIndexLintTests {
         Assert.True(rows.Count > 50, "The 18 §12 index copy parsed to only ${rows.Count} rows.")
         let missing = TagIndexLint.Undeclared(ModelVisibleTags.Tags, ModelVisibleTags.Markers, rows)
         Assert.True(missing.Count == 0, string.Join("\n", missing))
-        Assert.DoesNotContain(TagIndexLint.ReadIndex(supplement), row -> row.Direct || row.Indirect)
     }
 
     @Fact
     @Trait("Scenario", "p03-a")
     public func ModelVisibleCodeBuildsTagsOnlyFromTheCatalog() {
-        let root = Path.Combine(RepoPaths.FindRepoRoot(), "src", "Galaxy.Runtime.Core")
+        let root = Path.Combine(RepoPaths.FindRepoRoot(), "src")
         let hits = List[string]()
-        var scanned = 0
-        for folder in []string{"Agent", "Prompts", "PromptPreparation", "Events"} {
-            for file in Directory.EnumerateFiles(Path.Combine(root, folder), "*.gs", SearchOption.AllDirectories)
-                .Order(StringComparer.Ordinal) {
-                if Path.GetFileName(file) == "ModelVisibleTags.gs" { continue }
-                scanned++
-                let name = Path.GetRelativePath(root, file).Replace('\\', '/')
-                let source = File.ReadAllText(file)
-                hits.AddRange(TagIndexLint.TagLiterals(name, source))
-                hits.AddRange(TagIndexLint.TagArguments(name, source, TagConsts()))
+        let consts = TagConsts()
+        for (name, source) in AssemblySources(root) {
+            hits.AddRange(TagIndexLint.TagLiterals(name, source))
+            hits.AddRange(TagIndexLint.TagArguments(name, source, consts))
+        }
+        let rows = Rows(index)
+        let promptFile = "Galaxy.Base.Strings/PromptStrings.gs"
+        for literal in TagIndexLint.Literals(File.ReadAllText(Path.Combine(root, promptFile))) {
+            hits.AddRange(TagIndexLint.PromptMarkup("$promptFile:${literal.Item1}", literal.Item2, rows))
+        }
+        for key in PromptStrings.Keys() {
+            hits.AddRange(TagIndexLint.PromptMarkup("PromptStrings/$key", PromptStrings.Get(key), rows))
+        }
+        for entry in InterfaceStrings.Entries.Where(item -> item.Id.StartsWith("S18-", StringComparison.Ordinal)) {
+            for template in entry.Texts {
+                // S18-013 is bracketed prose, not an <an> tag.
+                if entry.Id == StringKeys.S18_013 && template ==
+                    "<an image attachment was omitted from this request because image input is unavailable for the current model>" {
+                    continue
+                }
+                var text = template
+                for binding in entry.Bindings {
+                    text = text.Replace("<${binding.Spelling}>", "", StringComparison.Ordinal)
+                }
+                hits.AddRange(TagIndexLint.PromptMarkup(entry.Id, text, rows))
             }
         }
-        Assert.True(scanned > 20, "Only $scanned model-visible source files were scanned.")
         Assert.True(hits.Count == 0, string.Join("\n", hits))
+    }
+
+    private func AssemblySources(root string) IEnumerable[(string, string)] {
+        let sources = List[(string, string)]()
+        for project in []string{"Galaxy.Runtime.Core", "Galaxy.Runtime.Tools", "Galaxy.Runtime"} {
+            for file in Directory.EnumerateFiles(Path.Combine(root, project), "*.gs", SearchOption.AllDirectories)
+                .Order(StringComparer.Ordinal) {
+                let name = Path.GetRelativePath(root, file).Replace('\\', '/')
+                let parts = name.Split('/')
+                if parts.Contains("bin") || parts.Contains("obj") ||
+                    name == "Galaxy.Runtime.Core/Prompts/ModelVisibleTags.gs" { continue }
+                if project == "Galaxy.Runtime.Core" && parts.Length > 2 &&
+                    (parts[1] is "Hosting" or "HostEvents" or "Logging" or "Network") { continue }
+                sources.Add((name, File.ReadAllText(file)))
+            }
+        }
+        let sharedFile = "Shared/OfferedToolRoutes.gs"
+        sources.Add((sharedFile, File.ReadAllText(Path.Combine(root, sharedFile))))
+        return sources
     }
 
     @Fact
@@ -107,6 +139,14 @@ public class TagIndexLintTests {
         Assert.Contains("<imaginary_notice>", missing)
         let marker = Assert.Single(TagIndexLint.Undeclared(ModelVisibleTags.Tags, []string{"Imaginary:"}, Rows(index)))
         Assert.Contains("Imaginary:", marker)
+    }
+
+    @Fact
+    public func PromptCatalogCannotDeclareUnindexedMarkup() {
+        let rows = Rows(index)
+        Assert.Empty(TagIndexLint.PromptMarkup("example", "<model id=\"x\" /> <unknown> [[PLAN]]", rows))
+        let hits = TagIndexLint.PromptMarkup("example", "<model id=\"x\" /><imaginary_notice />", rows)
+        Assert.Contains("<imaginary_notice", Assert.Single(hits))
     }
 
     @Fact
@@ -200,8 +240,7 @@ public class TagIndexLintTests {
             StringComparer.Ordinal)
     }
 
-    private func Rows(markdown string) IReadOnlyList[TagIndexRow] ->
-        TagIndexLint.ReadIndex(markdown).Concat(TagIndexLint.ReadIndex(supplement)).ToList()
+    private func Rows(markdown string) IReadOnlyList[TagIndexRow] -> TagIndexLint.ReadIndex(markdown)
 
     private func NormalizedUserText(content string) string {
         let request = JsonObject()

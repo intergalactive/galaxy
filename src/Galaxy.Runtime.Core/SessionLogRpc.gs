@@ -10,7 +10,6 @@ import System.Threading.Tasks
 
 internal shared class SessionLogRpc {
     internal const Method string = "session.log"
-    // Interim default for every level until the contract names one.
     internal const DefaultType string = "notification"
 
     internal func Register(registry NativeHandlerRegistry) ->
@@ -33,7 +32,8 @@ internal shared class SessionLogRpc {
         }
         let route = session.Route!!
         let recorded = await route.Events.EmitAsync(route.Key.Id,
-            EventEmission(builder.EventType, builder.BuildRawData(), ephemeral), token).ConfigureAwait(false)
+            EventEmission(builder.EventType, builder.BuildRawData(), ephemeral){UseExplicitDurability = true},
+            token).ConfigureAwait(false)
         return JsonSerializer.SerializeToElement(SessionLogResult{EventId: recorded.Id}, RpcJsonContext.Default.SessionLogResult)
     }
 }

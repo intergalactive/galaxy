@@ -34,7 +34,9 @@ public class GitRunnerTests {
                 File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
             }
             // Prove the hook is runnable without an unhardened commit or an open stdin pipe.
-            let control = ChildProcessOptions(git){WorkingDirectory: temp.Path, Timeout: TestWatchdog.Timeout}
+            let control = ChildProcessOptions(git)
+            control.WorkingDirectory = temp.Path
+            control.Timeout = TestWatchdog.Timeout
             control.Arguments.AddRange([]string{"--no-pager", "-c", "core.hooksPath=.git/hooks", "hook", "run", "pre-commit"})
             for entry in env { control.EnvironmentVariables[entry.Key] = entry.Value }
             control.EnvironmentVariables["GIT_DIR"] = temp.ChildPath(".git")
@@ -59,11 +61,13 @@ public class GitRunnerTests {
             let staged = await runner.RunAsync(temp.Path, "diff", token, []string{"--cached", "--name-only", "-z"}, environment: env)
             staged.EnsureSuccess()
             Assert.Equal([]string{"app/[id]/p", "file with spaces"}, staged.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
-            let signing = env.Concat([]KeyValuePair[string, string]{
+            let interactive = env.Concat([]KeyValuePair[string, string]{
                 Pair("GIT_CONFIG_COUNT", "2"), Pair("GIT_CONFIG_KEY_0", "commit.gpgsign"),
                 Pair("GIT_CONFIG_VALUE_0", "true"), Pair("GIT_CONFIG_KEY_1", "gpg.program"),
-                Pair("GIT_CONFIG_VALUE_1", temp.ChildPath("missing-signer"))})
-            (await runner.RunAsync(temp.Path, "commit", token, []string{"-m", "without hooks"}, environment: signing)).EnsureSuccess()
+                Pair("GIT_CONFIG_VALUE_1", temp.ChildPath("missing-signer")),
+                Pair("GIT_EDITOR", temp.ChildPath("missing-editor"))})
+            (await runner.RunAsync(temp.Path, "commit", token, []string{"--edit", "-m", "without hooks"},
+                environment: interactive)).EnsureSuccess()
             Assert.False(File.Exists(marker))
         } finally { await router.CloseAsync().WaitAsync(TestWatchdog.Timeout) }
     }

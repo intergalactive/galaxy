@@ -1,5 +1,6 @@
 package Galaxy.Architecture.Tests
 
+import Galaxy.Base.Strings
 import System
 import System.Collections.Generic
 import System.IO
@@ -131,18 +132,42 @@ internal shared class TagIndexLint {
         return hits
     }
 
-    internal func PromptMarkup(name string, text string, rows IReadOnlyList[TagIndexRow]) IReadOnlyList[string] {
+    internal func InterfaceMarkup(id string, resource StringEntry, template string,
+                                  rows IReadOnlyList[TagIndexRow]) IReadOnlyList[string] {
+        let excluded string? = switch resource.Id {
+            case "S06-003": "<tool result has no content this model can read>"
+            case "S08-012": "<error>Failed to execute `<tool>` tool with arguments: <json></error>"
+            case "S08-164": "<shell context is being reconfigured; retry the command>"
+            case "S18-013": "<an image attachment was omitted from this request because image input is unavailable for the current model>"
+            default: nil
+        }
+        // These exact forms are bracketed prose, except for S08-012's session-log-only variant.
+        if template == excluded { return Array.Empty[string]() }
+        var text = template
+        for binding in resource.Bindings {
+            text = text.Replace("<${binding.Spelling}>", "", StringComparison.Ordinal)
+        }
+        return PromptMarkup(id, text, rows, interfaceId: id)
+    }
+
+    internal func PromptMarkup(name string, text string, rows IReadOnlyList[TagIndexRow],
+                               interfaceId string? = nil) IReadOnlyList[string] {
         let hits = List[string]()
         for token in tagLiteral.Matches(text) {
             let tag = tagName.Match(token.Value)
             if tag.Success && rows.Any(row -> row.Tags.Contains(tag.Groups[1].Value)) { continue }
             let end = token.Index + token.Length
             let literal = token.Value + (if tag.Success && end < text.Length && text[end] == '>' { ">" } else { "" })
-            if rows.Any(row -> row.Items.Contains(literal)) { continue }
+            if rows.Any(row -> row.Items.Contains(literal)) || WebFetchTagAwaitingIndex(interfaceId, literal) { continue }
             hits.Add("$name: '${token.Value}' is not in the 18 §12 index")
         }
         return hits
     }
+
+    // intergalactive/galaxy#804: keep the specified outputs pending a ruling on 18 §12.
+    private func WebFetchTagAwaitingIndex(id string?, token string) bool ->
+        (id == "S08-064" && (token is "<note>" or "</note>")) ||
+        (id == "S08-065" && (token is "<error>" or "</error>"))
 
     // Disagreements between the catalog's const fields and Tags ∪ Markers: a const that neither
     // list carries escapes the index check, and a list entry without a const has no single source.

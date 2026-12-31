@@ -45,18 +45,16 @@ public class TagIndexLintTests {
         for key in PromptStrings.Keys() {
             hits.AddRange(TagIndexLint.PromptMarkup("PromptStrings/$key", PromptStrings.Get(key), rows))
         }
-        for entry in InterfaceStrings.Entries.Where(item -> item.Id.StartsWith("S18-", StringComparison.Ordinal)) {
-            for template in entry.Texts {
-                // S18-013 is bracketed prose, not an <an> tag.
-                if entry.Id == StringKeys.S18_013 && template ==
-                    "<an image attachment was omitted from this request because image input is unavailable for the current model>" {
-                    continue
+        let modelVisible = ModelVisibleInterfaceIds()
+        for entry in InterfaceStrings.Entries.Where(item -> modelVisible.Contains(item.Id)) {
+            let resource = InterfaceStrings.Resolve(entry.Id)
+            if entry.AliasLine > 0 {
+                let line = resource.Texts.Single().Split('\n')[entry.AliasLine - 1]
+                hits.AddRange(TagIndexLint.InterfaceMarkup(entry.Id, resource, line, rows))
+            } else {
+                for template in resource.Texts {
+                    hits.AddRange(TagIndexLint.InterfaceMarkup(entry.Id, resource, template, rows))
                 }
-                var text = template
-                for binding in entry.Bindings {
-                    text = text.Replace("<${binding.Spelling}>", "", StringComparison.Ordinal)
-                }
-                hits.AddRange(TagIndexLint.PromptMarkup(entry.Id, text, rows))
             }
         }
         Assert.True(hits.Count == 0, string.Join("\n", hits))
@@ -147,6 +145,20 @@ public class TagIndexLintTests {
         Assert.Empty(TagIndexLint.PromptMarkup("example", "<model id=\"x\" /> <unknown> [[PLAN]]", rows))
         let hits = TagIndexLint.PromptMarkup("example", "<model id=\"x\" /><imaginary_notice />", rows)
         Assert.Contains("<imaginary_notice", Assert.Single(hits))
+    }
+
+    @Fact
+    public func WebFetchExceptionsDoNotAllowOtherCatalogMarkup() {
+        let rows = Rows(index)
+        let visible = ModelVisibleInterfaceIds()
+        let note = InterfaceStrings.Resolve("S08-064")
+        let error = InterfaceStrings.Resolve("S08-065")
+        Assert.Contains(note.Id, visible)
+        Assert.Contains(error.Id, visible)
+        Assert.Empty(TagIndexLint.InterfaceMarkup(note.Id, note, note.Text, rows))
+        Assert.Empty(TagIndexLint.InterfaceMarkup(error.Id, error, error.Text, rows))
+        let hits = TagIndexLint.InterfaceMarkup(note.Id, note, note.Text + "<error>", rows)
+        Assert.Contains("<error", Assert.Single(hits))
     }
 
     @Fact
@@ -253,6 +265,11 @@ public class TagIndexLintTests {
     }
 
     shared {
+        private func ModelVisibleInterfaceIds() IReadOnlySet[string] ->
+            HashSet[string](Read("model-visible-interface-strings.txt").Split('\n')
+                .Where(line -> !line.StartsWith("#", StringComparison.Ordinal))
+                .SelectMany(line -> line.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)), StringComparer.Ordinal)
+
         private func Read(name string) string ->
             File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Architecture.Tests", "TagIndex", name))
     }

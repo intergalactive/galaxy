@@ -85,10 +85,15 @@ check five things:
    now pass the const at the call site.
 
    `Galaxy.Base.Strings.PromptStrings` declarations and rendered values
-   are checked against the index, as are the spec 18 interface templates
-   after removing their declared substitution slots. The spec 08 shell-busy
-   result and the spec 18 image-omission sentence are bracketed prose, not
-   XML tags. Only their exact forms are excluded.
+   are checked against the index, as are active `InterfaceStrings` templates
+   selected by spec 19's replay-compared and other model-visible classifications
+   (`TagIndex/model-visible-interface-strings.txt`), after removing declared
+   substitution slots. Aliases are checked as rendered, including line
+   aliases. The lint skips the exact session-log-only variant of S08-012 and
+   exact bracketed prose, such as the shell-busy and shell-context notices.
+   Pending [#804](https://github.com/intergalactive/galaxy/issues/804), it
+   exempts only `<note>` in S08-064 and `<error>` in S08-065, including their
+   closing tags. The prescribed `web_fetch` output is unchanged.
 3. **Replay agreement.** Three sets must be equal, compared in both
    directions: the catalog's `ReplayDirect`; the index rows whose Section is
    marked `(replay)` or `(replay: stripped)`; and the 19 §2 user-message
@@ -111,8 +116,9 @@ outside `Tags ∪ Markers`, a list entry without a const, a row marked both
 direct and nested, `<code_context>` or `<context_window>` marked direct, and
 a catalog without `<github_status>`. Each must fail.
 
-When 18 §12 changes, update the index copy in the same PR. Every later slice
-that adds a model-visible tag adds its catalog entry and index row.
+When 18 §12 or spec 19 visibility classifications change, update their
+test-data copies in the same PR. Every later slice that adds a model-visible
+tag adds its catalog entry and index row.
 
 ### Canonical golden and scenario
 

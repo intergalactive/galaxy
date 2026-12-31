@@ -1723,7 +1723,7 @@ public class RequestPipelineTests {
         let releaseAdmission = Signal()
         let releasePostWork = Signal()
         let dispatched = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let clock = FatalDeadlineClock()
+        let callbackAtDeadline = TaskCompletionSource[Task[int64]](TaskCreationOptions.RunContinuationsAsynchronously)
         let callback = "fixture.callback"
         let inbound = "fixture.inbound"
         let hooks = RequestPipelineHooks{
@@ -1745,10 +1745,11 @@ public class RequestPipelineTests {
         }, hooks: hooks)
         using let connection = engine.OpenConnection()
         using let session = engine.OpenSession(CancellationToken.None, publicId: "fixture")
+        let clock = FatalDeadlineClock(() -> callbackAtDeadline.SetResult(Call(connection, callback)))
         let flushOnSignal Func[CancellationToken, Task] = async (token) -> {
-            flushStarted.SetResult(token)
+            let _ = flushStarted.TrySetResult(token)
             await releaseFlush.Task.WaitAsync(token)
-            flushed.SetResult()
+            let _ = flushed.TrySetResult()
         }
         await using let host = WireHost(connection, flush: flushOnSignal, flushAfterFrames: 2, clock: clock)
         let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
@@ -1756,8 +1757,8 @@ public class RequestPipelineTests {
             await host.SendAsync(RequestBody("1", inbound, "{\"sessionId\":\"fixture\"}"))
             await admissionStarted.Task.WaitAsync(HangLimit)
             await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
-            await clock.Armed.Task.WaitAsync(HangLimit)
-            await CallbackError(Call(connection, callback), -32096, "no live connection ${connection.ConnectionId}")
+            await CallbackError(await callbackAtDeadline.Task.WaitAsync(HangLimit), -32096,
+                "no live connection ${connection.ConnectionId}")
             connection.Dispose()
             Assert.Equal(ConnectionCloseReason.FatalFrame, connection.CloseReason.GetValueOrDefault())
             Assert.Equal(0, connection.PendingCallbacks)
@@ -1913,6 +1914,44 @@ public class RequestPipelineTests {
             Assert.False(host.HasFrame())
         } finally {
             release.SetResult()
+        }
+    }
+
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(true, true)
+    public async func FatalDrainTimerArmingConsumesTheFlushBudget(entireBudget bool, delayInChange bool) Task {
+        let budget = Limits.FatalLimitFlushTimeout
+        let armingTime = entireBudget ? budget : TimeSpan.FromSeconds(2)
+        let clock = FatalDeadlineClock(advanceOnRegistration: delayInChange ? TimeSpan.Zero : armingTime,
+            advanceOnChange: delayInChange ? armingTime : TimeSpan.Zero)
+        let flushStarted = Signal()
+        let releaseFlush = Signal()
+        await using let engine = Open([]NativeContractRoute{}, _ -> {})
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, clock: clock, flush: token -> {
+            if entireBudget { return Task.CompletedTask }
+            flushStarted.SetResult()
+            return releaseFlush.Task.WaitAsync(token)
+        })
+        try {
+            let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
+            await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
+            if !entireBudget {
+                await flushStarted.Task.WaitAsync(HangLimit)
+                Error(await host.ReadAsync(), "null", -32600, "Message id exceeds 4096 bytes",
+                    "{\"limit\":\"id\",\"max\":4096}")
+                clock.Advance(budget - armingTime - TimeSpan.FromTicks(1))
+                Assert.True(connection.IsOpen())
+                clock.Advance(TimeSpan.FromTicks(1))
+            }
+            await host.Completion.WaitAsync(HangLimit)
+            Assert.False(connection.IsOpen())
+            Assert.False(host.HasFrame())
+        } finally {
+            releaseFlush.SetResult()
         }
     }
 
@@ -2396,8 +2435,10 @@ public class RequestPipelineTests {
         Assert.Equal(message, error.Error.Message)
     }
 
-    private class FatalDeadlineClock : TimeProvider {
+    private class FatalDeadlineClock(onRegistration Action? = nil, advanceOnRegistration TimeSpan = default(TimeSpan),
+                                     advanceOnChange TimeSpan = default(TimeSpan)) : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider()
+        private var deadlineRegistered int32
         internal let Armed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
         internal func Advance(delta TimeSpan) -> clock.Advance(delta)
@@ -2406,10 +2447,35 @@ public class RequestPipelineTests {
         public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
-            let timer = clock.CreateTimer(callback, state, dueTime, period)
-            if dueTime == Limits.FatalLimitFlushTimeout { let _ = Armed.TrySetResult() }
-            return timer
+            if (dueTime == Timeout.InfiniteTimeSpan || dueTime == Limits.FatalLimitFlushTimeout) &&
+                Interlocked.Exchange(ref deadlineRegistered, 1) == 0 {
+                if advanceOnRegistration != TimeSpan.Zero { clock.Advance(advanceOnRegistration) }
+                let timer = clock.CreateTimer(callback, state, dueTime, period)
+                onRegistration?.Invoke()
+                if dueTime == Timeout.InfiniteTimeSpan {
+                    return FatalDeadlineTimer(timer, Armed, () -> {
+                        if advanceOnChange != TimeSpan.Zero { clock.Advance(advanceOnChange) }
+                    })
+                }
+                let _ = Armed.TrySetResult()
+                return timer
+            }
+            return clock.CreateTimer(callback, state, dueTime, period)
         }
+    }
+
+    private class FatalDeadlineTimer(inner ITimer, armed TaskCompletionSource, onFirstChange Action) : ITimer {
+        private var changedOnce int32
+
+        public func Change(dueTime TimeSpan, period TimeSpan) bool {
+            if Interlocked.Exchange(ref changedOnce, 1) == 0 { onFirstChange() }
+            let changed = inner.Change(dueTime, period)
+            let _ = armed.TrySetResult()
+            return changed
+        }
+
+        public func Dispose() { inner.Dispose() }
+        public func DisposeAsync() ValueTask -> inner.DisposeAsync()
     }
 
     private class WireHost : IOutboundFrameSink, IAsyncDisposable {

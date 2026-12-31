@@ -12,6 +12,7 @@ import System.ComponentModel
 import System.Diagnostics
 import System.Globalization
 import System.IO
+import System.Linq
 import System.Security.AccessControl
 import System.Security.Principal
 import System.Text.Json
@@ -139,6 +140,106 @@ public class RunnerTests {
         let result = await ScenarioRunner("dotnet", ManualTimeProvider(), runtime: runtime).RunAsync(scenario, driver, ".")
         if misroute { Assert.Contains("expected event for session 'created', got 'other'", result.Failure!!, StringComparison.Ordinal) }
         else { Assert.Null(result.Failure) }
+    }
+
+    @Theory
+    @InlineData("client.stop", "[]", 0, "")
+    @InlineData("client.forceStop", "[]", 0, "")
+    @InlineData("", "[]", 0, "")
+    @InlineData("client.stop", "[]", 2, "0 missed model calls and 2 unused recorded replies")
+    @InlineData("client.stop", "[{\"wire\":\"anthropic\",\"messages\":1}]", 0, "1 missed model calls and 0 unused recorded replies")
+    public async func ReplayScenarioCallsFinishBeforeTheLastStopAndFailsOnMissOrUnused(stop string, misses string, unused int32,
+                                                                                       failure string) Task {
+        using let dir = TestTempDirectory("runtime-replay")
+        let steps = "{\"op\":\"rpc\",\"id\":\"#replay.finish\"}" + (if stop == "" { ",{\"op\":\"rpc\",\"id\":\"late\"}" }
+            else { ",{\"op\":\"client.stop\"},{\"op\":\"rpc\",\"id\":\"late\"},{\"op\":\"$stop\",\"id\":\"last\"}" })
+        let scenario = RuntimeScenario(steps, "\"recording\":\"turn.galaxy-replay.yaml\"")
+        let driver = ScriptDriver("")
+        driver.OnSend = command -> {
+            let id = SuiteJson.Text(command, "id")
+            let value = if id == "##replay.finish" {
+                "{\"mode\":\"replay\",\"file\":\"f\",\"matched\":1,\"scripted\":0,\"captured\":0,\"refused\":0," +
+                "\"misses\":$misses,\"stale\":[],\"unused\":$unused,\"written\":false}"
+            } else { "null" }
+            driver.Enqueue(SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"$id\",\"value\":$value}"), 0L)
+        }
+        let runtime = RuntimeLaunchOptions("", "", dir.Path)
+        let result = await ScenarioRunner("dotnet", ManualTimeProvider(), runtime: runtime).RunAsync(scenario, driver, ".")
+        let order = driver.Sent.Select(item -> SuiteJson.Text(item, "id")).ToArray()
+        let expected = if stop == "" { []string{"#replay.finish", "late", "##replay.finish"} }
+            else { []string{"#replay.finish", "#2", "late", "##replay.finish", "last"} }
+        Assert.Equal(expected, order)
+        let finish = driver.Sent[expected.Length - (if stop == "" { 1 } else { 2 })]
+        Assert.Equal("replay.finish", finish.GetProperty("args").GetProperty("method").GetString())
+        Assert.Equal(JsonValueKind.Object, finish.GetProperty("args").GetProperty("params").ValueKind)
+        if failure == "" { Assert.Null(result.Failure) }
+        else { Assert.Equal("##replay.finish (replay report): replay.finish reported $failure", result.Failure) }
+    }
+
+    @Theory
+    @InlineData("", false)
+    @InlineData("", true)
+    @InlineData("client.stop", false)
+    @InlineData("client.forceStop", true)
+    public async func ReplayScenarioSettlesDeferredModelRpcBeforeFinish(stop string, signalDecision bool) Task {
+        let steps = "{\"op\":\"rpc\",\"id\":\"send\",\"async\":true," +
+            "\"args\":{\"method\":\"session.sendAndWait\",\"params\":{\"sessionId\":\"fixture\",\"prompt\":\"Hello\"}}}" +
+            (if stop == "" { "" } else { ",{\"op\":\"$stop\",\"id\":\"stop\"}" })
+        let scenario = RuntimeScenario(steps, "\"recording\":\"turn.galaxy-replay.yaml\"")
+        let driver = ScriptDriver("")
+        driver.OnSend = command -> {
+            let id = SuiteJson.Text(command, "id")
+            if id == "send" && signalDecision {
+                let turn = SuiteJson.Text(command.GetProperty("args").GetProperty("params"), "clientTurnId")
+                driver.Enqueue(SuiteJson.Parse("{\"kind\":\"replay.decision\",\"sessionId\":\"fixture\",\"clientTurnId\":\"$turn\"}"), 0L)
+                return
+            }
+            let value = if id == "#replay.finish" {
+                let unused = if driver.Lines.Count == 0 { 0 } else { 1 }
+                "{\"misses\":[],\"unused\":$unused}"
+            } else { "null" }
+            driver.Enqueue(SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"$id\",\"value\":$value}"), 0L)
+            if id == "#replay.finish" && signalDecision {
+                driver.Enqueue(SuiteJson.Parse("{\"kind\":\"result\",\"step\":\"send\",\"value\":null}"), 0L)
+            }
+        }
+        let result = await ScenarioRunner("dotnet", ManualTimeProvider(), runtime: RuntimeLaunchOptions("", "", ""))
+            .RunAsync(scenario, driver, ".")
+        Assert.Null(result.Failure)
+        Assert.Null(result.Error)
+        Assert.Equal(if stop == "" { []string{"send", "#replay.finish"} } else { []string{"send", "#replay.finish", "stop"} },
+            driver.Sent.Select(item -> SuiteJson.Text(item, "id")).ToArray())
+    }
+
+    @Theory
+    @InlineData(false, "")
+    @InlineData(false, "rpcError")
+    @InlineData(false, "other")
+    @InlineData(true, "rpcError")
+    public async func ReplayScenarioStillFinishesAndKeepsTheFirstFailure(failStep bool, finishError string) Task {
+        let scenario = RuntimeScenario("{\"op\":\"rpc\",\"id\":\"first\"},{\"op\":\"client.stop\",\"id\":\"stop\"}",
+            "\"recording\":\"turn.galaxy-replay.yaml\",\"golden\":[\"session.run_settled\"]")
+        let driver = ScriptDriver("")
+        driver.OnSend = command -> {
+            let id = SuiteJson.Text(command, "id")
+            let error = if id == "first" && failStep { "rpcError" } else if id == "#replay.finish" { finishError } else { "" }
+            let response = if error != "" {
+                "{\"kind\":\"error\",\"step\":\"$id\",\"errorKind\":\"$error\",\"message\":\"Call failed\"}"
+            } else {
+                "{\"kind\":\"result\",\"step\":\"$id\",\"value\":{\"misses\":[],\"unused\":1}}"
+            }
+            driver.Enqueue(SuiteJson.Parse(response), 0L)
+        }
+        let result = await ScenarioRunner("dotnet", ManualTimeProvider(), runtime: RuntimeLaunchOptions("", "", ""))
+            .RunAsync(scenario, driver, ".")
+        let sent = driver.Sent.Select(item -> SuiteJson.Text(item, "id")).ToArray()
+        if failStep {
+            Assert.Equal([]string{"first", "#replay.finish"}, sent)
+            Assert.StartsWith("first (rpc):", result.Failure!!)
+        } else {
+            Assert.Equal([]string{"first", "#replay.finish", "stop"}, sent)
+            Assert.StartsWith("event golden: Event-order mismatch", result.Failure!!)
+        }
     }
 
     @Theory
@@ -779,6 +880,114 @@ public class RunnerTests {
         }
         await log.WriteCompletedAsync(0, 0)
         return false
+    }
+
+    @Fact
+    public async func EarlyExitDrainIsBoundedWhenADescendantHoldsStdout() Task {
+        using let directory = TestTempDirectory("conformance-peer-held-stdout")
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let clock = DrainObservingClock()
+        let runner = ScenarioRunner("dotnet", clock)
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let ready = directory.ChildPath("ready")
+        let gate = directory.ChildPath("exit")
+        let tree = "{\"treeReadyFile\":${JsonSerializer.Serialize(ready)},\"earlyExit\":true,\"exitGate\":${JsonSerializer.Serialize(gate)}}"
+        let scenario = SuiteJson.Parse("{\"id\":\"grace-held\",\"title\":\"descendant holds stdout\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.ping\",\"id\":\"last\",\"args\":$tree}],\"peer\":[{\"wait\":{\"step\":\"last\"}}]}")
+        using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
+        let log = PeerResultLog(peer.VerdictsDirectory)
+        await log.WriteStartedAsync(0)
+        let start = clock.GetTimestamp()
+        // The peer waits for the end of outcomes before it reports, as a real peer does.
+        let driver = DriverProcess(child, clock, waitForExit: token -> ObserveBeforeExitAsync(child, ready, gate, token),
+            beforeTerminate: () -> runner.AwaitPeerCompletionAsync(start, watchdog.Token, token -> WaitForFinalStepAsync(peer, log, token)))
+        let retained = RetainedDrivers()
+        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
+        try {
+            await clock.DrainArmed.Task.WaitAsync(watchdog.Token)
+            Assert.False(run.IsCompleted)
+            clock.Inner.Advance(TimeSpan.FromSeconds(5))
+            let result = await run.WaitAsync(watchdog.Token)
+            Assert.Equal("outputIncomplete", result.Error?.Kind)
+            Assert.Contains("driver exited with code 42", result.Error!!.Message, StringComparison.Ordinal)
+            Assert.Contains("output is incomplete", result.Error!!.Message, StringComparison.Ordinal)
+            Assert.Contains("peer incarnation 0: script failed", result.Error!!.Message, StringComparison.Ordinal)
+            let lines = File.ReadAllLines(peer.StateFilePath)
+            Assert.Equal("{\"eof\":true}", lines[lines.Length - 1])
+            AssertTreeExited(ready)
+        } finally {
+            watchdog.Cancel()
+            let _ = await run
+            await retained.FinishAsync()
+        }
+    }
+
+    @Fact
+    public async func StopDuringEarlyExitDrainPreservesFinalReplyWithoutTimingOut() Task {
+        using let directory = TestTempDirectory("conformance-peer-held-stdout-reply")
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let clock = DrainObservingClock()
+        let runner = ScenarioRunner("dotnet", clock)
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let ready = directory.ChildPath("ready")
+        let gate = directory.ChildPath("exit")
+        let hold = "\"holdStdout\":${JsonSerializer.Serialize(ready)},\"exitGate\":${JsonSerializer.Serialize(gate)}"
+        let scenario = SuiteJson.Parse("{\"id\":\"grace-held-reply\",\"title\":\"descendant holds stdout after the final reply\"," +
+            "\"tier\":\"wire\",\"steps\":[{\"op\":\"client.ping\",\"id\":\"last\",\"args\":{\"echo\":7,\"exitWithReply\":true,$hold}," +
+            "\"expect\":{\"result\":7}}],\"peer\":[{\"wait\":{\"step\":\"last\"}}]}")
+        using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
+        let log = PeerResultLog(peer.VerdictsDirectory)
+        await log.WriteStartedAsync(0)
+        let releaseRead = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let graceEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var reads = 0
+        let start = clock.GetTimestamp()
+        let driver = DriverProcess(child, clock,
+            waitForExit: token -> ObserveBeforeExitAsync(child, ready, gate, token),
+            beforeTerminate: () -> {
+                let _ = graceEntered.TrySetResult()
+                return runner.AwaitPeerCompletionAsync(start, watchdog.Token, token -> WaitForFinalStepAsync(peer, log, token))
+            }, beforeRead: token -> if Interlocked.Increment(ref reads) == 1 {
+                releaseRead.Task.WaitAsync(token)
+            } else { Task.CompletedTask })
+        let retained = RetainedDrivers()
+        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
+        try {
+            await clock.DrainArmed.Task.WaitAsync(watchdog.Token)
+            // Without advancing the clock, the reply releases Execution to stop
+            // the driver; only that stop can move the drain into peer grace.
+            releaseRead.SetResult()
+            await graceEntered.Task.WaitAsync(watchdog.Token)
+            let result = await run.WaitAsync(watchdog.Token)
+            Assert.Null(result.Error)
+            Assert.Null(result.Failure)
+            let lines = File.ReadAllLines(peer.StateFilePath)
+            Assert.Equal(2, lines.Length)
+            Assert.Equal("last", SuiteJson.Text(SuiteJson.Parse(lines[0]), "step"))
+            Assert.Equal("{\"eof\":true}", lines[1])
+            AssertTreeExited(ready)
+        } finally {
+            let _ = releaseRead.TrySetResult()
+            watchdog.Cancel()
+            let _ = await run
+            await retained.FinishAsync()
+        }
+    }
+
+    private class DrainObservingClock : TimeProvider {
+        internal let Inner ManualTimeProvider = ManualTimeProvider()
+        internal let DrainArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
+        public override func GetTimestamp() int64 -> Inner.GetTimestamp()
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = Inner.CreateTimer(callback, state, dueTime, period)
+            if dueTime == TimeSpan.FromSeconds(5) {
+                let _ = DrainArmed.TrySetResult()
+            }
+            return timer
+        }
     }
 
     @Fact

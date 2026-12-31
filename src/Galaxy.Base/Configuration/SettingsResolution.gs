@@ -81,10 +81,22 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
         let _ = values.Remove("proxyMode")
         ApplyHeadersProviderDefaults(values)
         let family = launch.ModelFamily ?? user.ReadModelFamily()
-        return SettingsSnapshot(values, problems, family)
+        // Keep the configured tool settings separate from schema defaults: the spill threshold can also be model-dependent.
+        let configuredTools = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
+        ApplyTools(configuredTools, managed, SettingsMergeKind.Overlay)
+        ApplyTools(configuredTools, user.LayerValues, SettingsMergeKind.UnmanagedOverlay)
+        if repo != nil { ApplyTools(configuredTools, repo.LayerValues, SettingsMergeKind.RepositoryFold) }
+        if explicit != nil { ApplyTools(configuredTools, explicit.LayerValues, SettingsMergeKind.UnmanagedOverlay) }
+        return SettingsSnapshot(values, problems, family,
+            if configuredTools.TryGetValue("tools", out let tools) { tools } else { default(JsonElement) })
     }
 
     shared {
+        private func ApplyTools(target OrderedDictionary[string, JsonElement], layer IReadOnlyDictionary[string, JsonElement],
+                                kind SettingsMergeKind) {
+            if layer.TryGetValue("tools", out let tools) { SettingsMerge.Add(target, "tools", tools, kind) }
+        }
+
         private func ApplyHeadersProviderDefaults(values OrderedDictionary[string, JsonElement]) {
             if !values.TryGetValue("telemetry", out let telemetry) || telemetry.ValueKind != JsonValueKind.Object ||
                 !telemetry.TryGetProperty("headersProvider", out let provider) || provider.ValueKind != JsonValueKind.Object {

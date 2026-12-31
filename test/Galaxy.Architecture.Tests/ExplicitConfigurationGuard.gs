@@ -108,7 +108,10 @@ internal shared class ExplicitConfigurationGuard {
                 case "SetEnvironmentVariable":
                     !(directKnobCall && target.Signature == "(String, String):Void" &&
                       origin == "TakeConnectionToken():String")
-                case "GetEnvironmentVariables", "ExpandEnvironmentVariables", "GetFolderPath": true
+                case "GetEnvironmentVariables":
+                    !(directKnobCall && target.Signature == "():System.Collections.IDictionary" &&
+                      origin == "ReadChildEnvironment():System.Collections.IDictionary")
+                case "ExpandEnvironmentVariables", "GetFolderPath": true
                 default: false
             }
         }

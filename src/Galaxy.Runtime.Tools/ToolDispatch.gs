@@ -15,8 +15,12 @@ public data class ToolDispatchInventory(Snapshot IReadOnlyList[ToolMetadataEntry
                                         Live IReadOnlyList[ToolMetadataEntry]?,
                                         Projection IReadOnlyList[string]?)
 
+public interface IToolReadObserver {
+    func RecordRead(path string);
+}
+
 public data class ToolDispatchRequest(Call ToolCall, Route ToolDispatchRoute,
-                                      Arguments JsonElement?, Freeform string?)
+                                      Arguments JsonElement?, Freeform string?, ReadObserver IToolReadObserver? = nil)
 
 public interface IToolDispatchBackend {
     func PreparePermission(request ToolDispatchRequest) ToolPermissionRequest;

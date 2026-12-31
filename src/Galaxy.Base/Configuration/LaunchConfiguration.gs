@@ -67,6 +67,7 @@ public sealed class LaunchConfiguration {
     internal prop ReplayIndex RecordingIndex?
     internal prop Parsed bool
     internal prop ContainmentHelperPath string?
+    internal prop BundledBinaryRoot string?
     // The last unusable --session-idle-timeout value; startup logs a warning for it.
     internal prop IgnoredSessionIdleTimeout string?
     internal prop StartupEnvironmentOverlay IReadOnlyDictionary[string, string?]?

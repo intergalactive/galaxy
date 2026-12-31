@@ -419,6 +419,7 @@ internal sealed class LiveSession : IDisposable {
     private let lifecycle SessionLifecyclePin
     internal prop StateLock RecursiveReadWriteLock -> Scope.StateLock
     internal let PromptInputs SessionPromptInputs
+    internal let LargeOutput LargeOutputRegistry
     internal prop Key RegistryKey -> Identity.Key
     internal prop NativeId string -> Identity.NativeId
     internal prop StartedAt DateTimeOffset -> Identity.StartedAt
@@ -441,6 +442,28 @@ internal sealed class LiveSession : IDisposable {
         return published ?? throw EventEmissionException("The request is no longer pending or has already been published.")
     }
 
+    private func LargeOutputFor(context TurnAttemptContext) ITurnToolOutputProcessor? {
+        let session = Scope
+        var profile string? = nil
+        var promptLimit = 128000L
+        if let identity = context.BoundModel {
+            try {
+                if let model = session.Providers.BoundCatalogModel(identity) {
+                    profile = model.ContextProfile
+                    promptLimit = model.PromptLimit
+                }
+            } catch (InvalidOperationException) { }
+        }
+        var grep = "grep"
+        if let surface = context.PreparedPrompt?.Surface {
+            for tool in surface.Tools { if tool.Name == "rg" { grep = "rg" } }
+        }
+        let policy = LargeOutputPolicy.Resolve(LargeOutput.Session, LargeOutputConfig.FromSettings(session.Settings),
+            session.Engine.Knobs.ReadExact(LargeOutputPolicy.ThresholdKnob), profile, promptLimit, grep)
+        return LargeOutputProcessor(LargeOutput, policy,
+            LargeOutputProcessor.SourceName(session.Engine.Knobs.ReadExact(LargeOutputProcessor.SourceNameKnob)))
+    }
+
     // Routing counters are protected by the registry map lock, not the state lock.
     internal var ActiveReferences int32
     internal var Retentions int32
@@ -453,7 +476,7 @@ internal sealed class LiveSession : IDisposable {
 
     internal init(key RegistryKey, session SessionScope, lifecycle SessionLifecyclePin,
                   startedAt DateTimeOffset, metadata SessionRouteMetadata, publisher RecordedEventPublisher,
-                  cwd string?, creatingClientName string?, options JsonElement, streaming bool) {
+                  cwd string?, creatingClientName string?, options JsonElement, streaming bool, largeOutput LargeOutputConfig) {
         Scope = session
         this.lifecycle = lifecycle
         let engine = session.Engine
@@ -495,6 +518,10 @@ internal sealed class LiveSession : IDisposable {
         let seam = engine.Process.FeatureHooks.TurnToolPhase.Lookup()
         let toolPhase = if seam.IsCompiledOut { nil } else { seam.Provider.Create(engine.Clock) }
         PromptInputs = SessionPromptInputs(this, options, engine.Knobs.ReadExact, freezePhaseTools: toolPhase != nil)
+        LargeOutput = LargeOutputRegistry(() -> engine.Execution.Bind(ExecutionPlacement.Host).Files(), engine.Clock,
+            (message string) -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.LargeOutput", message, clock: engine.Clock),
+            () -> engine.Knobs.ReadExact(LargeOutputPolicy.KeepFilesKnob) == "true", engine.Process.SpillCleanup)
+        LargeOutput.Session = largeOutput
         QueueAndTurn = SessionQueueAndTurnState(session, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
                 flags: session.FeatureFlags, activity: activity,
@@ -512,7 +539,7 @@ internal sealed class LiveSession : IDisposable {
                 invokeTool: (context TurnAttemptContext, call TurnToolCall, writer SessionEventCore.RunWriter,
                     token CancellationToken) -> ExternalToolDispatch.InvokeTurnToolAsync(this,
                     context.PreparedPrompt?.Surface, call, writer, context.Origin?.AgentId, token),
-                steering: queue),
+                steering: queue, largeOutput: LargeOutputFor),
             queue, drainer, admission, activity)
         session.PendingRequests.Activity = activity
         session.PendingRequests.AbortInProgress = () -> drainer.HasUserAbort
@@ -521,7 +548,13 @@ internal sealed class LiveSession : IDisposable {
             let target = if WorkingDirectory.Workspace.TryGet(out let workspace) { workspace.TargetForPath(path) } else { nil }
             return engine.Execution.Bind(ExecutionPlacement.Workspace, target)
         }, engine.Process.ShellResolution, engine.Knobs,
-            engine.Clock, ShellOptions.PlatformShell)
+            engine.Clock, ShellOptions.PlatformShell, ShellSessionContext(session.NativeId, engine.Process.Redaction,
+                session.LocalContext?.StatePath, RipgrepDirectory: engine.RipgrepDirectory,
+                Warn: (warning string) -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.Shell", warning, clock: engine.Clock),
+                Publish: (emission EventEmission) -> Conversation.TryPublishAsync(key.Id, emission, CancellationToken.None),
+                EnsureState: () -> {
+                    if let context = session.LocalContext { engine.SessionStateFiles?.EnsureDirectory(context) }
+                }))
         Services = SessionServicesState(session.HostEvents, session.Tasks, shells)
         LifecycleFlags = SessionLifecycleState(session)
     }

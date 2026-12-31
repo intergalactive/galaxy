@@ -36,6 +36,7 @@ public class ProcessScope {
     internal let HostEvents HostEventBus = HostEventBus()
     internal let ShellResolution ShellResolver = ShellResolver()
     internal let SessionHost SessionHost
+    internal let SpillCleanup LargeOutputCleanup
     internal prop Catalog ModelCatalog -> catalog ?? ModelCatalog.BuiltIn
     private let catalog ModelCatalog?
     private let gate object = Object()
@@ -57,6 +58,8 @@ public class ProcessScope {
         let _ = featureHooks.Registrations()
         FeatureHooks = featureHooks
         Logging = ProcessLogging(Redaction)
+        SpillCleanup = LargeOutputCleanup((message string) ->
+            Logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.LargeOutput", message))
         let protocol = featureHooks.HostProtocolEngine.Lookup()
         SessionHost = if protocol.IsCompiledOut { SessionHost() } else { protocol.Provider.CreateSessionHost() }
         this.beforeClosingConnections = beforeClosingConnections
@@ -93,7 +96,8 @@ public class ProcessScope {
                              executionLaunchers ExecutionLaunchers? = nil,
                              replayOverride IModelReplayFactory? = nil,
                              dialOverride Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
-                             resolveOverride Func[string, CancellationToken, Task[[]IPAddress]]? = nil) EngineScope {
+                             resolveOverride Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
+                             runtimeModulePath string? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let secrets = RuntimeSecrets.Open(launch, Redaction, openPersistentSecrets)
         let settings = prepared ?? PrepareSettings(launch)
@@ -121,6 +125,7 @@ public class ProcessScope {
             FeatureFlagRpc.Register(registry)
             ModelQueries.Register(registry)
             ExternalToolRpc.Register(registry)
+            ReplayFinishRpc.Register(registry, launch)
         }
         for route in routes {
             if route.EngineHandled && route.Scope == "clientGlobal" &&
@@ -133,6 +138,7 @@ public class ProcessScope {
         }
         let router = NativeRouter(routes, registry)
         let runtimeKnobs = knobs ?? EnvironmentKnobRegistry.Process
+        let ripgrepDirectory = ShellEnvironment.RuntimeRipgrepDirectory(runtimeModulePath, launch.BundledBinaryRoot)
         let fetchStartup = FetchStartupEnvironment(environment, runtimeKnobs)
         let execution = ExecutionRouter(FeatureHooks, executionLaunchers ?? ExecutionLaunchers())
         let replay = FeatureHooks.ModelReplay.Lookup()
@@ -146,7 +152,7 @@ public class ProcessScope {
                 engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
                     captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), completeLaunch != nil,
                     settings.Resolution, settings.Snapshot, settings.Sources, connectionToken, fetch, secrets,
-                    execution, runtimeKnobs)
+                    execution, runtimeKnobs, ripgrepDirectory)
                 if completeLaunch == nil { engine.IsPublished = true }
             }
         } catch (Exception) {

@@ -1,7 +1,11 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.IO
 import Galaxy.Base.Processes
+import Galaxy.Base.Redaction
+import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
@@ -23,8 +27,16 @@ internal data class ShellExecutionState(Status ShellStatus, CompletedAt DateTime
                                        NotificationOwed bool = false, NotificationDeferred bool = false,
                                        BlockingReads int32 = 0)
 
+// Per-session inputs for baking shell environments and capturing output.
+internal data class ShellSessionContext(SessionId string = "", Redaction RedactionFilter? = nil,
+                                        StateDirectory string? = nil,
+                                        Source Func[IReadOnlyList[KeyValuePair[string, string]]]? = nil,
+                                        RipgrepDirectory string? = nil, Warn Action[string]? = nil, Windows bool? = nil,
+                                        Publish Func[EventEmission, Task]? = nil, EnsureState Action? = nil)
+
 internal sealed class ShellExecution(shellId string, id int64, command string, description string?, mode ShellMode,
-                                     started DateTimeOffset) {
+                                     started DateTimeOffset, redaction RedactionFilter? = nil,
+                                     sink Action[ShellOutputChunk]? = nil, publisher ShellOutputPublisher? = nil) {
     internal let ShellId string = shellId
     internal let Id int64 = id
     internal let Command string = command
@@ -37,7 +49,12 @@ internal sealed class ShellExecution(shellId string, id int64, command string, d
     internal var State ShellExecutionState = ShellExecutionState(ShellStatus.Running, Background: mode == ShellMode.Async)
     internal var StopReason ShellShutdownKind? = nil
     internal var Cancellation Task?
-    internal let Output Queue[string] = Queue[string](10)
+    internal let Publisher ShellOutputPublisher? = publisher
+    internal let Output ShellOutputCapture = ShellOutputCapture(shellId, id, redaction,
+        if publisher == nil { sink } else { (chunk ShellOutputChunk) -> {
+            sink?.Invoke(chunk)
+            publisher.Post(chunk)
+        } }, nil)
 }
 
 internal sealed class ShellRecord(cwd string, environment ImmutableArray[KeyValuePair[string, string]],
@@ -48,11 +65,15 @@ internal sealed class ShellRecord(cwd string, environment ImmutableArray[KeyValu
     internal let CreatedAt DateTimeOffset = created
     internal var CommandCount int64
     internal var Last ShellExecution?
+    internal var LastLogStamp int64?
 }
 
 internal sealed class ShellManager(target Func[string, BoundExecutionTarget], resolver ShellResolver,
-                                   knobs EnvironmentKnobRegistry, clock TimeProvider, kind ShellKind) {
+                                   knobs EnvironmentKnobRegistry, clock TimeProvider, kind ShellKind,
+                                   context ShellSessionContext? = nil) {
     private let gate object = Object()
+    private let session ShellSessionContext = context ?? ShellSessionContext()
+    private let secrets Dictionary[string, IDisposable] = Dictionary[string, IDisposable](StringComparer.Ordinal)
     private let records Dictionary[string, ShellRecord] = Dictionary[string, ShellRecord](StringComparer.Ordinal)
     private let reasons Queue[ShellShutdown] = Queue[ShellShutdown](100)
     private var defaults ShellOptions = ShellOptions()
@@ -70,13 +91,17 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         }
     }
 
+    // The environment entries overlay the baked shell-safe environment for a new shell.
     internal async func StartAsync(command string, cwd string, environment IEnumerable[KeyValuePair[string, string]],
                                   token CancellationToken, id string? = nil, tool bool = true,
-                                  mode ShellMode = ShellMode.Sync, description string? = nil) Task[ShellExecution] {
+                                  mode ShellMode = ShellMode.Sync, description string? = nil,
+                                  output Action[ShellOutputChunk]? = nil, toolCallId string? = nil,
+                                  agentId string? = nil) Task[ShellExecution] {
         token.ThrowIfCancellationRequested()
         if command.Contains('\0') { throw SessionCreate.Invalid("Invalid shell option: command.") }
         var execution ShellExecution
         var shell ShellRecord
+        var logStamp int64? = nil
         lock gate {
             ObjectDisposedException.ThrowIf(closing, this)
             let shellId = id ?? resolver.AllocateId()
@@ -93,12 +118,23 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                 records.Add(shellId, shell)
             }
             nextExecution = checked(nextExecution + 1)
-            execution = ShellExecution(shellId, nextExecution, command, description, mode, clock.GetUtcNow())
+            // Live `tool.shell_output` events need a tool call to attach to.
+            let publisher = if !string.IsNullOrEmpty(toolCallId) && session.Publish != nil {
+                ShellOutputPublisher(toolCallId, agentId, session.Publish, Warn)
+            } else { nil }
+            let started = clock.GetUtcNow()
+            execution = ShellExecution(shellId, nextExecution, command, description, mode, started,
+                session.Redaction, output, publisher)
+            if defaults.LogShells == true {
+                let stamp = started.ToUnixTimeMilliseconds()
+                logStamp = if let last = shell.LastLogStamp { Math.Max(stamp, last + 1) } else { stamp }
+                shell.LastLogStamp = logStamp
+            }
             shell.Last = execution
             shell.CommandCount += 1
         }
         using let cancelLaunch = token.Register(() -> CancelLaunch(execution))
-        let run = RunAsync(shell, execution, token)
+        let run = RunAsync(shell, execution, logStamp, token)
         try {
             await execution.Ready.Task.ConfigureAwait(false)
         } catch (Exception) {
@@ -115,7 +151,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         return true
     }
 
-    internal func CloseAsync() Task {
+    internal async func CloseAsync() Task {
         let completion = List[Task]()
         lock gate {
             closing = true
@@ -130,13 +166,21 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                 }
             }
         }
-        return Task.WhenAll(completion)
+        try { await Task.WhenAll(completion).ConfigureAwait(false) }
+        finally { ReleaseSecrets() }
+    }
+
+    private func ReleaseSecrets() {
+        lock gate {
+            for lease in secrets.Values { lease.Dispose() }
+            secrets.Clear()
+        }
     }
 
     internal func Inspect(id string) (bool, ShellExecutionState?, ImmutableArray[string]) {
         lock gate {
             if !records.TryGetValue(id, out let shell) { return (false, nil, ImmutableArray[string].Empty) }
-            if let current = shell.Last { return (true, current.State, ImmutableArray.CreateRange(current.Output)) }
+            if let current = shell.Last { return (true, current.State, current.Output.Recent) }
             return (true, nil, ImmutableArray[string].Empty)
         }
     }
@@ -187,13 +231,36 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         }
     }
 
-    private func NewRecord(cwd string, environment IEnumerable[KeyValuePair[string, string]], tool bool) ShellRecord {
-        let variables = ImmutableArray.CreateBuilder[KeyValuePair[string, string]]()
-        for item in environment {
-            if kind == ShellKind.Bash && defaults.NonInteractive != true && item.Key == "BASH_ENV" { continue }
+    // Bakes the shell-safe environment from the live process environment, then applies the overlay.
+    private func NewRecord(cwd string, overlay IEnumerable[KeyValuePair[string, string]], tool bool) ShellRecord {
+        let windows = session.Windows ?? OperatingSystem.IsWindows()
+        let source = session.Source?.Invoke() ?? ShellEnvironment.ReadProcess()
+        let secretNames = defaults.SecretNames ?? ImmutableArray[string].Empty
+        let built = ShellEnvironment.Build(source, ShellEnvironmentRequest(session.SessionId, kind, windows,
+            secretNames, defaults.NonInteractive == true,
+            ShellEnvironment.ExistingRipgrepDirectory(session.RipgrepDirectory), knobs.ReadExact("USE_BUILTIN_RIPGREP")))
+        for warning in built.Warnings { Warn(warning) }
+        for value in built.Secrets { RegisterSecret(value) }
+        let comparison = if windows { StringComparer.OrdinalIgnoreCase } else { StringComparer.Ordinal }
+        let variables = List[KeyValuePair[string, string]](built.Variables)
+        for item in overlay {
+            if ShellEnvironment.IsSensitive(item.Key, secretNames) { RegisterSecret(item.Value) }
+            if ShellEnvironment.IsBlocked(item.Key, secretNames) || comparison.Equals(item.Key, "GALAXY_AGENT_SESSION_ID") { continue }
+            if kind == ShellKind.Bash && defaults.NonInteractive != true && comparison.Equals(item.Key, "BASH_ENV") { continue }
+            let _ = variables.RemoveAll(entry -> comparison.Equals(entry.Key, item.Key))
             variables.Add(item)
         }
-        return ShellRecord(cwd, variables.ToImmutable(), defaults.Flags(kind, tool), clock.GetUtcNow())
+        return ShellRecord(cwd, variables.ToImmutableArray(), defaults.Flags(kind, tool), clock.GetUtcNow())
+    }
+
+    private func RegisterSecret(value string) {
+        if let filter = session.Redaction {
+            if value.Trim().Length != 0 && !secrets.ContainsKey(value) { secrets.Add(value, filter.Register(value)) }
+        }
+    }
+
+    private func Warn(message string) {
+        try { session.Warn?.Invoke(message) } catch (Exception) { }
     }
 
     private func PublishLaunch(execution ShellExecution, pid int32?, caller CancellationToken) bool {
@@ -206,14 +273,16 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         }
     }
 
-    private async func RunAsync(shell ShellRecord, execution ShellExecution, caller CancellationToken) Task {
+    private async func RunAsync(shell ShellRecord, execution ShellExecution, logStamp int64?, caller CancellationToken) Task {
         let token = execution.Lifetime.Token
         var process IExecutionProcess? = nil
         var readers Task? = nil
         var code int32? = nil
         var error Exception? = nil
         var cleanupFailure Exception? = nil
+        using let readerStop = CancellationTokenSource.CreateLinkedTokenSource(token)
         try {
+            if let stamp = logStamp { OpenLog(execution, stamp) }
             let launch = target(shell.Cwd)
             let argv = await BuildArgvAsync(launch, shell, execution.Command, token).ConfigureAwait(false)
             let launched = await launch.SpawnAsync(ExecutionSpawn.ForShell(argv, shell.Cwd, shell.Environment), token).ConfigureAwait(false)
@@ -221,10 +290,18 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             if !PublishLaunch(execution, launched.ProcessId, caller) { throw OperationCanceledException(token) }
             let stdout = launched.StandardOutput
             let stderr = launched.StandardError
-            readers = Task.WhenAll(ReadAsync(stdout, execution, token), ReadAsync(stderr, execution, token))
+            let capture = execution.Output
+            let outputRead = ReadAsync(stdout, capture, ShellStream.Stdout, readerStop.Token)
+            let errorRead = ReadAsync(stderr, capture, ShellStream.Stderr, readerStop.Token)
+            readers = Task.WhenAll(outputRead, errorRead)
             code = await launched.WaitForExitAsync(token).ConfigureAwait(false)
-            await launched.KillTreeAsync().ConfigureAwait(false)
-            await readers.WaitAsync(TimeSpan.FromSeconds(5), clock, token).ConfigureAwait(false)
+            let drain = DrainAsync(readers, outputRead, errorRead, capture, readerStop, token)
+            try { await launched.KillTreeAsync().ConfigureAwait(false) }
+            catch (Exception) {
+                ShellProcessTasks.ObserveFault(drain)
+                rethrow
+            }
+            await drain.ConfigureAwait(false)
         } catch (ex ContainmentCleanupUnconfirmedException) {
             error = ex
             cleanupFailure = ex
@@ -238,6 +315,9 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             try { await process.DisposeAsync().ConfigureAwait(false) }
             catch (ex Exception) { cleanupFailure = cleanupFailure ?? ex }
         }
+        execution.Output.Close(truncated: error != nil && readers != nil)
+        // Every chunk is published before the execution reports completion.
+        if let publisher = execution.Publisher { await publisher.CompleteAsync().ConfigureAwait(false) }
         await FinishAsync(execution, code, error, cleanupFailure, caller).ConfigureAwait(false)
     }
 
@@ -310,30 +390,113 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         }
     }
 
-    private async func ReadAsync(stream Stream, execution ShellExecution, token CancellationToken) Task {
-        using let reader = StreamReader(stream, leaveOpen: true)
-        let chars = [1024]char
-        let line = StringBuilder()
-        for {
-            let count = await reader.ReadAsync(chars.AsMemory(), token).ConfigureAwait(false)
-            token.ThrowIfCancellationRequested()
-            if count == 0 { break }
-            for i in 0 ... count {
-                if chars[i] == '\n' {
-                    KeepLine(execution, line)
-                    let _ = line.Clear()
-                } else if line.Length < 4096 { let _ = line.Append(chars[i]) }
-            }
+    // After exit: a 500 ms inactivity grace that new output resets, bounded by a 10 s ceiling.
+    private async func DrainAsync(readers Task, outputRead Task, errorRead Task, capture ShellOutputCapture,
+                                  stop CancellationTokenSource, token CancellationToken) Task {
+        if !readers.IsCompleted {
+            using let deadline = ShellDrainDeadline(clock)
+            capture.Activity = deadline.Read
+            try {
+                let first = await Task.WhenAny(readers, deadline.Expired).WaitAsync(token).ConfigureAwait(false)
+                if first != readers && !readers.IsCompleted {
+                    // Cutoff is not a command failure. A reader or cleanup failure is still handled separately.
+                    ShellProcessTasks.ObserveFault(stop.CancelAsync())
+                    ShellProcessTasks.ObserveFault(readers)
+                    capture.Close(truncated: true)
+                    Warn(ShellDiagnosticStrings.DrainCutoff)
+                    if outputRead.IsFaulted { await outputRead.ConfigureAwait(false) }
+                    if errorRead.IsFaulted { await errorRead.ConfigureAwait(false) }
+                    return
+                }
+            } finally { capture.Activity = nil }
         }
-        if line.Length > 0 { KeepLine(execution, line) }
+        await readers.ConfigureAwait(false)
     }
 
-    private func KeepLine(execution ShellExecution, line StringBuilder) {
-        lock gate {
-            if execution.State.Status != ShellStatus.Running { return }
-            if execution.Output.Count == 10 { let _ = execution.Output.Dequeue() }
-            execution.Output.Enqueue(line.ToString().TrimEnd('\r'))
+    private func OpenLog(execution ShellExecution, stamp int64) {
+        guard let root = session.StateDirectory else { return }
+        try {
+            session.EnsureState?.Invoke()
+            let directory = Path.Combine(root, "shell-logs")
+            ProcessLogFiles.EnsureDirectory(directory, privateOnly: true)
+            using let pinned = ProcessLogDirectory(directory, privateOnly: true)
+            let name = "shell-${LogName(execution.ShellId)}-$stamp.log"
+            let handle = pinned.Open(name, FileMode.CreateNew)
+            try { execution.Output.AttachLog(StreamWriter(FileStream(handle, FileAccess.Write), UTF8Encoding(false))) }
+            catch (Exception) {
+                handle.Dispose()
+                rethrow
+            }
+        } catch (IOException) { Warn(ShellDiagnosticStrings.LogUnavailable) }
+          catch (UnauthorizedAccessException) { Warn(ShellDiagnosticStrings.LogUnavailable) }
+    }
+
+    private async func ReadAsync(stream Stream, capture ShellOutputCapture, which ShellStream,
+                                 token CancellationToken) Task {
+        let buffer = [4096]uint8
+        for {
+            let count = await stream.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)
+            token.ThrowIfCancellationRequested()
+            if count == 0 { break }
+            capture.Write(which, buffer, count)
         }
+        capture.Complete(which)
+    }
+
+    shared {
+        internal prop DrainGrace TimeSpan -> TimeSpan.FromMilliseconds(500)
+        internal prop DrainCeiling TimeSpan -> TimeSpan.FromSeconds(10)
+
+        // Shell ids come from callers; keep the log name inside shell-logs.
+        private func LogName(id string) string {
+            let name = StringBuilder(id.Length)
+            for ch in id {
+                let _ = name.Append(if char.IsAsciiLetterOrDigit(ch) || ch == '-' || ch == '_' { ch } else { '_' })
+            }
+            return name.ToString()
+        }
+    }
+}
+
+internal sealed class ShellDrainDeadline : IDisposable {
+    private let gate object = Object()
+    private let clock TimeProvider
+    private let ceiling ITimer
+    private let grace ITimer
+    private let expired TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var lastRead int64
+    private var disposed bool
+    internal prop Expired Task -> expired.Task
+
+    internal init(clock TimeProvider) {
+        this.clock = clock
+        lastRead = clock.GetTimestamp()
+        ceiling = clock.CreateTimer(_ -> { let _ = expired.TrySetResult() }, nil,
+            ShellManager.DrainCeiling, Timeout.InfiniteTimeSpan)
+        grace = clock.CreateTimer(_ -> CheckGrace(), nil, ShellManager.DrainGrace, Timeout.InfiniteTimeSpan)
+    }
+
+    private func CheckGrace() {
+        lock gate {
+            if disposed { return }
+            let remaining = ShellManager.DrainGrace - clock.GetElapsedTime(lastRead)
+            if remaining <= TimeSpan.Zero { let _ = expired.TrySetResult() }
+            else { let _ = grace.Change(remaining, Timeout.InfiniteTimeSpan) }
+        }
+    }
+
+    internal func Read() {
+        lock gate {
+            if disposed { return }
+            lastRead = clock.GetTimestamp()
+            let _ = grace.Change(ShellManager.DrainGrace, Timeout.InfiniteTimeSpan)
+        }
+    }
+
+    public func Dispose() {
+        lock gate { disposed = true }
+        grace.Dispose()
+        ceiling.Dispose()
     }
 }
 

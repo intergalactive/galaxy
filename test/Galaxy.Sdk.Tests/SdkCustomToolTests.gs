@@ -1,5 +1,6 @@
 package Galaxy.Sdk.Tests
 
+import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Sdk
 import Galaxy.Testing.Common
@@ -376,8 +377,8 @@ public class SdkCustomToolTests {
             await ReplyAsync(peer, next, "{}")
             await second.WaitAsync(timeout)
         } finally { await client.ForceStopAsync() }
-        let error = await Assert.ThrowsAsync[InvalidOperationException](() -> session.SetToolsAsync([]AIFunctionDeclaration{}))
-        Assert.Equal("The SDK session is disconnected.", error.Message)
+        let error = await Assert.ThrowsAsync[SessionDisconnectedException](() -> session.SetToolsAsync([]AIFunctionDeclaration{}))
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_027), error.Message)
     }
 
     @Fact

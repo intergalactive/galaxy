@@ -31,6 +31,7 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         driver.Errors.Register[GalaxyStartupException]("startupFailed")
         driver.Errors.Register[GalaxyRpcException]("rpcError", error -> error.Code, nil)
         driver.Errors.Register[GalaxyProtocolException]("disconnected")
+        driver.Errors.Register[SessionDisconnectedException]("disconnected")
         driver.Ops.Register("client.new", (args, token) -> NewAsync(driver, args, token))
         driver.Ops.Register("client.createSession", (args, token) -> CreateSessionAsync(driver, args, token))
         driver.Ops.Register("defineTool", (args, _) -> Task.FromResult(SdkToolDeclarations.Describe(DefineTool(driver, args))))
@@ -129,7 +130,8 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
                 options.Testing = testing.Deserialize(DriverSessionJsonContext.Default.GalaxyTestingOptions)
             }
             if args.TryGetProperty("runtimeEvents", out let runtimeEvents) && runtimeEvents.GetBoolean() {
-                client = GalaxyClient(options, TimeProvider.System, observeSessionEvent: driver.EnqueueSessionEvent)
+                client = GalaxyClient(options, TimeProvider.System, notify: driver.EnqueueReplayDecision,
+                    observeSessionEvent: driver.EnqueueSessionEvent)
             } else {
                 client = GalaxyClient(options)
             }

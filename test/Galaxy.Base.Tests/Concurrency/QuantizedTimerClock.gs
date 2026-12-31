@@ -15,6 +15,7 @@ internal class QuantizedTimerClock(quantumMilliseconds int64 = 1L, tickOnRead bo
         }
 
         public func Change(dueTime TimeSpan, period TimeSpan) bool {
+            clock.BeforeChange?.Invoke()
             clock.LastRequested = dueTime
             let rounded = RoundDown(dueTime, quantumTicks)
             let changed = inner.Change(rounded, period)
@@ -31,6 +32,7 @@ internal class QuantizedTimerClock(quantumMilliseconds int64 = 1L, tickOnRead bo
     internal let PositiveArm TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     internal var Deliveries int32 = 0
     internal var LastRequested TimeSpan = TimeSpan.Zero
+    internal var BeforeChange Action? = nil
     internal var OnRead Action[int32]? = nil
     private var reads int32 = 0
 

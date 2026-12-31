@@ -529,7 +529,8 @@ internal class RequestPipeline {
             }
             if (method == SessionCreate.Method || method == SessionResume.Method) &&
                 engine.Queries != nil && router.HasInboundBinding(method) {
-                return InvokeBodyAsync(connection, method, parameters, token)
+                return InvokeResultAsync(connection.Dispatch(method, parameters, nil, token,
+                    rawOptions: request.Message.RawParametersUtf8), method)
             }
             if SessionQueries.IsLifecycle(method) && router.HasInboundBinding(method) {
                 return Task.FromResult(SessionQueries.Invoke(connection, method, parameters, token))

@@ -183,8 +183,10 @@ public class OutboundFrameWriter {
     public func CompleteWithFinalFrame(body ReadOnlyMemory[uint8]) bool -> CompleteWithFinalFrame(body, nil)
 
     // The flush callback runs only after the final frame is written and flushed.
-    internal func CompleteWithFinalFrame(body ReadOnlyMemory[uint8], onFlushed Action?) bool {
+    internal func CompleteWithFinalFrame(body ReadOnlyMemory[uint8], onFlushed Action?,
+                                         mayEnqueue Func[bool]? = nil) bool {
         lock sendGate {
+            if mayEnqueue?.Invoke() == false { return false }
             let accepted = IsAccepting && queue.Writer.TryWrite(QueuedFrame(body, true, false, onFlushed))
             let _ = CompleteQueueLocked(nil)
             return accepted

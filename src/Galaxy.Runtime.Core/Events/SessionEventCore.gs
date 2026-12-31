@@ -552,6 +552,12 @@ internal class SessionEventCore : IDisposable {
         return await EmitAdmittedAsync(emission, token, receipt).ConfigureAwait(false)
     }
 
+    internal async func TryPublishAsync(sessionId string, emission EventEmission, token CancellationToken) Task {
+        if let emitted = await TryEmitAsync(sessionId, emission, token).ConfigureAwait(false) {
+            await emitted.Publication.ConfigureAwait(false)
+        }
+    }
+
     internal async func CommitAbortAsync(reason string, claim Func[bool], cancel Action[RecordedSessionEvent],
                                          token CancellationToken) Task {
         RejectListenerReentry()

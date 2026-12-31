@@ -47,6 +47,40 @@ public class BudgetDeadlineTests {
     }
 
     @Fact
+    public func ChangeThatConsumesTheBudgetExpiresOnceWithoutWaitingForTheLateTimer() {
+        let clock = QuantizedTimerClock()
+        let budget = TimeSpan.FromSeconds(1)
+        var expired int32 = 0
+        using let deadline = BudgetDeadline(clock, clock.GetTimestamp(), budget, () -> { expired += 1 })
+        clock.BeforeChange = () -> {
+            clock.BeforeChange = nil
+            clock.Inner.Advance(budget)
+        }
+
+        deadline.Arm()
+        Assert.Equal(1, expired)
+        clock.Inner.Advance(budget)
+        Assert.Equal(1, expired)
+        Assert.Equal(0, clock.Deliveries)
+    }
+
+    @Fact
+    public func RepeatedChangeDelaysDoNotExtendTheDeadline() {
+        let clock = QuantizedTimerClock()
+        let budget = TimeSpan.FromMilliseconds(100)
+        let started = clock.GetTimestamp()
+        var expired int32 = 0
+        using let deadline = BudgetDeadline(clock, started, budget, () -> { expired += 1 })
+        clock.BeforeChange = () -> clock.Inner.Advance(TimeSpan.FromMilliseconds(10))
+
+        deadline.Arm()
+        clock.Inner.Advance(budget - clock.GetElapsedTime(started) - TimeSpan.FromTicks(1))
+        Assert.Equal(0, expired)
+        clock.Inner.Advance(TimeSpan.FromTicks(1))
+        Assert.Equal(1, expired)
+    }
+
+    @Fact
     public func DisposeDuringTimerCreationPreventsPublication() {
         var current BudgetDeadline? = nil
         let clock = DisposingClock(() -> current!!.Dispose())

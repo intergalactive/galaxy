@@ -20,6 +20,9 @@ internal shared class SessionSendRpc {
     private func Experimental(connection ConnectionScope) bool ->
         connection.IsDirect || connection.HasExperimentalOptIn
 
+    private func WatchReplayDecision(connection ConnectionScope, session SessionScope, args JsonElement) System.IDisposable? ->
+        session.Engine.Fetch.ReplayRun?.WatchDecision(connection, session.PublicId, EventEmissionFields.Text(args, "clientTurnId"))
+
     private func ReadyRoute(session SessionScope) LiveSession {
         let route = session.Route!!
         let slot = route.QueueAndTurn.Drainer.Driver
@@ -29,6 +32,7 @@ internal shared class SessionSendRpc {
 
     private async func SendAsync(connection ConnectionScope, session SessionScope, args JsonElement,
                                  token CancellationToken, structured bool) Task[JsonElement] {
+        using let decision = WatchReplayDecision(connection, session, args)
         try {
             let id = await ReadyRoute(session).QueueAndTurn.Admission.SendAsync(args, token,
                 SendAdmissionOptions(Experimental: Experimental(connection), Structured: structured)).ConfigureAwait(false)
@@ -44,6 +48,7 @@ internal shared class SessionSendRpc {
 
     private async func SendBatchAsync(connection ConnectionScope, session SessionScope, args JsonElement,
                                       token CancellationToken) Task[JsonElement] {
+        using let decision = WatchReplayDecision(connection, session, args)
         let route = ReadyRoute(session)
         let request = SendRequests.ReadBatch(args, Experimental(connection), route.Key.Id)
         let waiter = if request.Options.Wait { SendDrainWait() } else { nil }
@@ -62,6 +67,7 @@ internal shared class SessionSendRpc {
 
     private async func SendAndWaitAsync(connection ConnectionScope, session SessionScope, args JsonElement,
                                          token CancellationToken) Task[JsonElement] {
+        using let decision = WatchReplayDecision(connection, session, args)
         let route = ReadyRoute(session)
         let events = route.Events
         let id = SessionId.Mint()

@@ -14,12 +14,15 @@ public sealed class SettingsSnapshot : IConfigSection {
     public let Problems IReadOnlyList[ConfigurationProblem]
     internal let LayerValues IReadOnlyDictionary[string, JsonElement]
     internal let ModelFamily string?
+    internal let ConfiguredTools JsonElement
 
-    internal init(values OrderedDictionary[string, JsonElement], problems List[ConfigurationProblem], modelFamily string? = nil) {
+    internal init(values OrderedDictionary[string, JsonElement], problems List[ConfigurationProblem], modelFamily string? = nil,
+                  configuredTools JsonElement = default(JsonElement)) {
         LayerValues = ReadOnlyDictionary[string, JsonElement](values)
         Values = SettingsMerge.EffectiveValues(LayerValues)
         Problems = problems.AsReadOnly()
         ModelFamily = modelFamily
+        ConfiguredTools = configuredTools
     }
 
     public func Get(key string) JsonElement? ->

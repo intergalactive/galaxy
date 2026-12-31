@@ -57,7 +57,7 @@ internal shared class GlobalStateSchema {
         var changed = false
         for entry in value.EnumerateObject() {
             let record = ValidateRecord(entry.Value, if marketplace { "marketplaces" } else { "authTokens" })
-            if record == nil || !entries.TryAdd(entry.Name, record.Value) { return nil }
+            if record == nil || !entries.TryAdd(PersistenceJson.DecodeName(entry), record.Value) { return nil }
             changed = changed || !record.Value.Equals(entry.Value)
         }
         return if changed { PersistenceJson.EncodeElement(entries) } else { value }
@@ -68,13 +68,14 @@ internal shared class GlobalStateSchema {
         let fields = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
         var changed = false
         for field in value.EnumerateObject() {
-            let folded = Fold(field.Name)
+            let name = PersistenceJson.DecodeName(field)
+            let folded = Fold(name)
             let canonical =
                 if type == "authTokens" && folded == "token" { "token" }
                 else if type == "marketplaces" && (folded == "source" || folded == "default") { folded }
                 else if type == "defaultMarketplace" && (folded == "registeredat" || folded == "registered_at") { "registeredAt" }
                 else if type == "defaultMarketplace" && (folded == "removedat" || folded == "removed_at") { "removedAt" }
-                else { field.Name }
+                else { name }
             if canonical == "default" && type == "marketplaces" {
                 if !IsBoolean(field.Value) { return nil }
             } else if type == "marketplaces" && canonical == "source" {
@@ -86,7 +87,7 @@ internal shared class GlobalStateSchema {
                 if field.Value.ValueKind != JsonValueKind.String { return nil }
             }
             if !fields.TryAdd(canonical, field.Value) { return nil }
-            changed = changed || canonical != field.Name
+            changed = changed || canonical != name
         }
         if (type == "authTokens" && !fields.ContainsKey("token")) ||
             (type == "marketplaces" && !fields.ContainsKey("source")) { return nil }

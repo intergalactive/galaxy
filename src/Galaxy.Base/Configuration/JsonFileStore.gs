@@ -211,10 +211,11 @@ public sealed class JsonFileStore {
                 if root.ValueKind != JsonValueKind.Object { throw JsonException("Expected a JSON object.") }
                 let seen = if global { HashSet[string](StringComparer.Ordinal) } else { nil }
                 for entry in root.EnumerateObject() {
-                    let name = if global { GlobalStateSchema.Normalize(entry.Name) } else { nil }
+                    let key = PersistenceJson.DecodeName(entry)
+                    let name = if global { GlobalStateSchema.Normalize(key) } else { nil }
                     if name == nil {
-                        if global { problems.Add(ConfigurationProblem(ConfigurationProblemCodes.UnknownKey, source, file, entry.Name)) }
-                        values[entry.Name] = entry.Value
+                        if global { problems.Add(ConfigurationProblem(ConfigurationProblemCodes.UnknownKey, source, file, key)) }
+                        values[key] = entry.Value
                     } else {
                         let normalized = GlobalStateSchema.Validate(name, entry.Value)
                         if !seen!!.Add(name) || normalized == nil {

@@ -3,10 +3,13 @@ package Galaxy.Base.Configuration
 import System
 import System.Collections.Generic
 import System.Globalization
+import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 
 internal shared class PersistenceJson {
+    private let strictUtf8 UTF8Encoding = UTF8Encoding(false, true)
+
     internal func WithoutBom(raw ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] ->
         if raw.Length >= 3 && raw.Span[0] == 0xEF && raw.Span[1] == 0xBB && raw.Span[2] == 0xBF { raw.Slice(3) } else { raw }
 
@@ -47,7 +50,7 @@ internal shared class PersistenceJson {
     internal func CopyObject(value JsonElement) OrderedDictionary[string, JsonElement] {
         if value.ValueKind != JsonValueKind.Object { throw JsonException("Expected a JSON object.") }
         let result = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
-        for member in value.EnumerateObject() { result[member.Name] = member.Value }
+        for member in value.EnumerateObject() { result[DecodeName(member)] = member.Value }
         return result
     }
 
@@ -129,38 +132,55 @@ internal shared class PersistenceJson {
         try {
             return value.GetString()!!
         } catch (InvalidOperationException) {
-            // JSON can encode isolated UTF-16 code units; keep them escaped on output.
             let raw = value.GetRawText()
-            let decoded = StringBuilder()
-            var index = 1
-            while index < raw.Length - 1 {
-                let ch = raw[index]
-                index += 1
-                if ch != '\\' {
-                    let _ = decoded.Append(ch)
-                    continue
-                }
-                let escape = raw[index]
-                index += 1
-                switch escape {
-                    case 'u': {
-                        let code = UInt16.Parse(raw.AsSpan(index, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture)
-                        let _ = decoded.Append(char(code))
-                        index += 4
-                    }
-                    case 'b': { let _ = decoded.Append('\b') }
-                    case 'f': { let _ = decoded.Append('\f') }
-                    case 'n': { let _ = decoded.Append('\n') }
-                    case 'r': { let _ = decoded.Append('\r') }
-                    case 't': { let _ = decoded.Append('\t') }
-                    default: { let _ = decoded.Append(escape) }
-                }
-            }
-            return decoded.ToString()
+            return DecodeEscapes(raw.AsSpan(1, raw.Length - 2))
         }
     }
 
-    private func Quote(output StringBuilder, value string) {
+    internal func DecodeName(property JsonProperty) string {
+        try {
+            return property.Name
+        } catch (InvalidOperationException) {
+            // Only escaped UTF-16 code units can be recovered; invalid UTF-8 is still malformed.
+            try {
+                let escaped = strictUtf8.GetString(JsonMarshal.GetRawUtf8PropertyName(property))
+                return DecodeEscapes(escaped.AsSpan())
+            } catch (e DecoderFallbackException) {
+                throw InvalidOperationException("The JSON property name contains invalid UTF-8.", e)
+            }
+        }
+    }
+
+    private func DecodeEscapes(raw ReadOnlySpan[char]) string {
+        let decoded = StringBuilder(raw.Length)
+        var index = 0
+        while index < raw.Length {
+            let ch = raw[index]
+            index += 1
+            if ch != '\\' {
+                let _ = decoded.Append(ch)
+                continue
+            }
+            let escape = raw[index]
+            index += 1
+            switch escape {
+                case 'u': {
+                    let code = UInt16.Parse(raw.Slice(index, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture)
+                    let _ = decoded.Append(char(code))
+                    index += 4
+                }
+                case 'b': { let _ = decoded.Append('\b') }
+                case 'f': { let _ = decoded.Append('\f') }
+                case 'n': { let _ = decoded.Append('\n') }
+                case 'r': { let _ = decoded.Append('\r') }
+                case 't': { let _ = decoded.Append('\t') }
+                default: { let _ = decoded.Append(escape) }
+            }
+        }
+        return decoded.ToString()
+    }
+
+    internal func Quote(output StringBuilder, value string) {
         let _ = output.Append('"')
         var index = 0
         while index < value.Length {

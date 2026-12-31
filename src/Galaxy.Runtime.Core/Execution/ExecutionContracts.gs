@@ -134,16 +134,23 @@ public sealed class WorkspaceStat {
     public let LastWriteUtc DateTimeOffset
     // Optional trusted count for this exact stat snapshot, supplied by the selected target.
     public let LineCount int32?
+    internal let PermissionMode UnixFileMode?
 
     public convenience init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset) {
         init(kind, length, lastWriteUtc, nil)
     }
 
-    public init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset, lineCount int32?) {
+    public convenience init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset, lineCount int32?) {
+        init(kind, length, lastWriteUtc, lineCount, nil)
+    }
+
+    internal init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset, lineCount int32?,
+                  permissionMode UnixFileMode?) {
         Kind = kind
         Length = length
         LastWriteUtc = lastWriteUtc
         LineCount = lineCount
+        PermissionMode = permissionMode
     }
 }
 

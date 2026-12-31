@@ -49,14 +49,18 @@ public class RewindCaptureTests {
         Assert.Equal(FileStateKind.Content, first.Postimage!!.Kind)
         Assert.Equal(32, first.PathHash.Length)
         Assert.Equal("/work/file-0", first.Postimage!!.ResolvedPath)
+        Assert.Null(first.LinesAdded)
+        Assert.Null(first.LinesRemoved)
         Assert.Equal(0, manager.InFlight)
     }
 
     @Fact
     public async func ResolvedPathsKeepTheProviderSpellingOnEveryHost() Task {
-        let paths = List[string]{"/a", "/work/a"}
-        if OperatingSystem.IsWindows() { paths.AddRange([]string{"C:\\a", "C:\\work\\a", "C:/work/b"}) }
+        let paths = []string{"/a", "/work/a", "C:\\a", "C:\\work\\a", "C:/work/b"}
+        let expected = []string{"/a", "/native\\name/a", "C:\\a", "C:\\work\\a", "D:\\Native\\b"}
         let files = MemoryFiles()
+        files.Alias("/work", "/native\\name")
+        files.Alias("C:/work", "D:\\Native")
         let manager = RewindCaptureManager(MemoryBackups(), ManualTimeProvider())
         manager.BeginTurn("turn-1", "spellings")
         for path in paths {
@@ -65,7 +69,30 @@ public class RewindCaptureTests {
             await lease.RecordVerifiedAsync(Encoding.UTF8.GetBytes(path))
         }
         let snapshot = Assert.Single(await manager.ReadSnapshotsAsync(token))
-        Assert.Equal(paths.ToArray(), snapshot.Files.Select(file -> file.Postimage!!.ResolvedPath!!).ToArray())
+        Assert.Equal(expected, snapshot.Files.Select(file -> file.Postimage!!.ResolvedPath!!).ToArray())
+    }
+
+    @Fact
+    public async func EncodedPathsPreserveOnlyNonUnicodeNativeNames() Task {
+        let files = MemoryFiles()
+        let manager = RewindCaptureManager(MemoryBackups(), ManualTimeProvider())
+        manager.BeginTurn("turn-1", "spellings")
+        let paths = []string{"/😀", "C:\\😀", "/" + char(0xDCFF), "C:\\" + char(0xD800)}
+        for path in paths {
+            files.Put(path, "before")
+            let lease = (await manager.StageAsync(path, files, token))!!
+            files.Put(path, "after")
+            await lease.RecordVerifiedAsync(Encoding.UTF8.GetBytes("after"))
+        }
+        let records = Assert.Single(await manager.ReadSnapshotsAsync(token)).Files
+        let unix = EncodedNativePath("unixBytes", Convert.ToBase64String([]uint8{0x2F, 0xFF}))
+        let windows = EncodedNativePath("windowsWide",
+            Convert.ToBase64String([]uint8{0x43, 0, 0x3A, 0, 0x5C, 0, 0, 0xD8}))
+        for i in 0 ... records.Length {
+            let expected = if i == 2 { unix } else if i == 3 { windows } else { nil }
+            Assert.Equal(expected, records[i].Preimage.EncodedPath)
+            Assert.Equal(expected, records[i].Postimage!!.EncodedPath)
+        }
     }
 
     @Theory
@@ -260,26 +287,86 @@ public class RewindCaptureTests {
     }
 
     @OsFact(TestOs.Unix, "Checks Unix file modes and directory symlinks.")
-    public func StagedPreimagesArePrivateAndNeverFollowAParentSymlink() {
+    public async func StagedPreimagesKeepOriginalModeAndRejectASubstitutedSymlink() Task {
         using let directory = TestTempDirectory("rewind-backups")
-        let session = directory.ChildPath("session")
-        let _ = Directory.CreateDirectory(session)
-        let store = RewindBackupStore(session)
-        store.Write("abc", Encoding.UTF8.GetBytes("before"))
+        let root = await LocalWorkspaceFiles.Instance.RealPathAsync(directory.Path, token)
+        let session = Path.Combine(root, "session")
+        let privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        let _ = Directory.CreateDirectory(session, privateMode)
+        let target = Path.Combine(root, "target")
+        let originalMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead
+        File.WriteAllText(target, "before")
+        File.SetUnixFileMode(target, originalMode)
+        using let store = RewindBackupStore(session)
+        let manager = RewindCaptureManager(store, ManualTimeProvider())
+        manager.BeginTurn("turn-1", "edit")
+        let lease = (await manager.StageAsync(target, LocalWorkspaceFiles.Instance, token))!!
+        File.WriteAllText(target, "after")
+        await lease.RecordVerifiedAsync(Encoding.UTF8.GetBytes("after"))
+        let record = Assert.Single(Assert.Single(await manager.ReadSnapshotsAsync(token)).Files)
+        Assert.Equal(originalMode, record.Preimage.Mode)
+        Assert.Null(record.Postimage!!.Mode)
+        let hash = record.Preimage.BackupFile!!
         let backups = Path.Join(session, "rewind-file-snapshots", "backups")
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Join(backups, "abc")))
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
-            File.GetUnixFileMode(backups))
-        Assert.Equal("before", Encoding.UTF8.GetString(store.TryRead("abc", 100)!!))
-        Assert.Null(store.TryRead("abc", 3))
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Join(backups, hash)))
+        Assert.Equal(privateMode, File.GetUnixFileMode(backups))
+        Assert.Equal("before", Encoding.UTF8.GetString(store.TryRead(hash, 100)!!))
+        Assert.Null(store.TryRead(hash, 3))
 
         let elsewhere = directory.ChildPath("elsewhere")
         let _ = Directory.CreateDirectory(elsewhere)
-        Directory.Move(backups, directory.ChildPath("moved"))
-        let _ = Directory.CreateSymbolicLink(backups, elsewhere)
-        let _ = Assert.ThrowsAny[IOException](() -> store.Write("def", Encoding.UTF8.GetBytes("after")))
-        let _ = Assert.ThrowsAny[IOException](() -> store.TryRead("abc", 100))
+        using let files = RewindBackupFiles(session, []string{"rewind-file-snapshots", "backups"})
+        files.BeforeDirectoryOpenForTest = name -> {
+            if name != "backups" { return }
+            files.BeforeDirectoryOpenForTest = nil
+            Directory.Move(backups, directory.ChildPath("moved"))
+            let _ = Directory.CreateSymbolicLink(backups, elsewhere)
+        }
+        let _ = Assert.ThrowsAny[IOException](() -> files.Write("other", []uint8{1}))
+        let _ = Assert.ThrowsAny[IOException](() -> files.TryRead(hash, 100))
         Assert.Empty(Directory.GetFileSystemEntries(elsewhere))
+    }
+
+    @OsFact(TestOs.Unix, "Unix permits renaming a pinned directory.")
+    public async func AReplacedAncestorCannotRedirectBackups() Task {
+        using let directory = TestTempDirectory("rewind-ancestor")
+        let root = await LocalWorkspaceFiles.Instance.RealPathAsync(directory.Path, token)
+        let ancestor = Path.Combine(root, "owner")
+        let moved = Path.Combine(root, "moved")
+        let session = Path.Combine(ancestor, "session")
+        let privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        let _ = Directory.CreateDirectory(session, privateMode)
+        using let files = RewindBackupFiles(session, []string{"backups"})
+        files.BeforeDirectoryOpenForTest = _ -> {
+            files.BeforeDirectoryOpenForTest = nil
+            Directory.Move(ancestor, moved)
+            let _ = Directory.CreateDirectory(session, privateMode)
+        }
+        files.Write("image", []uint8{1})
+        Assert.Equal([]uint8{1}, File.ReadAllBytes(Path.Combine(moved, "session", "backups", "image")))
+        Assert.Empty(Directory.GetFileSystemEntries(session))
+    }
+
+    @OsFact(TestOs.Windows, "Needs Windows handle identities and private ACLs.")
+    public func ChangedWindowsDirectoryIdentityStopsTheCapture() {
+        if !OperatingSystem.IsWindows() { return }
+        using let directory = TestTempDirectory("rewind-identity")
+        let session = directory.ChildPath("session")
+        let backups = Path.Combine(session, "backups")
+        let moved = directory.ChildPath("moved")
+        WindowsAtomicFile.EnsurePrivateLogDirectory(session)
+        using let files = RewindBackupFiles(session, []string{"backups"})
+        files.Write("original", []uint8{1})
+        Assert.Equal([]uint8{1}, files.TryRead("original", 1))
+        files.BeforeWindowsIdentityCheckForTest = name -> {
+            if name != "backups" { return }
+            Directory.Move(backups, moved)
+            WindowsAtomicFile.EnsurePrivateLogDirectory(backups)
+        }
+        let failure = Assert.ThrowsAny[IOException](() -> files.Write("image", []uint8{2}))
+        Assert.Contains("changed identity", failure.Message, StringComparison.Ordinal)
+        Assert.Empty(Directory.GetFileSystemEntries(backups))
+        Assert.Equal(Path.Combine(moved, "original"), Assert.Single(Directory.GetFileSystemEntries(moved)))
     }
 }
 

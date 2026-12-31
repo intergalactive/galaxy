@@ -126,8 +126,14 @@ public class RegistrationGuardTests {
         if shape == "Generic" {
             expected.Add("No slot for closed seam ${prefix}IGenericGuardHook`1<Boolean> implemented by ${prefix}OtherClosedHook.")
         }
+        if method == "RegisterIntOnly" {
+            expected.Add("Unregistered implementation: ${prefix}ConstructedHook`1 for ${prefix}IGenericGuardHook`1<!0>.")
+        }
         if missingProvider != nil {
             expected.Add("Unregistered implementation: $prefix$missingProvider for $prefix$missingSeam.")
+        }
+        if method == "RegisterOtherFactoryResult" {
+            expected.Add("Unregistered implementation: ${prefix}GenericFactoryHook`1 for ${prefix}IFactoryGuardHook.")
         }
         Assert.Equal(expected, CheckCatalog(types, registry, catalog, method))
     }
@@ -219,17 +225,19 @@ public class RegistrationGuardTests {
         let required = HashSet[Binding]()
         let missing = List[string]()
         let inherited = Dictionary[string, HashSet[string]](StringComparer.Ordinal)
-        let providers = types.Where(entry -> entry.Value.Definition.GetGenericParameters().Count == 0)
-            .Select(entry -> ResolvedType(entry.Key)).Concat(trace.Constructed.Values)
+        let constructedDefinitions = HashSet[string](trace.Constructed.Values.Select(type -> type.Name), StringComparer.Ordinal)
+        let providers = types.Keys.Where(key -> !constructedDefinitions.Contains(key))
+            .Select(key -> ResolvedType(key)).Concat(trace.Constructed.Values)
         for provider in providers {
             if !types.TryGetValue(provider.Name, out let type) ||
                (type.Definition.Attributes & (TypeAttributes.Abstract | TypeAttributes.Interface)) != 0 {
                 continue
             }
+            let unconstructedGeneric = provider.GenericArgs.Length == 0 && type.Definition.GetGenericParameters().Count > 0
             for contract in MatchingContracts(provider, types,
                 candidate -> contracts.Contains(candidate.Format()) ||
                     (candidate.GenericArgs.Length > 0 && genericSeams.Contains(candidate.Name)), inherited) {
-                if contracts.Contains(contract) {
+                if contracts.Contains(contract) || unconstructedGeneric {
                     let _ = required.Add(Binding(contract, provider.Format()))
                 } else {
                     missing.Add("No slot for closed seam $contract implemented by ${provider.Format()}.")
@@ -493,6 +501,10 @@ internal shared class RegistrationGuardFixture {
         public prop FeatureId string -> "other"
     }
 
+    internal class GenericFactoryHook[T] : IFactoryGuardHook {
+        public prop FeatureId string -> "generic-factory"
+    }
+
     internal interface IStructGuardHook : IFeatureHook { }
 
     internal struct StructHook : IStructGuardHook {
@@ -556,6 +568,7 @@ internal shared class RegistrationGuardFixture {
             let registry = FactoryGuardRegistry()
             registry.Hooks.Register(PickHook(OtherFactoryHook(), FactoryHook()))
             registry.Hooks.Register(OtherFactoryHook())
+            registry.Hooks.Register(GenericFactoryHook[int32]())
             registry.Build()
             return registry
         }

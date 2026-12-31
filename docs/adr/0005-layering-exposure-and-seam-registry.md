@@ -117,9 +117,10 @@ generic seams, a closed slot covers the seam declaration, but provider
 bindings match the exact closed contract, including type arguments inherited
 from a base type. If a provider implements a different closed form of that
 seam, the guard requires a slot for that form too. The guard checks generic
-providers using the closed types constructed by the catalog. It follows
-arguments into straight-line static factories and preserves the provider's
-identity when a struct is boxed.
+providers using the closed types constructed by the catalog. If none are
+constructed, it checks the open definition so an omission is still reported.
+The guard follows arguments into straight-line static factories and preserves
+the provider's identity when a struct is boxed.
 The catalog must not pass the registry or a slot to an untraced call.
 Stale exceptions and duplicate registrations for a single-provider seam fail
 the guard. The existing native handler-completeness check still covers wire

@@ -97,6 +97,8 @@ internal class SessionEventCore : IDisposable {
     private let listeners List[Action[RecordedSessionEvent]] = List[Action[RecordedSessionEvent]]()
     private let trackCompletion Action[RecordedSessionEvent]?
     private let reportFault Action[Exception]?
+    private let abortDiagnostic Action[string, JsonElement]?
+    private let abortToolNames Func[IReadOnlySet[string]?]?
     private let isCurrent Func[bool]
     private let admit Func[AdmissionLease?]?
     private let admitFromBridge Func[AdmissionLease?]?
@@ -131,7 +133,8 @@ internal class SessionEventCore : IDisposable {
                   followUp Func[RecordedSessionEvent, CancellationToken, Task]? = nil,
                   applyProjection Action[RecordedSessionEvent]? = nil, externalizer Externalizer? = nil,
                   admitFromBridge Func[AdmissionLease?]? = nil, delivery SessionEventDelivery? = nil, streaming bool = true,
-                  activity SessionActivity? = nil) {
+                  activity SessionActivity? = nil, abortDiagnostic Action[string, JsonElement]? = nil,
+                  abortToolNames Func[IReadOnlySet[string]?]? = nil) {
         this.key = key
         this.writeLock = writeLock
         this.isCurrent = isCurrent
@@ -141,6 +144,8 @@ internal class SessionEventCore : IDisposable {
         this.streaming = streaming
         this.trackCompletion = trackCompletion
         this.reportFault = reportFault
+        this.abortDiagnostic = abortDiagnostic
+        this.abortToolNames = abortToolNames
         this.clock = clock
         this.redaction = redaction
         this.selection = selection
@@ -240,6 +245,7 @@ internal class SessionEventCore : IDisposable {
                 ObjectDisposedException.ThrowIf(closed, this)
                 lock core.stateLock {
                     let state = core.workingConversation!!
+                    if state.AbortPending { return }
                     let history = state.ChatMessages.ToBuilder()
                     let replacements = Dictionary[ToolCall, ToolCall](ReferenceEqualityComparer.Instance)
                     var occurrence = 0
@@ -534,6 +540,9 @@ internal class SessionEventCore : IDisposable {
         internal func ReportSuppressedRunFailure() ->
             core.Report(InvalidOperationException("A run error was suppressed because the run was cancelled."))
 
+        internal func ReportToolPhaseInterruption(fields JsonElement) ->
+            core.abortDiagnostic?.Invoke("tool phase interrupted", fields)
+
         public func Dispose() {
             if Interlocked.Exchange(ref disposed, 1) == 0 { admission?.Dispose() }
         }
@@ -569,15 +578,24 @@ internal class SessionEventCore : IDisposable {
         var reservation PublicationTicket? = nil
         try {
             var batch []RecordedSessionEvent
+            var dropped = 0
             {
                 using let write = await writeLock.AcquireWriteAsync("abort session", token).ConfigureAwait(false)
                 let (record, records) = RecordUnderWrite(EventEmission(abort.EventType, abort.BuildRawData(), false),
                     EventEmission(notice.EventType, notice.BuildRawData(), true), token, ref reservation, tryApply: claim)
                 if record == nil { return }
+                dropped = ReadConversation().AbortDropped
                 cancel(record)
                 batch = records
             }
             reservation!!.Release(batch)
+            if dropped != 0 {
+                abortDiagnostic?.Invoke("abort repair dropped tool results",
+                    EventEmissionFields.Payload(Dictionary[string, JsonElement]{
+                        ["dropped"] = JsonElement.Parse(dropped.ToString(CultureInfo.InvariantCulture),
+                            JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+                    }))
+            }
         } finally { reservation?.Dispose() }
     }
 
@@ -596,6 +614,14 @@ internal class SessionEventCore : IDisposable {
                     if origin != nil { BeforeEventCommitForTest?.Invoke("session.run_ended") }
                     let outcome = finish()
                     let batch = List[Prepared]()
+                    var state = ReadConversation()
+                    if outcome == "aborted" && state.AbortPending &&
+                        turnEnd?.AgentId == nil && (origin != nil || turnEnd != nil) {
+                        // The sealed phase has drained accepted results; only unanswered pairs remain provisional.
+                        for emission in ConversationAbortRepair.Completions(state, abortToolNames?.Invoke()) {
+                            batch.Add(Prepare(emission))
+                        }
+                    }
                     if turnEnd != nil { batch.Add(Prepare(turnEnd)) }
                     if error != nil && outcome != "aborted" { batch.Add(Prepare(error)) }
                     if origin != nil {
@@ -607,7 +633,6 @@ internal class SessionEventCore : IDisposable {
                     if batch.Count == 0 { return nil }
                     if ordinal > int64.MaxValue - int64(batch.Count) { throw OverflowException("Session event sequence exhausted.") }
                     let projections = List[ConversationProjection](batch.Count)
-                    var state = ReadConversation()
                     for event in batch {
                         state = Project(state, event)
                         projections.Add(state)

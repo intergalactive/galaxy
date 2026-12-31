@@ -19,7 +19,8 @@ internal data class SystemContextMessage(Message CanonicalMessage, InteractionId
 internal data class OriginalUserMessage(Content string, MessageId string?, Source string?)
 internal data class AssistantToolPhase(ApiCallId string, Scope ReplayToolScope)
 internal data class ConversationTurnOutput(TurnId string?, Occurrence object, HasText bool = false, MessageCount int32 = 0,
-                                          InteractionId string? = nil, ToolPhases ImmutableDictionary[AssistantToolPhase, object]? = nil) {
+                                          InteractionId string? = nil, ToolPhases ImmutableDictionary[AssistantToolPhase, object]? = nil,
+                                          AbortResponse AbortResponse? = nil) {
     internal prop Scope ReplayToolScope -> ReplayToolScope(TurnId, InteractionId)
 }
 internal data class ProjectionCheckpoint(MessageCount int32, LastMessage CanonicalMessage?)
@@ -45,7 +46,12 @@ internal data class ConversationProjection(
     RejectedTools ReplayToolIntake? = nil,
     UserBoundary int64 = 0,
     LastOriginatingMessageId string? = nil,
-    LastUserInteractionId string? = nil
+    LastUserInteractionId string? = nil,
+    AbortStarts ImmutableList[AbortToolStart]? = nil,
+    AbortDeferredResults ImmutableList[JsonElement]? = nil,
+    AbortUserAnchor CanonicalMessage? = nil,
+    AbortPending bool = false,
+    AbortDropped int32 = 0
 ) {
     internal prop RequestRun object? { get; init; }
 
@@ -155,12 +161,18 @@ internal class ConversationReducer {
                         state.RunAgentModes.Add(origin, mode)
                     } else { state.RunAgentModes }
                     state with { TurnOutput = ConversationTurnOutput(correlation.TurnId, Object(), InteractionId: correlation.InteractionId),
-                        RunAgentModes = modes }
+                        RunAgentModes = modes, AbortPending = false }
                 }
                 case "assistant.turn_end" when state.TurnOutput != nil &&
-                    state.TurnOutput.TurnId == ReplayToolScope.Read(data).TurnId: state with { TurnOutput = nil }
+                    state.TurnOutput.TurnId == ReplayToolScope.Read(data).TurnId:
+                    state with { TurnOutput = nil, AbortPending = false }
                 case "assistant.message": Assistant(state, data, replay && !validated)
+                case "tool.execution_start": ConversationAbortRepair.Start(state, envelope)
                 case "tool.execution_complete": CompleteTool(state, data)
+                case "abort" when ProjectionField.Text(data, "reason") is ("user_initiated" or "user_abort"):
+                    Abort(state)
+                case "session.run_settled" when state.AbortPending || state.AbortDropped != 0:
+                    state with { AbortPending = false, AbortDropped = 0 }
                 case "session.resume" when replay && ProjectionField.Flag(data, "sessionWasActive") != true &&
                     ProjectionField.Flag(data, "continuePendingWork") != true:
                     state with { ChatMessages = ModelConversation.RepairToolPairs(state.ChatMessages, replayPlaceholders: true).Messages }
@@ -169,7 +181,7 @@ internal class ConversationReducer {
                         state with { ChatMessages = state.ChatMessages.Add(state.Attribute(CanonicalMessage(
                             MessageRole.ResponsesReasoningBoundary, ResponsesReasoning: baseline))) }
                     } else { state }
-                case "session.run_settled" or "session.holder_registered" or "attention.opened" or "attention.closed" or
+                case "session.holder_registered" or "attention.opened" or "attention.closed" or
                      "github.watch_started" or "github.checks_reported" or "github.review_reported" or "github.watch_ended": state
                 default: state
             }
@@ -220,8 +232,10 @@ internal class ConversationReducer {
             let entry = OriginalUserMessage(display, ProjectionField.Text(data, "messageId"), if source == "" { nil } else { source })
             let original = !string.IsNullOrWhiteSpace(display) && (human ||
                 source.StartsWith("agent-", StringComparison.Ordinal) || source.StartsWith("automation-", StringComparison.Ordinal))
+            let attributed = state.Attribute(message, slot)
             return state with {
-                ChatMessages = state.ChatMessages.Add(state.Attribute(message, slot)),
+                ChatMessages = state.ChatMessages.Add(attributed),
+                AbortUserAnchor = attributed, AbortStarts = nil, AbortDeferredResults = nil, AbortDropped = 0,
                 LastUserInteractionId = ProjectionField.Text(data, "interactionId") ?? state.LastUserInteractionId,
                 UserBoundary = state.UserBoundary + (if ModelConversation.HasContent(message.Content) { 1 } else { 0 }),
                 OriginalUserMessages = if original { state.OriginalUserMessages.Add(entry) } else { state.OriginalUserMessages },
@@ -338,7 +352,12 @@ internal class ConversationReducer {
                 OutputTokens: ProjectionField.Int(data, "outputTokens"),
                 GalaxyInterruptedSeparator: if interrupted { rawText.Substring(text.Length) } else { nil })
             let nextTurn = if turn == nil || occurrence == nil { turn } else {
-                turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1, ToolPhases = phases }
+                let response = if message.ApiCallId == nil { nil } else {
+                    let prefix = if turn.AbortResponse?.ApiCallId == message.ApiCallId { turn.AbortResponse?.Content ?? "" } else { "" }
+                    AbortResponse(message.ApiCallId, prefix + text)
+                }
+                turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1,
+                    ToolPhases = phases, AbortResponse = response }
             }
             let chat = state.ChatMessages.Add(state.Attribute(message))
             return state with {
@@ -401,21 +420,42 @@ internal class ConversationReducer {
             if state.PendingToolCalls.TryGetValue(key, out let pending) {
                 let correlation = ReplayToolScope.Read(data)
                 let rejected = state.RejectedTools
-                if rejected?.CanAccept(key, correlation) == false { return state }
+                if rejected?.CanAccept(key, correlation) == false { return CountDiscardedCompletion(state) }
                 let result = state.Attribute(CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data),
                     ToolCallId: id, Caller: caller))
                 let (remaining, assigned, _, _) = ToolCompletionMatching.Complete(pending, result,
                     correlation.TurnId, ProjectionField.Flag(data, "success") == true, state.ChatMessages,
                     correlation.InteractionId, strict: rejected?.HasRejected(key) == true, userBoundary: state.UserBoundary,
                     occurrence: ProjectionField.Text(data, "toolCallOccurrence"))
-                if object.ReferenceEquals(remaining, pending) { return state }
+                if object.ReferenceEquals(remaining, pending) { return UnmatchedTool(state, id, caller, data) }
                 let history = ModelConversation.RepairToolPairs(assigned, synthesize: false).Messages
                 let index = if remaining.Groups.IsEmpty && remaining.SuppressedTurns.IsEmpty { state.PendingToolCalls.Remove(key) }
                     else { state.PendingToolCalls.SetItem(key, remaining) }
                 return state with { ChatMessages = history, PendingToolCalls = index }
             }
-            return state
+            return UnmatchedTool(state, id, caller, data)
         }
+
+        private func UnmatchedTool(state ConversationProjection, id string, caller ProgramCaller?, data JsonElement)
+                                   ConversationProjection {
+            if caller == nil && state.AbortStarts?.Exists(start -> start.Call.Id == id) == true {
+                let deferred = state.AbortDeferredResults ?? ImmutableList[JsonElement].Empty
+                return state with { AbortDeferredResults = deferred.Add(data.Clone()) }
+            }
+            return CountDiscardedCompletion(state)
+        }
+
+        private func Abort(state ConversationProjection) ConversationProjection {
+            var repaired = ConversationAbortRepair.Apply(state) with { AbortDeferredResults = nil }
+            if let deferred = state.AbortDeferredResults {
+                for result in deferred { repaired = CompleteTool(repaired, result) }
+            }
+            return repaired
+        }
+
+        private func CountDiscardedCompletion(state ConversationProjection) ConversationProjection ->
+            if state.TurnOutput == nil && !state.AbortPending && state.AbortStarts == nil { state }
+            else { state with { AbortDropped = state.AbortDropped + 1 } }
     }
 }
 

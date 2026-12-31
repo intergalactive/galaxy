@@ -72,20 +72,26 @@ internal sealed class RewindBackupFiles(sessionDirectory string, relative []stri
 
     private func OpenAnchor() SafeFileHandle {
         if !Path.IsPathFullyQualified(sessionDirectory) { throw IOException("The rewind session path must be absolute.") }
-        let path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sessionDirectory))
-        let root = Path.GetPathRoot(path)!!
-        if path == root { throw IOException("A volume root cannot be a private session directory.") }
-        let components = path.Substring(root.Length).Split(Path.DirectorySeparatorChar)
-        var current = if OperatingSystem.IsWindows() { WindowsAtomicFile.OpenRewindRoot(root) } else {
+        let fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sessionDirectory))
+        if fullPath == Path.GetPathRoot(fullPath) { throw IOException("A volume root cannot be a private session directory.") }
+        let path = if OperatingSystem.IsWindows() { fullPath } else {
             if !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() {
                 throw PlatformNotSupportedException("Cannot pin the rewind session directory on this platform.")
             }
+            // Resolve system aliases in the ancestors, but leave the session leaf for the no-follow open.
+            let _ = UTF8Encoding(false, true).GetByteCount(fullPath)
+            let parent = AtomicFileWriter.ResolveUnixReadTarget(Path.GetDirectoryName(fullPath)!!)
+                ?? throw IOException("Cannot resolve the rewind session directory '$fullPath'.")
+            Path.Join(parent, Path.GetFileName(fullPath))
+        }
+        let root = Path.GetPathRoot(path)!!
+        let components = path.Substring(root.Length).Split(Path.DirectorySeparatorChar)
+        var current = if OperatingSystem.IsWindows() { WindowsAtomicFile.OpenRewindRoot(root) } else {
             UnixFilePermissions.OpenDirectory(root)
         }
         try {
             for i in 0 ... components.Length {
                 let name = components[i]
-                if !OperatingSystem.IsWindows() { let _ = UTF8Encoding(false, true).GetByteCount(name) }
                 let child = OpenDirectory(current, name, false, i == components.Length - 1)
                 current.Dispose()
                 current = child

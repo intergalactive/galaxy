@@ -327,6 +327,22 @@ public class RewindCaptureTests {
         Assert.Empty(Directory.GetFileSystemEntries(elsewhere))
     }
 
+    @OsFact(TestOs.Unix, "Checks capture through a Unix directory symlink.")
+    public func BackupsAreCapturedThroughASymlinkedSessionAncestor() {
+        using let directory = TestTempDirectory("rewind-ancestor-link")
+        let session = directory.ChildPath(Path.Combine("real", "session"))
+        let privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        let _ = Directory.CreateDirectory(session, privateMode)
+        let alias = directory.ChildPath("alias")
+        let _ = Directory.CreateSymbolicLink(alias, "real")
+        using let store = RewindBackupStore(Path.Combine(alias, "session"))
+
+        store.Write("image", []uint8{1})
+
+        Assert.Equal([]uint8{1}, File.ReadAllBytes(Path.Combine(session, "rewind-file-snapshots", "backups", "image")))
+        Assert.Equal([]uint8{1}, store.TryRead("image", 1))
+    }
+
     @OsFact(TestOs.Unix, "Unix permits renaming a pinned directory.")
     public async func AReplacedAncestorCannotRedirectBackups() Task {
         using let directory = TestTempDirectory("rewind-ancestor")

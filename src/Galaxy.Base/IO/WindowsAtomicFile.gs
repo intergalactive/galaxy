@@ -22,10 +22,10 @@ internal shared class WindowsAtomicFile {
                 OpenReparsePoint | DirectoryFlags, IntPtr.Zero)
             if handle.IsInvalid {
                 let error = Marshal.GetLastPInvokeError()
-                if error == 2 || error == 3 || error == 206 || error == 267 { return (false, nil) }
+                if IsMissingDirectoryError(error) { return (false, nil) }
                 if error == 5 {
                     // The owner retains READ_CONTROL with an empty DACL, but not READ_ATTRIBUTES.
-                    return (true, ReadSecurityOnlyDirectory(path))
+                    return ReadSecurityOnlyDirectory(path)
                 }
                 throw Win32Failure("Cannot inspect directory security", path, error)
             }
@@ -46,10 +46,12 @@ internal shared class WindowsAtomicFile {
         }
     }
 
-    private func ReadSecurityOnlyDirectory(path string) RawSecurityDescriptor? {
+    private func IsMissingDirectoryError(error int32) bool -> error == 2 || error == 3 || error == 206 || error == 267
+
+    private func ReadSecurityOnlyDirectory(path string) (bool, RawSecurityDescriptor?) {
         // CreateFileW adds access rights; use NtCreateFile to request only READ_CONTROL.
         let nativePath = "\\??\\" + ExtendedPath(path).Substring(4)
-        if nativePath.Length >= 32767 { return nil }
+        if nativePath.Length >= 32767 { return (true, nil) }
         let name = Marshal.StringToHGlobalUni(nativePath)
         let unicode = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsUnicodeName]())
         try {
@@ -58,9 +60,9 @@ internal shared class WindowsAtomicFile {
             let attributes = WindowsObjectAttributes{Length: uint32(Marshal.SizeOf[WindowsObjectAttributes]()), Name: unicode, Flags: 0x40}
             let result = NtCreateFile(out let file, 0x20000, in attributes, out _, IntPtr.Zero, 0, 7, 1,
                 OpenReparsePoint | 1, IntPtr.Zero, 0) // FILE_DIRECTORY_FILE
-            if result < 0 { return nil }
+            if result < 0 { return (!IsMissingDirectoryError(NtError(result)), nil) }
             using let handle = SafeFileHandle(file, true)
-            return if IsNotReparsePoint(handle) { ReadLaunchDacl(handle, path) } else { nil }
+            return (true, if IsNotReparsePoint(handle) { ReadLaunchDacl(handle, path) } else { nil })
         } finally {
             Marshal.FreeHGlobal(unicode)
             Marshal.FreeHGlobal(name)

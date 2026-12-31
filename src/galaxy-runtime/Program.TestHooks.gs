@@ -320,6 +320,7 @@ internal shared class WrapperProbe {
 
     internal func TcpSendAsync(socket Socket, id int64, bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask[int32] {
         if id == 3L && Fails("tcp-peer-faults") { return ValueTask[int32](0) }
+        if id == 1L && Fails("blocked-output") { BeforeWrite() }
         if id == 1L && Fails("tcp-write-stall") {
             return ValueTask[int32](StallTcpSendAsync(token))
         }

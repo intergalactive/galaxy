@@ -197,7 +197,7 @@ internal sealed class TcpConnection(
             socket.Blocking = true
             socket.ReceiveTimeout = 100
             socket.NoDelay = true
-            connectionId = runtime.TcpConnectionOpenTracked(serverId, framing, this, () -> Volatile.Write(ref inputEnded, 1))
+            connectionId = runtime.TcpConnectionOpenTracked(serverId, framing, this, OnInputEnded, OnFinalFrameLost)
             if connectionId == 0U { throw IOException("The runtime refused the connection.") }
             WrapperProbe.Stage("tcp-opened")
             Read(connectionId)
@@ -250,6 +250,15 @@ internal sealed class TcpConnection(
         catch (error SocketException) when error.SocketErrorCode is SocketError.WouldBlock or SocketError.TimedOut or SocketError.Interrupted {
             return -1
         }
+    }
+
+    private func OnInputEnded() {
+        Volatile.Write(ref inputEnded, 1)
+        WrapperProbe.InputEnded()
+    }
+
+    private func OnFinalFrameLost() {
+        diagnostics.Offer(ConnectionFailure("The final framing error frame was not flushed."))
     }
 
     private func MayRead() bool -> Volatile.Read(in inputEnded) == 0 && !stopToken.IsCancellationRequested && !stopRequested()

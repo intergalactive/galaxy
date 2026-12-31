@@ -180,6 +180,42 @@ public class StandaloneTcpTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
+    public async func FatalFramingReportsOnlyDiscardedFinalFramesWithoutStoppingOtherPeers(blockedPastDeadline bool) Task {
+        using let dir = TestTempDirectory("tcp-fatal-blocked")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = await StdioChild.StartAsync([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=blocked-output"},
+            observe: true, drainStderr: false, connectionToken: nil)
+        let port = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        using let first = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await first.SendAsync(1, "ping")
+        await tcp.ExpectStageAsync("output-blocked")
+        using let other = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await AssertPongAsync(other, 1)
+
+        await first.SendWireAsync("Content-Length: abc\r\n\r\n")
+        // The send simulates backpressure; the fatal checkpoint confirms the flush deadline is armed.
+        await tcp.ExpectStageAsync("input-ended")
+        if blockedPastDeadline { await tcp.AdvanceAsync(Limits.ParseErrorAndPostShutdownFlushTimeout) }
+        tcp.ReleaseObserverCheckpoint()
+        tcp.ReleaseObserverCheckpoint()
+
+        let pong = Assert.IsType[Frame](await first.ReadNextAsync())
+        Assert.Equal(1, JsonElement.Parse(pong.Body.Span).GetProperty("id").GetInt32())
+        if blockedPastDeadline {
+            await tcp.AssertDiagnosticLineAsync("S01-024", "TCP connection ended with an error: The final framing error frame was not flushed.")
+        } else {
+            let frame = Assert.IsType[Frame](await first.ReadNextAsync())
+            Assert.Equal(-32700, JsonElement.Parse(frame.Body.Span).GetProperty("error").GetProperty("code").GetInt32())
+        }
+        Assert.IsType[EndOfStream](await first.ReadNextAsync())
+        await AssertPongAsync(other, 2)
+        await ShutdownAndExitAsync(tcp, other)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
     public async func ListenerFailureEndsServer(hungHost bool) Task {
         using let dir = TestTempDirectory("tcp-accept")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
@@ -561,12 +597,16 @@ internal sealed class TcpPeer : IDisposable {
     internal async func SendAsync(id int32, method string, args string = "{}") Task {
         let body = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$args}"
         let wire = if framing == FramingKind.Ndjson { body + "\n" } else { "Content-Length: ${body.Length}\r\n\r\n$body" }
-        await stream.WriteAsync(Encoding.UTF8.GetBytes(wire), token)
+        await SendWireAsync(wire)
     }
+
+    internal func SendWireAsync(wire string) ValueTask -> stream.WriteAsync(Encoding.UTF8.GetBytes(wire), token)
+
+    internal func ReadNextAsync() ValueTask[FrameReadResult] -> codec.ReadNextAsync(token)
 
     internal async func RequestAsync(id int32, method string, args string = "{}") Task[[]uint8] {
         await SendAsync(id, method, args)
-        let frame = Assert.IsType[Frame](await codec.ReadNextAsync(token))
+        let frame = Assert.IsType[Frame](await ReadNextAsync())
         return frame.Body.ToArray()
     }
 

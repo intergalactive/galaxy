@@ -6,8 +6,10 @@ import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
+import Galaxy.Testing.Common
 import System
 import System.Collections.Concurrent
+import System.Collections.Generic
 import System.IO
 import System.IO.Pipelines
 import System.Net
@@ -962,8 +964,25 @@ public class ServerShutdownTests {
         using let stderr = ActionWriter((line string) -> {
             if line.Contains("[WARNING] Shutdown work ended.", StringComparison.Ordinal) { let _ = warning.TrySetResult() }
         })
-        Assert.True(process.Logging.TryRegisterStderr(stderr))
-        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let temp = TestTempDirectory("shutdown-fence")
+        using let originalStderr = StringWriter()
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let argv = ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(JsonSerializer.Serialize([]string{"--data-dir=$data", "--log-level=warn"})))
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), clock)
+        var originalId = 0U
+        if jumpThroughDrain {
+            originalId = EmbeddedHostStart.Start(process, argv, nil, 0U, originalStderr, knobs, clock, standalone: true)
+            Assert.NotEqual(0U, originalId)
+        }
+        let id = EmbeddedHostStart.Start(process, argv, nil, 0U, stderr, knobs, clock, standalone: true)
+        Assert.NotEqual(0U, id)
+        using let engine = process.FindServer(id)!!
+        Assert.Equal(!jumpThroughDrain, engine.OwnedStderr != nil)
+        Assert.False(engine.LaunchConfiguration.FileLoggingEnabled)
+        if jumpThroughDrain {
+            Assert.True(await process.HostShutdownAsync(originalId).WaitAsync(watchdog))
+            host.Calls.Clear()
+        }
         let disposing = Signal()
         let cancelled = Signal()
         let release = Signal()
@@ -1022,6 +1041,8 @@ public class ServerShutdownTests {
             let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> attempt.Completion.WaitAsync(watchdog))
             await attempt.Stopped.WaitAsync(watchdog)
             await warning.Task.WaitAsync(watchdog)
+            Assert.Equal(1, stderr.Written)
+            Assert.Empty(originalStderr.ToString())
             Assert.False(laterDisposal.Task.IsCompleted)
             Assert.Equal([]string{"prepare", "finalize"}, host.Calls.ToArray())
             Assert.False(await shutdown)

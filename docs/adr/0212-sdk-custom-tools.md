@@ -40,8 +40,8 @@ reply is therefore served. Handlers do not survive a client restart.
 `GalaxySession.SetToolsAsync` sends `session.tools.set` through the optional
 `session.tools` feature. Following 16 §9.3, calls on one session are
 serialized through a queue, and the local handlers are replaced only after the
-request succeeds. Until then, a request for an old tool runs the old handler.
-If the request fails, the old handlers stay. The method carries
+request succeeds. Calls already running keep their original handler. If the
+request fails, the old handlers stay. The method carries
 `[Experimental("GALAXY0001")]` (16 §12.3), because the schema marks
 `session.tools.set` experimental. On netstandard2.0 the SDK compiles the
 portable copy of `ExperimentalAttribute` from `Galaxy.Contracts`.
@@ -59,25 +59,24 @@ Cancellation depends on whether the request was sent:
 
 The SDK sends `session.tools.set` with no client-side timeout. A timeout
 would leave the outcome unknown: the runtime may already have applied the
-set while the SDK keeps the old handlers. The caller's token still ends the
-wait through `$/cancelRequest`, and the reply decides the swap. A disconnect
-ends the call with an unknown outcome, and the handlers do not change.
+set while the SDK keeps the old handlers. The caller's token asks the
+runtime to cancel through `$/cancelRequest`, and the reply decides the swap.
+A disconnect ends the call with an unknown outcome.
 
-The runtime may request a newly added tool before its `session.tools.set`
-reply arrives. The SDK therefore keeps the in-flight set as a pending map.
-A request for a name that the current handlers lack but the pending map has
-is accepted and parked until the set's outcome is known:
+The runtime publishes new registrations immediately. Requests claimed against
+that registration, including same-name replacements with an unchanged wire
+declaration, carry a fence for the owner's writer. Event delivery parks them
+in the owner's ordered queue until the successful reply is enqueued on that
+writer. Publication and delivery to other subscribers do not wait.
 
-- On success, the call runs the new handler.
-- On failure, cancellation or an unknown outcome, the call is answered with
-  the error "The tool is not available because the session tool set was not
-  applied." The runtime reports it as a failed tool (S08-010), and the turn
-  continues instead of waiting with no timeout (08 §7.5).
+The SDK can still receive a request before it has installed the acknowledged
+handlers. It holds requests for added or replaced handlers by request ID in
+arrival order, without blocking the reader. On success it installs the map
+atomically and starts the still-pending requests once. On failure it checks
+those requests against the old map; an unowned broadcast gets no reply. A
+completed or cancelled request is discarded, as is held work on disconnect.
 
-The current handlers still win for names they hold, so no handler is
-replaced before the reply, as 16 §9.3 requires.
-
-A disconnected session throws `InvalidOperationException`, and a runtime
+A disconnected session throws `SessionDisconnectedException`, and a runtime
 without the feature gives `FeatureUnavailableException`.
 
 ## Invocation
@@ -93,9 +92,9 @@ and the events consumer also clears it before it delivers to subscribers. So
 neither handlers nor `On<T>` subscribers inherit the trace of the code that
 started the client.
 
-`external_tool.completed` marks a running call as finished under the gate,
-when the event is enqueued, and then cancels its token. Before answering, the
-SDK checks only the mark and disconnection. The mark always precedes the token
+`external_tool.completed` removes a held call or marks a running call as
+finished under the gate when the event is enqueued, and then cancels a
+running call's token. The mark always precedes the token
 cancellation, so a handler that finishes after the completion event sends
 nothing, even if it ignores its token.
 
@@ -142,24 +141,27 @@ The .NET driver turns each `tools` entry into a declaration. An entry with a
 `parameters`; any other entry becomes a plain declaration. The driver adds
 `session.setTools` and a `defineTool` op that returns the projected
 declaration. Scenario `callbacks-002` covers declaration before create,
-deduplication, abort on completion, null normalization and `setTools`.
-The ordering of `setTools`, cancellation after send, requests parked on an
-in-flight set, and redelivery after an answer are covered by `SdkCustomToolTests`.
+deduplication, abort on completion, null normalization and `setTools`. It
+also checks `defineTool` defaults and projection with and without a handler;
+the first observed callback must be from an actual tool request, not from
+definition. `ExternalToolRoundTripTests` checks owner-writer ordering for
+added and replaced registrations while another subscriber receives the
+request normally. `SdkCustomToolTests` covers early arrivals, rejection,
+completion while held, cancellation after send, and redelivery.
 
 The [async-discipline suppressions](../../test/Galaxy.Architecture.Tests/async-discipline-suppressions.txt)
 gain reviewed entries for `SetToolsAsync` and the tool dispatcher. Each
 flagged task is awaited inside a try region; the analyzer cannot follow the
 handler, claim and delivery-retry paths.
 
-## Interim choices
+## Resolution
 
-These choices are **interim** until the spec owner decides them:
+The [owner's decision in #744](https://github.com/intergalactive/galaxy/issues/744)
+confirms the `defineTool` operation and the runtime and SDK replacement rules
+above. Handler installation on resume is deferred to P04.34; journal
+declarations cannot restore executable handlers.
 
-- **`defineTool` op.** The driver registers `defineTool`, but the scenario
-  schema and the 16 §12.6 op table do not list it. Scenarios therefore do not
-  use it yet; a driver test exercises it.
-- **Resume.** The SDK has no resume API yet. Resupplied parameters carry the
-  declarations, but no handlers are installed on resume.
+The decision also confirms:
 - **Isolated names.** `BuiltInTools.Isolated` holds bare names, for use with
   `ToolSet.AddBuiltIn`.
 - **`AvailableTools` shape.** It holds the raw `getCurrentMetadata` entries.
@@ -169,9 +171,6 @@ These choices are **interim** until the spec owner decides them:
 - **`apply_patch` input.** The string argument is named `input`.
 - **Other values.** Non-result JSON objects and other values are wrapped as a
   `success` result with their JSON text.
-- **Deduplication window.** 16 §11.2 describes deduplicating a request that
-  is in flight, but 16 §14 says only the first invocation of a duplicate
-  runs. The SDK takes the stricter reading and also drops a request ID that
-  has finished, up to the 4,096 most recent per session. An older redelivery
-  could run again
-  ([intergalactive/galaxy#744](https://github.com/intergalactive/galaxy/issues/744)).
+- **Deduplication window.** Held and running IDs and the last 4,096 settled
+  handler IDs per live session are deduplicated across replacements. An older
+  redelivery could run again.

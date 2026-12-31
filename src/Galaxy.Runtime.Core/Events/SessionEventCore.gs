@@ -965,7 +965,8 @@ internal class SessionEventCore : IDisposable {
         let envelope = prepared.Envelope
         envelopes.AdmitLive(envelope)
         let assets = if Externalizer.CarriesAssets(envelope.Type) { projected.BinaryAssets } else { nil }
-        let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets, input.ResumeReplyConnection)
+        let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets,
+            input.ResumeReplyConnection, input.ExternalToolReply)
         latestLiveTimestamp = record.Timestamp
         if recordOrdinal == 1L && record.Type == "session.start" {
             detachedForListing = ProjectionField.Text(envelope.Data, "detachedFromSpawningParentSessionId") != nil

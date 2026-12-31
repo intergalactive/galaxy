@@ -173,18 +173,18 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         let description = if entry.TryGetProperty("description", out let text) && text.ValueKind == JsonValueKind.String {
             text.GetString()
         } else { nil }
-        let schema = if entry.TryGetProperty("parameters", out let parameters) { parameters.Clone() } else { default(JsonElement) }
+        let schema = if entry.TryGetProperty("parameters", out let parameters) { parameters.Clone() }
+            else { SuiteJson.Parse("{\"type\":\"object\"}") }
         let flags = ToolFlags(entry)
         if !entry.TryGetProperty("handler", out let behavior) {
-            return DriverToolDeclaration(name, description ?? "",
-                if schema.ValueKind == JsonValueKind.Undefined { SuiteJson.Parse("{\"type\":\"object\"}") } else { schema }, flags)
+            return DriverToolDeclaration(name, description ?? "", schema, flags)
         }
         let interpreter = driver.Bind(name, behavior)
         let handler Func[ToolInvocation, CancellationToken, Task[object?]] = async (invocation, token) ->
             (await interpreter.InvokeAsync(invocation.Arguments, token).ConfigureAwait(false)).Value as object
         let function = GalaxyTool.DefineTool(handler, GalaxyToolOptions{Name: name, Description: description},
             AIFunctionFactoryOptions{AdditionalProperties: flags})
-        return if schema.ValueKind == JsonValueKind.Undefined { function } else { DriverToolFunction(function, schema) }
+        return DriverToolFunction(function, schema)
     }
 
     private func ToolFlags(entry JsonElement) Dictionary[string, object?] {

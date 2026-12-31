@@ -31,6 +31,62 @@ public class ExternalToolRoundTripTests {
     private const SessionId string = "round-trip"
     private const Tools string = "[{\"name\":\"lookup\",\"description\":\"external\",\"parameters\":{\"type\":\"object\"}}]"
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SetReplyPrecedesRequestsUsingTheRegistrationOnTheOwnerWriter(replace bool) Task {
+        let beforeReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let hooks = RequestPipelineHooks{BeforeToolSetReply: (_, _) -> {
+            beforeReply.SetResult()
+            return releaseReply.Task
+        }}
+        await using let rig = Rig.Open(registerAtCreate: replace, requestHooks: hooks)
+        using let observer = rig.Engine.OpenConnection(authenticated: true)
+        using let attached = observer.AttachSession(rig.Session)
+        rig.Owner.RecordClient(nil, false, true)
+        let ownerFrames = Channel.CreateUnbounded[JsonElement]()
+        let observerFrames = Channel.CreateUnbounded[JsonElement]()
+        let ownerWriter = rig.Owner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureToolFrames(ownerFrames), _ -> {})
+        let _ = observer.StartWriter(NdjsonCodec(Pipe().Reader), CaptureToolFrames(observerFrames), _ -> {})
+        // Use the same on-wire declaration in the replacement case: only the SDK handler may have changed.
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.tools.set\",\"params\":{\"sessionId\":\"$SessionId\",\"tools\":$Tools}}"))))
+        let set = rig.Engine.Requests.Start(rig.Owner, request, ownerWriter).Completion
+        try {
+            await beforeReply.Task.WaitAsync(watchdog)
+            let turn = rig.Start("{\"q\":\"x\"}")
+            let id = await rig.NextRequestAsync()
+            let early = await observerFrames.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(id.ToString(), early.GetProperty("params").GetProperty("event").GetProperty("data").GetProperty("requestId").GetString())
+            // Ensure the owner has been evaluated before releasing the reply, regardless of fanout order.
+            await rig.Session.EventDelivery.DrainDispatchedAsync().WaitAsync(watchdog)
+            releaseReply.SetResult()
+            let first = await ownerFrames.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(1, first.GetProperty("id").GetInt32())
+            Assert.Equal("{}", first.GetProperty("result").GetRawText())
+            let delivered = await ownerFrames.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(id.ToString(), delivered.GetProperty("params").GetProperty("event").GetProperty("data").GetProperty("requestId").GetString())
+            let result = await Rpc(rig.Owner, rig.Session, ExternalToolPendingRequest.Kind.AnswerMethod,
+                "{\"requestId\":\"$id\",\"result\":\"ok\"}")
+            Assert.True(result.GetProperty("success").GetBoolean())
+            Assert.IsType[RunResult.Completed](await turn.WaitAsync(watchdog))
+        } finally {
+            releaseReply.TrySetResult()
+            await set.WaitAsync(watchdog)
+        }
+    }
+
+    private func CaptureToolFrames(frames Channel[JsonElement]) IOutboundFrameSink ->
+        InProcessFrameSink(frame -> {
+            let body = JsonElement.Parse(frame.Span)
+            if body.TryGetProperty("id", out _) ||
+               (body.GetProperty("method").ValueEquals("session.event") &&
+                body.GetProperty("params").GetProperty("event").GetProperty("type").ValueEquals("external_tool.requested")) {
+                let _ = frames.Writer.TryWrite(body)
+            }
+        })
+
     @Fact
     public async func FirstOfTwoSubscribedAnswersWinsAndCompletesOnce() Task {
         await using let rig = Rig.Open()
@@ -774,13 +830,14 @@ public class ExternalToolRoundTripTests {
         }
 
         private func OpenTestEngine(host IHostProtocolEngine, phase ITurnToolPhaseFactory? = nil,
-                                    environment Dictionary[string, string?]? = nil, configDirectory string? = nil) EngineScope {
+                                    environment Dictionary[string, string?]? = nil, configDirectory string? = nil,
+                                    requestHooks RequestPipelineHooks? = nil) EngineScope {
             let process = ProcessScope(HostScopeFixture.CreateRegistry(host, toolPhase: phase ?? RecordingPhaseFactory()))
             let knobs = EnvironmentKnobRegistry(LogEnvironment(environment ?? Dictionary[string, string?]()), TimeProvider.System)
             let launch = if configDirectory != nil {
                 LaunchConfiguration(dataDirectory: configDirectory, configSources: []string{configDirectory})
             } else { LaunchConfiguration() }
-            return process.OpenEngine(launch, knobs: knobs)
+            return process.OpenEngine(launch, knobs: knobs, requestHooks: requestHooks)
         }
 
         private async func Rpc(connection ConnectionScope, session SessionScope?, method string, args string) Task[JsonElement] {
@@ -814,9 +871,10 @@ public class ExternalToolRoundTripTests {
         shared {
             internal func Open(host IHostProtocolEngine? = nil, registerAtCreate bool = true, definitions string = Tools,
                                options string = "", environment Dictionary[string, string?]? = nil,
-                               configDirectory string? = nil) Rig {
+                               configDirectory string? = nil, requestHooks RequestPipelineHooks? = nil) Rig {
                 let phase = RecordingPhaseFactory()
-                let engine = OpenTestEngine(host ?? RuntimeCore.CreateStandaloneHostProtocolEngine(), phase, environment, configDirectory)
+                let engine = OpenTestEngine(host ?? RuntimeCore.CreateStandaloneHostProtocolEngine(), phase, environment,
+                    configDirectory, requestHooks)
                 let owner = engine.OpenConnection(authenticated: true)
                 let tools = if registerAtCreate { ",\"tools\":$definitions" } else { "" }
                 let _ = Rpc(owner, nil, "session.create",

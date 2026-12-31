@@ -381,34 +381,34 @@ public class SdkCustomToolTests {
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_027), error.Message)
     }
 
-    @Fact
-    public async func SetToolsRpcFailureKeepsOldHandlers() Task {
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func EarlyReplacementUsesTheAcceptedHandler(applied bool) Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
         let client = await ConnectAsync(data, peer, ",\"features\":[\"session.tools\"]")
         try {
             let session = Install(client, Tool("one", "old"))
-            let set = session.SetToolsAsync([]AIFunctionDeclaration{Tool("one", "new")})
-            await ErrorAsync(peer, await ReadAsync(peer, "session.tools.set"), "rejected")
-            let error = await Assert.ThrowsAnyAsync[Exception](() -> set.WaitAsync(timeout))
-            Assert.Contains("rejected", error.Message, StringComparison.Ordinal)
-            Assert.Equal("old", await AnswerAsync(peer, Guid.NewGuid().ToString(), "one"))
-        } finally { await client.ForceStopAsync() }
-    }
-
-    @Fact
-    public async func OldToolRequestDuringSetToolsUsesOldHandler() Task {
-        using let data = SdkPrivateDirectory()
-        let peer = LifecyclePeer()
-        let client = await ConnectAsync(data, peer, ",\"features\":[\"session.tools\"]")
-        try {
-            let session = Install(client, Tool("one", "old"))
-            let set = session.SetToolsAsync([]AIFunctionDeclaration{Tool("one", "new")})
+            let set = session.SetToolsAsync([]AIFunctionDeclaration{Tool("one", "new"), Tool("two", "added")})
             let request = await ReadAsync(peer, "session.tools.set")
-            Assert.Equal("old", await AnswerAsync(peer, Guid.NewGuid().ToString(), "one"))
-            await ReplyAsync(peer, request, "{}")
-            await set.WaitAsync(timeout)
-            Assert.Equal("new", await AnswerAsync(peer, Guid.NewGuid().ToString(), "one"))
+            if !applied { await RequestedAsync(peer, "unowned", "two", "{}") }
+            await RequestedAsync(peer, "replacement", "one", "{}")
+            await RequestedAsync(peer, "replacement", "one", "{}")
+            await BarrierAsync(client, peer)
+            if applied {
+                await ReplyAsync(peer, request, "{}")
+                await set.WaitAsync(timeout)
+            } else {
+                await ErrorAsync(peer, request, "rejected")
+                let error = await Assert.ThrowsAnyAsync[Exception](() -> set.WaitAsync(timeout))
+                Assert.Contains("rejected", error.Message, StringComparison.Ordinal)
+            }
+            let answer = await ReadAsync(peer, "session.tools.handlePendingToolCall")
+            await ReplyAsync(peer, answer, "{\"success\":true}")
+            Assert.Equal("replacement", answer.GetProperty("params").GetProperty("requestId").GetString())
+            Assert.Equal(if applied { "new" } else { "old" }, answer.GetProperty("params").GetProperty("result").GetString())
+            Assert.Equal(if applied { "new" } else { "old" }, await AnswerAsync(peer, Guid.NewGuid().ToString(), "one"))
         } finally { await client.ForceStopAsync() }
     }
 
@@ -434,7 +434,7 @@ public class SdkCustomToolTests {
     }
 
     @Fact
-    public async func NewToolRequestBeforeFailedSetReplyIsAnsweredWithError() Task {
+    public async func CompletionWhileHeldDiscardsTheRequestAndItsRedelivery() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
         let client = await ConnectAsync(data, peer, ",\"features\":[\"session.tools\"]")
@@ -448,15 +448,14 @@ public class SdkCustomToolTests {
             let set = session.SetToolsAsync([]AIFunctionDeclaration{GalaxyTool.DefineTool(handler, GalaxyToolOptions{Name: "two"})})
             let request = await ReadAsync(peer, "session.tools.set")
             await RequestedAsync(peer, "parked", "two", "{}")
+            await EventAsync(peer, "known", "external_tool.completed", "{\"requestId\":\"parked\"}")
             await BarrierAsync(client, peer)
-            await ErrorAsync(peer, request, "rejected")
-            let answer = await ReadAsync(peer, "session.tools.handlePendingToolCall")
-            await ReplyAsync(peer, answer, "{\"success\":true}")
-            Assert.Equal("parked", answer.GetProperty("params").GetProperty("requestId").GetString())
-            Assert.Equal(SdkSessionTools.SetNotAppliedText, answer.GetProperty("params").GetProperty("error").GetString())
-            let _ = await Assert.ThrowsAnyAsync[Exception](() -> set.WaitAsync(timeout))
+            await ReplyAsync(peer, request, "{}")
+            await set.WaitAsync(timeout)
+            await RequestedAsync(peer, "parked", "two", "{}")
+            await BarrierAsync(client, peer)
             Assert.False(ran.Task.IsCompleted)
-            Assert.Equal("old", await AnswerAsync(peer, Guid.NewGuid().ToString(), "one"))
+            Assert.Equal("added", await AnswerAsync(peer, "live", "two"))
         } finally { await client.ForceStopAsync() }
     }
 
@@ -545,6 +544,7 @@ public class SdkCustomToolTests {
         await RequestedAsync(peer, requestId, name, "{}")
         let answer = await ReadAsync(peer, "session.tools.handlePendingToolCall")
         await ReplyAsync(peer, answer, "{\"success\":true}")
+        Assert.Equal(requestId, answer.GetProperty("params").GetProperty("requestId").GetString())
         return answer.GetProperty("params").GetProperty("result").GetString()
     }
 

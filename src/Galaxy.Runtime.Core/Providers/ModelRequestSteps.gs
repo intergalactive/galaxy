@@ -59,7 +59,6 @@ internal sealed class ModelDispatchState(main CancellationToken, interrupt Cance
 // Scoped to one turn, including its retries. The underlying engine owns the HTTP pool.
 internal sealed class ModelTurnScope : IDisposable {
     private var turn ProviderTurn?
-    internal var InputTokenEstimate int64?
     internal prop AcceptsPdfToolResults bool -> turn?.Route.ToolResultDocumentTypes.Contains(ViewPdf.MimeType) ?? false
 
     internal func Get(context TurnAttemptContext, create Func[TurnAttemptContext, ProviderTurn]) ProviderTurn {

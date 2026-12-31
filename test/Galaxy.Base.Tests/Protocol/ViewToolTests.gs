@@ -244,6 +244,9 @@ public class ViewToolTests {
         Assert.Equal("[page 1 of 2]\nFirst page\n\n[Output truncated. $continuation]",
             (await Call(Create(files, threshold: 26), path)).Text)
         Assert.Equal(continuation, InterfaceStrings.Format("S08-121", []StringSlot{StringSlot("i", "2")}))
+        Assert.Equal("[page 1 of 2]\nFirst\n\n[Output truncated. Page 1 truncated after 19 bytes. " +
+            "Use other tools to examine the rest of this page. $continuation]",
+            (await Call(Create(files, threshold: 19), path)).Text)
         let large = RecordingExecutionTarget(resolve: (p string) -> p, stat: (_ string, _ CancellationToken) -> ValueTask.FromResult[WorkspaceStat?](
             WorkspaceStat(WorkspaceEntryKind.File, 101 * 1024 * 1024, DateTimeOffset.UnixEpoch)),
             readNoFollow: (_ string) -> MemoryStream(pdf))

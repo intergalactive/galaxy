@@ -15,6 +15,7 @@ import UglyToad.PdfPig.Exceptions
 
 internal shared class ViewPdf {
     internal const MaxBytes int32 = 100 * ViewTool.MiB
+    internal const MaxNativeBytes int32 = 32 * ViewTool.MiB
     internal const MimeType string = "application/pdf"
 
     internal func Oversize(path string, length int64) TurnToolEffect ->
@@ -28,7 +29,7 @@ internal shared class ViewPdf {
             token.ThrowIfCancellationRequested()
             using let pdf = PdfDocument.Open(bytes)
             let count = pdf.NumberOfPages
-            if native && selection == nil && bytes.Length <= 32 * ViewTool.MiB && count <= 100 {
+            if native && selection == nil && bytes.Length <= MaxNativeBytes && count <= 100 {
                 let name = Path.GetFileName(path)
                 return ViewTool.Binary(InterfaceStrings.Format("S08-120", []StringSlot{
                     StringSlot("path", path), ViewTool.Number("n", count)
@@ -40,6 +41,7 @@ internal shared class ViewPdf {
             let output = StringBuilder()
             var size = 0L
             var next = 0
+            var cutPage string? = nil
             var hasText = false
             var extracted = false
             for pageNumber in start ... end + 1 {
@@ -56,7 +58,16 @@ internal shared class ViewPdf {
                 let pageSize = Encoding.UTF8.GetByteCount(header) + (if empty { 0L } else { 1L + Encoding.UTF8.GetByteCount(text) })
                 let separator = if output.Length == 0 { 0L } else { 1L }
                 if size + separator + pageSize > budget {
-                    next = pageNumber
+                    if extracted {
+                        next = pageNumber
+                    } else {
+                        let shown = AppendPrefix(output, if empty { header } else { header + "\n" + text }, budget)
+                        cutPage = "Page ${pageNumber.ToString(CultureInfo.InvariantCulture)} truncated after " +
+                            "${shown.ToString(CultureInfo.InvariantCulture)} bytes. Use other tools to examine the rest of this page."
+                        if pageNumber < end { next = pageNumber + 1 }
+                        extracted = true
+                        hasText = !empty
+                    }
                     break
                 }
                 extracted = true
@@ -70,9 +81,12 @@ internal shared class ViewPdf {
             }
             let body = output.ToString()
             if let refusal = contextFailure(body) { return refusal }
-            if next != 0 {
-                AppendNote(output, ModelVisibleTags.ViewTruncation(
-                    InterfaceStrings.Format("S08-121", []StringSlot{ViewTool.Number("i", next)})))
+            if cutPage != nil || next != 0 {
+                let continuation = if next == 0 { "" }
+                    else { InterfaceStrings.Format("S08-121", []StringSlot{ViewTool.Number("i", next)}) }
+                let notice = if cutPage == nil { continuation }
+                    else if next == 0 { cutPage } else { cutPage + " " + continuation }
+                AppendNote(output, ModelVisibleTags.ViewTruncation(notice))
             }
             if extracted && !hasText { AppendNote(output, InterfaceStrings.Format("S08-122")) }
             return ViewTool.Success(output.ToString(), ViewTool.Log(path, body))
@@ -85,6 +99,18 @@ internal shared class ViewPdf {
         } catch (Exception) {
             return ViewTool.Failure("Cannot read PDF $path.")
         }
+    }
+
+    private func AppendPrefix(output StringBuilder, page string, budget int32) int32 {
+        var bytes = 0
+        var chars = 0
+        for rune in page.EnumerateRunes() {
+            if rune.Utf8SequenceLength > budget - bytes { break }
+            bytes += rune.Utf8SequenceLength
+            chars += rune.Utf16SequenceLength
+        }
+        let _ = output.Append(page.AsSpan(0, chars))
+        return bytes
     }
 
     private func AppendNote(output StringBuilder, note string) {

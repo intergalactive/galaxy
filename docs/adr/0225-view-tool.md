@@ -26,7 +26,10 @@ changing the session's working directory.
 - Detect PDFs by extension and header, and use PdfPig on bytes obtained from
   the execution seam, never by passing it a path. Attach eligible whole
   documents only when the active provider route accepts PDF tool results.
-  Otherwise render complete pages within the page count and byte budgets.
+  Keep the attachment in canonical history so subsequent requests can
+  project it for their route. For text extraction, render complete pages
+  within the limits unless the first selected page alone exceeds the byte
+  budget. In that case, show its prefix and continue at the next page.
   Image bytes pass through the existing tool-result image processor.
 - The read prompt uses the session's pending-request store and an opted-in
   attachment; without a responder or an existing allow-all decision, it

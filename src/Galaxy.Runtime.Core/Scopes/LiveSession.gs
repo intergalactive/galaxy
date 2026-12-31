@@ -462,8 +462,8 @@ internal sealed class LiveSession : IDisposable {
         let (policy, promptLimit) = OutputPolicy(context)
         let processor = LargeOutputProcessor(LargeOutput, policy)
         let prompt = context.PreparedPrompt
-        let overhead = context.ModelTurn?.InputTokenEstimate ??
-            (processor.EstimateTokens(prompt?.SystemMessage ?? "") + processor.EstimateTokens(prompt?.Tools?.GetRawText() ?? ""))
+        let overhead = processor.EstimateTokens(prompt?.SystemMessage ?? "") +
+            processor.EstimateTokens(prompt?.Tools?.GetRawText() ?? "")
         let view = ViewTool(WorkingDirectory.Cwd, Path.GetTempPath(),
             (path string) -> WorkingDirectory.FilesForPath(Scope.Engine.Execution, path),
             (request ViewReadPermission, cancellation CancellationToken) ->

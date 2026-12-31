@@ -191,9 +191,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             }
             let warmup = O200kTokenizer.WarmUp()
             await warmup.ConfigureAwait(false)
-            let estimate = turn.EstimateTokens(attempt.CanonicalBody)
-            if let modelTurn = prepared.ModelTurn { modelTurn.InputTokenEstimate = estimate.Estimate }
-            let pending = DispatchWithUsageAsync(turn, attempt, estimate.BaseCount, prepared, onChunk, httpToken, probe)
+            let count = turn.EstimateTokens(attempt.CanonicalBody).BaseCount
+            let pending = DispatchWithUsageAsync(turn, attempt, count, prepared, onChunk, httpToken, probe)
             return await pending.ConfigureAwait(false)
         } catch (error ModelReplayFailure) {
             CheckFailureCancellation(context, httpToken)

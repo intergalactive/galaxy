@@ -242,6 +242,42 @@ public class ToolWirePolicyTests {
         Assert.Equal("Tool schema reference '#\\udc00' has no target after sanitization.", error.Message)
     }
 
+    @Theory
+    @InlineData("\\ud800", "\\ud800", true)
+    @InlineData("\\uD800\\u002f~", "\\ud800~1~0", true)
+    @InlineData("\\ud800", "\\udc00", false)
+    @InlineData("\\\\ud800", "\\ud800", false)
+    @InlineData("\\ud800", "\\\\ud800", false)
+    @InlineData("\\\\ud800", "%5Cud800", true)
+    public func ResolvesSchemaPointersByDecodedCodeUnits(key string, token string, resolves bool) {
+        let json = "{\"properties\":{\"$key\":{\"type\":\"string\"},\"item\":{\"$$ref\":\"#/properties/$token\"}}}"
+        let schema = JsonElement.Parse(json)
+        for anthropic in []bool{false, true} {
+            let sanitize = () -> if anthropic { ToolSchemas.Anthropic(schema) } else { ToolSchemas.OpenAi(schema) }
+            if resolves { Assert.Equal(json, sanitize().GetRawText()) }
+            else {
+                let error = Assert.Throws[JsonException](() -> { let _ = sanitize() })
+                Assert.Contains("has no target after sanitization", error.Message)
+            }
+        }
+    }
+
+    @Fact
+    public func ComparingIdenticalOpaqueToolJsonDoesNotAllocatePayloadCopies() {
+        let title = String('x', 64 * 1024) + "\\ud800"
+        let json = "[{\"name\":\"lookup\",\"title\":\"$title\"}]"
+        let left = JsonElement.Parse(json)
+        let right = JsonElement.Parse(json)
+        Assert.True(OpaqueJsonEquality.Same(left, right))
+
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        let same = OpaqueJsonEquality.Same(left, right)
+        let allocated = GC.GetAllocatedBytesForCurrentThread() - before
+
+        Assert.True(same)
+        Assert.InRange(allocated, 0L, 1024L)
+    }
+
     @Fact
     public func ExternalToolDefinitionsCopyEscapedLoneSurrogatesRaw() {
         let schema = "{\"type\":\"object\",\"properties\":{\"\\ud800\":{\"type\":\"string\",\"description\":\"\\udc00\"}}}"

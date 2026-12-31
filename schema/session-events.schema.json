@@ -647,7 +647,8 @@
         { "$ref": "#/definitions/ToolExecutionProgressRecord" },
         { "$ref": "#/definitions/ToolShellOutputRecord" },
         { "$ref": "#/definitions/ExternalToolRequestedRecord" },
-        { "$ref": "#/definitions/ModelLogRecord" }
+        { "$ref": "#/definitions/ModelLogRecord" },
+        { "$ref": "#/definitions/SessionBackgroundTasksChangedRecord" }
       ]
     },
     "MessageResponsesReasoning": {
@@ -1444,6 +1445,23 @@
       }
     },
     "PendingMessagesModifiedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "SessionBackgroundTasksChangedRecord": {
+      "type": "object",
+      "stability": "experimental",
+      "description": "Attached background task state changed; clients re-query the task list.",
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": { "type": "string", "const": "session.background_tasks_changed" },
+        "data": { "$ref": "#/definitions/SessionBackgroundTasksChangedData" },
+        "ephemeral": { "type": "boolean", "const": true, "x-raw-json": true }
+      }
+    },
+    "SessionBackgroundTasksChangedData": {
       "type": "object",
       "additionalProperties": false,
       "properties": {}

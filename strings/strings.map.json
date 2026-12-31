@@ -809,6 +809,12 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "DeferredToolPipelineRowsFormatExactly"
   },
+  "S08-112": {
+    "sliceId": "P03.109",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellManagerTests",
+    "testMethod": "ReadMatchesUnreadLinesAndDoesNotMatchAcknowledgedHistory"
+  },
   "S08-125": {
     "sliceId": "P03.123",
     "testAssembly": "Galaxy.Base.Tests",

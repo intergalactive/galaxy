@@ -39,7 +39,7 @@ internal class UnixTree : IDisposable {
         }
     }
 
-    internal func Refresh() {
+    internal func Refresh(scanProc bool = false) {
         if darwinSingleChild {
             if !macRootReaped {
                 let result = UnixSpawnNative.WaitPid(RootPid, out let status, 1)
@@ -77,7 +77,8 @@ internal class UnixTree : IDisposable {
 
         let queue = Queue[int32]()
         let expanded = HashSet[int32]()
-        Discover(Environment.ProcessId, queue)
+        let scan = if scanProc { ScanLinuxParents() } else { nil }
+        Discover(Environment.ProcessId, queue, scan)
         let stale = List[int32]()
         for entry in members {
             let current = TryReadLinuxIdentity(entry.Key, out let gone)
@@ -98,22 +99,25 @@ internal class UnixTree : IDisposable {
         for queue.Count != 0 {
             let pid = queue.Dequeue()
             if expanded.Add(pid) {
-                Discover(pid, queue)
+                Discover(pid, queue, scan)
             }
         }
     }
 
-    private func Discover(parent int32, queue Queue[int32]) {
+    private func Discover(parent int32, queue Queue[int32], scan Dictionary[int32, List[int32]]?) {
         let before = if parent == Environment.ProcessId { nil } else { ReadTrackedLinuxParent(parent, members, ReadLinuxIdentity) }
         if parent != Environment.ProcessId && before == nil {
             return
         }
-        for pid in LinuxChildren(parent) {
+        let candidates = HashSet[int32](LinuxChildren(parent))
+        if scan != nil && scan.TryGetValue(parent, out let children) { candidates.UnionWith(children) }
+        for pid in candidates {
             let observed = TryReadLinuxIdentity(pid, out let gone)
             if let identity = observed {
                 if identity.Parent != parent || !identity.Live {
                     continue
                 }
+
                 if let original = before {
                     let current = ReadLinuxIdentity(parent)
                     if current == nil || !current.Live || !original.SameProcess(current) {
@@ -128,6 +132,22 @@ internal class UnixTree : IDisposable {
                 let _ = linuxUnresolved.Add(pid)
             }
         }
+    }
+
+    private func ScanLinuxParents() Dictionary[int32, List[int32]] {
+        let parents = Dictionary[int32, List[int32]]()
+        for path in LinuxProcfs.ReadTaskDirectories("/proc") {
+            let pid = Int32.Parse(path.AsSpan(6), CultureInfo.InvariantCulture)
+            if pid <= 1 { continue }
+            if let identity = ReadLinuxIdentity(pid) {
+                if !parents.TryGetValue(identity.Parent, out var children) {
+                    children = List[int32]()
+                    parents.Add(identity.Parent, children)
+                }
+                children.Add(pid)
+            }
+        }
+        return parents
     }
 
     private func Remember(pid int32, observed UnixIdentity) {
@@ -239,14 +259,17 @@ internal class UnixTree : IDisposable {
         }
         if let tracker = mac {
             if !macRootReaped {
-                let _ = SignalChildGroup(RootPid, signal)
                 tracker.SignalMembers(pid -> { let _ = UnixSpawnNative.Kill(pid, signal) })
+                let _ = SignalChildGroup(RootPid, signal)
             }
             return
         }
         LinuxOwnedSignals.Send(members, Environment.ProcessId, RootPid, ReadLinuxIdentity,
             (fd, flags) -> SendPidFd(fd, signal, flags),
             pid -> { let _ = UnixSpawnNative.Kill(pid, signal) })
+        if ReadTrackedLinuxParent(RootPid, members, ReadLinuxIdentity) != nil {
+            let _ = SignalChildGroup(RootPid, signal)
+        }
     }
 
     internal async func CleanupAsync(waitUntilGone bool = false) Task {
@@ -524,7 +547,7 @@ internal class UnixTree : IDisposable {
             }
         }
 
-        private func ReadLinuxIdentity(pid int32) UnixIdentity? -> TryReadLinuxIdentity(pid, out _)
+        internal func ReadLinuxIdentity(pid int32) UnixIdentity? -> TryReadLinuxIdentity(pid, out _)
 
         private func TryReadLinuxIdentity(pid int32, out gone bool) UnixIdentity? {
             gone = false
@@ -535,6 +558,7 @@ internal class UnixTree : IDisposable {
                     return nil
                 }
                 let fields = stat.Substring(stat.LastIndexOf(')') + 2).Split(' ')
+                if fields.Length <= 19 { return nil }
                 // State is for the leader; num_threads describes the whole
                 // group even when the leader called pthread_exit.
                 let live = (fields[0] != "Z" && fields[0] != "X") ||
@@ -550,10 +574,14 @@ internal class UnixTree : IDisposable {
                 return nil
             } catch (UnauthorizedAccessException) {
                 return nil
+            } catch (FormatException) {
+                return nil
+            } catch (OverflowException) {
+                return nil
             }
         }
 
-        private func ReadMacIdentity(pid int32) MacIdentityRead {
+        internal func ReadMacIdentity(pid int32) MacIdentityRead {
             let size = 136
             let buffer = Marshal.AllocHGlobal(size)
             try {
@@ -580,29 +608,57 @@ internal struct LinuxPollFd {
 internal shared class LinuxOwnedSignals {
     internal func Send(members IReadOnlyDictionary[int32, UnixMember], supervisor int32, root int32,
                        read Func[int32, UnixIdentity?], sendPidFd Func[int32, int32, bool], sendPid Action[int32]) {
-        // Linux >= 6.9 can target an owned group through its leader's pidfd.
-        for entry in members {
-            if entry.Value.PidFd >= 0 {
-                if let current = read(entry.Key) {
-                    if current.Group == entry.Key && (current.Session == root || current.Session == entry.Key) {
-                        let _ = sendPidFd(entry.Value.PidFd, 4)
+        let order = TreeSignalOrder.DescendantsFirst(members.Keys, pid -> members[pid].Identity.Parent, root)
+        for pid in order {
+            if pid <= 1 || pid == supervisor { continue }
+            let member = members[pid]
+            // Linux >= 6.9 can target an owned group through its leader's pidfd.
+            if member.PidFd >= 0 {
+                if let current = read(pid) {
+                    if current.Group == pid && (current.Session == root || current.Session == pid) {
+                        let _ = sendPidFd(member.PidFd, 4)
                     }
                 }
             }
-        }
-        for entry in members {
-            let member = entry.Value
             if member.PidFd >= 0 && sendPidFd(member.PidFd, 0) {
                 continue
             }
-            if let current = read(entry.Key) {
+            if let current = read(pid) {
                 // Our serialized reaper has not reaped a direct child that is
                 // still listed, so its numeric PID cannot be reused here.
                 if current.Parent == supervisor && current.Live && member.Identity.SameProcess(current) {
-                    sendPid(entry.Key)
+                    sendPid(pid)
                 }
             }
         }
+    }
+}
+
+internal shared class TreeSignalOrder {
+    internal func DescendantsFirst(pids IEnumerable[int32], parent Func[int32, int32], root int32) List[int32] {
+        let result = List[int32](pids)
+        let members = HashSet[int32](result)
+        let depth = Dictionary[int32, int32]()
+        for pid in result {
+            if depth.ContainsKey(pid) { continue }
+            var current = pid
+            let path = List[int32]()
+            let visited = HashSet[int32]()
+            while members.Contains(current) && !depth.ContainsKey(current) && visited.Add(current) {
+                path.Add(current)
+                current = parent(current)
+            }
+            var count = if depth.TryGetValue(current, out let known) { known } else { 0 }
+            var index = path.Count - 1
+            while index >= 0 {
+                count++
+                depth[path[index]] = count
+                index--
+            }
+        }
+        depth[root] = 0
+        result.Sort((left, right) -> depth[right].CompareTo(depth[left]))
+        return result
     }
 }
 

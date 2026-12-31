@@ -148,7 +148,7 @@ internal sealed class ShellResolver {
         using let deadline = CancellationTokenSource.CreateLinkedTokenSource(token, timer.Token)
         var result PowerShellInstallation? = nil
         try {
-            result = await ProbeAsync(target, executable, cwd, environment, deadline.Token).ConfigureAwait(false)
+            result = await ProbeAsync(target, executable, cwd, environment, clock, deadline.Token).ConfigureAwait(false)
         } catch (ex OperationCanceledException) {
             if !timer.IsCancellationRequested || token.IsCancellationRequested { rethrow }
             throw PowerShellUnavailableException(ex)
@@ -164,9 +164,9 @@ internal sealed class ShellResolver {
 
     private async func ProbeAsync(host BoundExecutionTarget, path string, cwd string,
                                   environment ImmutableArray[KeyValuePair[string, string]],
-                                  token CancellationToken) Task[PowerShellInstallation?] {
+                                  clock TimeProvider, token CancellationToken) Task[PowerShellInstallation?] {
         let request = ExecutionSpawn.ForShell([]string{path, "-NoProfile", "-NonInteractive", "-Command",
-            "$$PSVersionTable.PSVersion.Major; $$PSHOME"}, cwd, environment)
+            "$$PSVersionTable.PSVersion.Major; $$PSHOME"}, cwd, environment, clock)
         let process = await host.SpawnAsync(request, token).ConfigureAwait(false)
         var result PowerShellInstallation? = nil
         var pending Task? = nil

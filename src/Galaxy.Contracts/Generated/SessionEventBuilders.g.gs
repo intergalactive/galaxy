@@ -1380,6 +1380,14 @@ public partial class SendAttachmentSessionReferenceData {
     }
 }
 
+public partial class SessionBackgroundTasksChangedData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
 public partial class SessionErrorData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -6616,6 +6624,45 @@ public partial class PendingMessagesModifiedEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
         let wireEnvelope = envelope.CopyWithPayload("pending_messages.modified", raw, "envelope")
         return PendingMessagesModifiedEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class SessionBackgroundTasksChangedEventBuilder : SessionEventBuilder {
+    private let data SessionBackgroundTasksChangedData = SessionBackgroundTasksChangedData()
+
+    public init() : base("session.background_tasks_changed", true) { }
+
+    public func BuildData() SessionBackgroundTasksChangedData {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "session.background_tasks_changed" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.background_tasks_changed", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "session.background_tasks_changed" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) SessionBackgroundTasksChangedEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "session.background_tasks_changed" {
+            throw ArgumentException("Expected envelope type '" + "session.background_tasks_changed" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "session.background_tasks_changed" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData)
+        let wireEnvelope = envelope.CopyWithPayload("session.background_tasks_changed", raw, "envelope")
+        return SessionBackgroundTasksChangedEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

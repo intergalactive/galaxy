@@ -252,6 +252,7 @@ public class ExecutionBoundaryTests {
             return owner == call.DeclaringType || (owner == "Galaxy.Base.Processes.UnixTree" &&
                 ((method == "Start" && (call.MethodName is "ReadText" or "ReadThreadChildren")) ||
                  (method == "LinuxChildren" && (call.MethodName is "ReadTaskDirectories" or "ReadThreadChildren")) ||
+                 (method == "ScanLinuxParents" && call.MethodName == "ReadTaskDirectories") ||
                  (method == "TryReadLinuxIdentity" && call.MethodName == "ReadText")))
         }
         let nativeLauncher = switch call.DeclaringType {

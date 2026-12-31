@@ -629,7 +629,8 @@ internal shared class HostScopeFixture {
         registry.NativeSessionExecution.Register(sessions)
         registry.MethodInvocation.Register(sessions)
         registry.LifecycleProvider.Register(sessions)
-        registry.ExecutionTargets.Register(executionTarget ?? RuntimeCore.CreateLocalExecutionTarget())
+        if executionTarget?.Kind != "local" { registry.ExecutionTargets.Register(RuntimeCore.CreateLocalExecutionTarget()) }
+        if executionTarget != nil { registry.ExecutionTargets.Register(executionTarget) }
         if host != nil { registry.HostProtocolEngine.Register(host) }
         if registrar != nil { registry.NativeHandlerRegistrars.Register(registrar) }
         if tools != nil { registry.ToolHandlers.Register(tools) }

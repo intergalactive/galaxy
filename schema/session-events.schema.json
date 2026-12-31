@@ -18,6 +18,29 @@
         "metadata": {"type": "object", "additionalProperties": true}
       }
     },
+    "permission.requested": {
+      "stability": "stable",
+      "type": "object",
+      "description": "A permission request that is waiting for a responder.",
+      "required": ["requestId", "permissionRequest"],
+      "properties": {
+        "requestId": {"type": "string", "format": "uuid"},
+        "permissionRequest": {"type": "object", "x-raw-json": true},
+        "toolCallId": {"type": "string"},
+        "agentId": {"type": "string"}
+      }
+    },
+    "permission.completed": {
+      "stability": "stable",
+      "type": "object",
+      "description": "Dismisses a settled permission request.",
+      "required": ["requestId", "result"],
+      "properties": {
+        "requestId": {"type": "string", "format": "uuid"},
+        "result": {"type": "object", "x-raw-json": true},
+        "toolCallId": {"type": "string"}
+      }
+    },
     "session.permission_recovery": {
       "stability": "experimental",
       "type": "object",
@@ -647,7 +670,8 @@
         { "$ref": "#/definitions/ToolExecutionProgressRecord" },
         { "$ref": "#/definitions/ToolShellOutputRecord" },
         { "$ref": "#/definitions/ExternalToolRequestedRecord" },
-        { "$ref": "#/definitions/ModelLogRecord" }
+        { "$ref": "#/definitions/ModelLogRecord" },
+        { "$ref": "#/definitions/SessionBackgroundTasksChangedRecord" }
       ]
     },
     "MessageResponsesReasoning": {
@@ -1444,6 +1468,23 @@
       }
     },
     "PendingMessagesModifiedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "SessionBackgroundTasksChangedRecord": {
+      "type": "object",
+      "stability": "experimental",
+      "description": "Attached background task state changed; clients re-query the task list.",
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": { "type": "string", "const": "session.background_tasks_changed" },
+        "data": { "$ref": "#/definitions/SessionBackgroundTasksChangedData" },
+        "ephemeral": { "type": "boolean", "const": true, "x-raw-json": true }
+      }
+    },
+    "SessionBackgroundTasksChangedData": {
       "type": "object",
       "additionalProperties": false,
       "properties": {}

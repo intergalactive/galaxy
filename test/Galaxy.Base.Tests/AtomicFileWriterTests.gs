@@ -17,6 +17,54 @@ import System.Threading.Tasks
 import Xunit
 
 public class AtomicFileWriterTests {
+    @SkippableFact
+    public func StartupTempDirectoryRepairsModeWithoutProcfs() {
+        Skip.IfNot(TestOsFilter.IsCurrentOsIncluded(TestOs.Linux), TestOsFilter.ValidateAndFormatSkipReason(
+            TestOs.Linux, "Requires Linux O_PATH and fchmodat2."))
+        using let dir = TestTempDirectory("startup-no-procfs")
+        let parentPath = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let childPath = Path.Combine(parentPath, "temp")
+        let _ = Directory.CreateDirectory(childPath, PrivateDirectoryMode)
+        File.SetUnixFileMode(childPath, UnixFileMode.None)
+        try {
+            using let parent = UnixFilePermissions.OpenLinuxPathDirectory(parentPath)
+            using let child = UnixFilePermissions.OpenLinuxPathDirectoryAt(parent, "temp")
+            StartupTempDirectory.RestoreLinuxOwnerMode(child, (_, error) -> {
+                Skip.If(error is 38 or 22 or 1 or 95, "fchmodat2 with AT_EMPTY_PATH is unavailable on this host.")
+                Assert.Fail("Procfs is unavailable in this test; fchmodat2 failed (errno $error).")
+            })
+            Assert.Equal(PrivateDirectoryMode, UnixFilePermissions.Read(child).PermissionBits)
+        } finally {
+            File.SetUnixFileMode(childPath, PrivateDirectoryMode)
+        }
+    }
+
+    @SkippableFact
+    public func StartupTempDirectoryFallsBackToProcfsAndReportsBothFailures() {
+        Skip.IfNot(TestOsFilter.IsCurrentOsIncluded(TestOs.Linux), TestOsFilter.ValidateAndFormatSkipReason(
+            TestOs.Linux, "Uses a Linux procfs descriptor link."))
+        using let dir = TestTempDirectory("startup-procfs-fallback")
+        let path = dir.ChildPath("temp")
+        let _ = Directory.CreateDirectory(path, PrivateDirectoryMode)
+        File.SetUnixFileMode(path, UnixFileMode.None)
+        try {
+            using let pinned = UnixFilePermissions.OpenLinuxPathDirectory(path)
+            let unavailable = FileNotFoundException("Injected missing procfs.")
+            let failure = Assert.Throws[IOException](() -> StartupTempDirectory.RestoreLinuxOwnerMode(pinned,
+                (_, _) -> { throw unavailable }, _ -> 38)) // ENOSYS
+            Assert.Equal("Cannot restore the temporary directory's owner permissions: fchmodat2 failed (errno 38) and the procfs fallback failed.",
+                failure.Message)
+            Assert.Same(unavailable, failure.InnerException)
+            Assert.Equal(UnixFileMode.None, UnixFilePermissions.Read(pinned).PermissionBits)
+
+            Skip.IfNot(Directory.Exists("/proc/self/fd/${pinned.DangerousGetHandle()}"), "Procfs is unavailable on this host.")
+            StartupTempDirectory.RestoreLinuxOwnerMode(pinned, nil, _ -> 38)
+            Assert.Equal(PrivateDirectoryMode, UnixFilePermissions.Read(pinned).PermissionBits)
+        } finally {
+            File.SetUnixFileMode(path, PrivateDirectoryMode)
+        }
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

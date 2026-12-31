@@ -660,6 +660,7 @@ internal sealed class SessionQueueDrainer {
             var rejected = false
             var atReservation = DrainStop.None
             let start = await queue.TryStartFifoItemAsync(token, candidate -> {
+                if candidate.Notification && hooks.NotificationStart == nil { return false }
                 let eligible = (!candidate.BackgroundDeferred || !HasBackground) && hooks.CanPop?.Invoke(candidate) != false
                 rejected = rejected || !eligible
                 return eligible
@@ -716,7 +717,7 @@ internal sealed class SessionQueueDrainer {
                                         setup CancellationToken) Task[DrainStep] {
         var run = true
         let notification = hooks.NotificationStart
-        if notification != nil && hooks.IsNotification?.Invoke(work) == true {
+        if notification != nil && (work.Notification || hooks.IsNotification?.Invoke(work) == true) {
             run = await notification(work, token).ConfigureAwait(false)
         }
         var step DrainStep = DrainStep.Continue()
@@ -906,6 +907,7 @@ internal sealed class SessionQueueDrainer {
                 return false
             }
             if !epochs.TryFinalize(epoch) || !epochs.TryClaim(epoch) || !commit() { return false }
+            if hooks.NotificationStart == nil { queue.SettleParkedNotificationWaits(reservedUntil?.Task) }
             idleOwed = false
             aborted = false
             state = SessionProcessingState.Idle

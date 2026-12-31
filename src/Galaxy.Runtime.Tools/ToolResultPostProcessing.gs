@@ -304,6 +304,7 @@ public sealed class ToolResultPostProcessing(turnId string, callId string?, mode
 
 internal shared class ToolPhaseProjection {
     private const InlineBinaryLimit int32 = 10 * 1024 * 1024
+    private const InlinePdfLimit int32 = 32 * 1024 * 1024
 
     internal func Complete(execution ToolExecutionEnvelope, model string?, interactionId string?,
                            turnId string, occurrence string?, references IReadOnlyList[string]?,
@@ -460,7 +461,11 @@ internal shared class ToolPhaseProjection {
                 inline = true
                 url.AsSpan(url.IndexOf(',') + 1)
             } else { (Text(entry, "data") ?? "").AsSpan() }
-            if data.Length > InlineBinaryLimit && Base64.IsValid(data, out let size) && size > InlineBinaryLimit {
+            let limit = if Text(entry, "type") == "resource" &&
+                string.Equals(Text(entry, "mimeType"), "application/pdf", StringComparison.OrdinalIgnoreCase) {
+                InlinePdfLimit
+            } else { InlineBinaryLimit }
+            if data.Length > limit && Base64.IsValid(data, out let size) && size > limit {
                 WriteOmission(writer, entry, size, "too_large", omitUrl: inline)
             } else { entry.WriteTo(writer) }
         }

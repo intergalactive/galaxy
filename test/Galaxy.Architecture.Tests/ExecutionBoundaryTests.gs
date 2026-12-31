@@ -103,6 +103,7 @@ public class ExecutionBoundaryTests {
                 call.FullKey().Contains("(String")
             case "System.IO.MemoryMappedFiles.MemoryMappedFile": name == "CreateFromFile"
             case "System.IO.Compression.ZipFile" or "System.IO.Compression.ZipFileExtensions": true
+            case "UglyToad.PdfPig.PdfDocument": name == "Open" && call.FullKey().Contains("(String")
             case "System.Security.Cryptography.X509Certificates.X509Certificate2Collection" or
                 "System.Security.Cryptography.X509Certificates.X509Certificate2": name.EndsWith("FromPemFile")
             case "Galaxy.Base.Processes.ProcessContainment": name is "StartAsync" or "RunSupervisorAsync"
@@ -155,6 +156,10 @@ public class ExecutionBoundaryTests {
 
     private func Allowed(assembly string, owner string, method string, call CallTarget) bool {
         if assembly == "Galaxy.Runtime.Core" {
+            if owner == "Galaxy.Runtime.Core.ViewTool" && method == "Log" {
+                return (call.DeclaringType == "Galaxy.Base.IO.UnifiedDiff" && call.MethodName == "Create") ||
+                    (call.DeclaringType == "Galaxy.Base.IO.UnifiedDiffResult" && call.MethodName == "get_Patch")
+            }
             if call.DeclaringType == "Galaxy.Runtime.Core.ContainmentHelper" && call.MethodName == "Resolve" {
                 return owner == "Galaxy.Runtime.Core.EmbeddedHostStart"
             }
@@ -252,6 +257,7 @@ public class ExecutionBoundaryTests {
             return owner == call.DeclaringType || (owner == "Galaxy.Base.Processes.UnixTree" &&
                 ((method == "Start" && (call.MethodName is "ReadText" or "ReadThreadChildren")) ||
                  (method == "LinuxChildren" && (call.MethodName is "ReadTaskDirectories" or "ReadThreadChildren")) ||
+                 (method == "ScanLinuxParents" && call.MethodName == "ReadTaskDirectories") ||
                  (method == "TryReadLinuxIdentity" && call.MethodName == "ReadText")))
         }
         let nativeLauncher = switch call.DeclaringType {

@@ -47,6 +47,12 @@ internal shared class ModelVisibleTags {
     // A literal value in the command line of user_shell_command_output, not a tag.
     internal const UnknownCommand string = "<unknown>"
     internal const OmittedMarker string = "[<mime> omitted: …]"
+    internal const ShellCommandPrefix string = "<command"
+    internal const ShellExitPrefix string = "<shellId:"
+    internal const NoShellSessions string = "<no active shell sessions>"
+    internal const NoCurrentShellCommand string = "<no current command>"
+    internal const ViewTruncationPrefix string = "[Output truncated."
+    internal const ViewPagePrefix string = "[page"
 
     internal let Tags []string = []string{
         Attachment, AgentInstructions, CodeChangeInstructions, CurrentDatetime, EnvironmentContext,
@@ -59,7 +65,8 @@ internal shared class ModelVisibleTags {
 
     // Index forms of the markers and literal values, as they appear in the 18 §12 tables.
     internal let Markers []string = []string{
-        PlanMarker, CommandLabel, OutputLabel, FileLabel, UnknownCommand, OmittedMarker
+        PlanMarker, CommandLabel, OutputLabel, FileLabel, UnknownCommand, OmittedMarker,
+        ShellCommandPrefix, ShellExitPrefix, NoShellSessions, NoCurrentShellCommand, ViewTruncationPrefix, ViewPagePrefix
     }
 
     // Markers a replayed user message drops by their own matching rule (19 §2). Blocks nested in a
@@ -82,4 +89,13 @@ internal shared class ModelVisibleTags {
     internal func Block(tag string, content string) string -> Open(tag) + "\n" + content + "\n" + Close(tag)
 
     internal func Omitted(mime string, detail string) string -> "[" + mime + " omitted: " + detail + "]"
+
+    internal func ShellCommandMarker(detail string) string -> ShellCommandPrefix + " " + detail + ">"
+
+    internal func ShellExitMarker(detail string) string -> ShellExitPrefix + " " + detail + ">"
+
+    internal func ViewTruncation(detail string) string -> ViewTruncationPrefix + " " + detail + "]"
+
+    internal func ViewPage(detail string, empty bool) string ->
+        ViewPagePrefix + " " + detail + (if empty { ": no extractable text]" } else { "]" })
 }

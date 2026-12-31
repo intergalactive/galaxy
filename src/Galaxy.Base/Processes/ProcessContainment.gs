@@ -54,26 +54,28 @@ public class ProcessContainment : IAsyncDisposable {
         }
     }
 
-    public async func TerminateAsync(gracePeriod TimeSpan) Task {
+    public func TerminateAsync(gracePeriod TimeSpan) Task -> TerminateAsync(gracePeriod, TimeProvider.System)
+
+    internal async func TerminateAsync(gracePeriod TimeSpan, clock TimeProvider) Task {
         ValidateGracePeriod(gracePeriod)
         if drainConfirmed {
             return
         }
         if gracePeriod > TimeSpan.Zero && !OperatingSystem.IsWindows() {
-            if await DrainPhaseAsync(false, gracePeriod) == nil {
+            if await DrainPhaseAsync(false, gracePeriod, clock) == nil {
                 drainConfirmed = true
                 return
             }
         }
-        if let unresolved = await DrainPhaseAsync(true, TimeSpan.FromSeconds(5)) {
+        if let unresolved = await DrainPhaseAsync(true, TimeSpan.FromSeconds(5), clock) {
             throw TimeoutException("Could not confirm process containment cleanup. $unresolved")
         }
         drainConfirmed = true
     }
 
-    private func DrainPhaseAsync(hard bool, duration TimeSpan) Task[string?] {
-        let deadline = CancellationTokenSource(duration)
-        return EndDrainPhaseAsync(DrainTreeAsync(hard, deadline.Token), deadline)
+    private func DrainPhaseAsync(hard bool, duration TimeSpan, clock TimeProvider) Task[string?] {
+        let deadline = CancellationTokenSource(duration, clock)
+        return EndDrainPhaseAsync(DrainTreeAsync(hard, deadline.Token, clock), deadline)
     }
 
     private async func EndDrainPhaseAsync(drain Task[string?], deadline CancellationTokenSource) Task[string?] {
@@ -81,7 +83,7 @@ public class ProcessContainment : IAsyncDisposable {
         return await drain
     }
 
-    private async func DrainTreeAsync(hard bool, token CancellationToken) Task[string?] {
+    private async func DrainTreeAsync(hard bool, token CancellationToken, clock TimeProvider) Task[string?] {
         var unresolved string? = "In-scope processes (root PID $RootPid) not observable."
         var signal = true
         for !token.IsCancellationRequested {
@@ -93,7 +95,8 @@ public class ProcessContainment : IAsyncDisposable {
                 return nil
             }
             signal = hard
-            await Task.Delay(10)
+            try { await Task.Delay(TimeSpan.FromMilliseconds(10), clock, token) }
+            catch (OperationCanceledException) when token.IsCancellationRequested { break }
         }
         return unresolved
     }

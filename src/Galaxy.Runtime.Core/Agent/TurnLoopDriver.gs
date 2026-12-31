@@ -849,7 +849,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
             async (_, receipt) -> {
                 let emission = EventEmission("tool.execution_complete", receipt, AgentId: context.Origin?.AgentId)
                 let _ = await writer.EmitAsync(emission).ConfigureAwait(false)
-            })
+            }) with { Interrupted = (calls, elapsed) -> TurnToolFeedback.RecordInterruptionAsync(calls, elapsed, context, writer) }
         let output = largeOutput?.Invoke(context)
         let execution = toolPhase!!.RunAsync(if output == nil { batch } else { batch with { Output = output } }, token)
         let outcome = await execution.ConfigureAwait(false)
@@ -929,9 +929,11 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 }
             }
             let metadata = descriptor?.Definition ?? default(JsonElement)
+            let arguments = ProjectionField.Member(request, "arguments")
+            let intention = if descriptor?.Source == SessionToolSource.Builtin { ShellTools.Intention(name, arguments) } else { nil }
             let start = ToolExecutionStartEventBuilder(id, name)
                 .WithTurnId(context.TurnId).WithModel(model)
-                .WithToolTitle(ProjectionField.Text(request, "toolTitle") ?? ProjectionField.Text(metadata, "title"))
+                .WithToolTitle(ProjectionField.Text(request, "toolTitle") ?? intention ?? ProjectionField.Text(metadata, "title"))
                 .WithReadOnly(ProjectionField.Flag(metadata, "readOnly") ??
                     ProjectionField.Flag(ProjectionField.Member(metadata, "annotations"), "readOnlyHint"))
                 .WithMcpServerName(ProjectionField.Text(request, "mcpServerName") ?? descriptor?.Server)
@@ -940,7 +942,6 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                 .WithMcpTransport(ProjectionField.Text(metadata, "mcpTransport"))
                 .WithMcpConfigSource(ProjectionField.Text(metadata, "mcpConfigSource"))
                 .WithDisplayVerbatim(ProjectionField.Flag(ProjectionField.Member(metadata, "_meta"), "com.github/displayVerbatim"))
-            let arguments = ProjectionField.Member(request, "arguments")
             if arguments.ValueKind != JsonValueKind.Undefined { start.WithArguments(arguments) }
             if name is ("bash" or "powershell" or "write_bash" or "write_powershell") {
                 if let hints = work.ShellStartHints?.Invoke(context, request) { start.WithShellToolInfo(hints) }

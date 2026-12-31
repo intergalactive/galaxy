@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import System
+import System.Runtime.InteropServices
 import System.Text.Json
 
 internal shared class OpaqueJsonEquality {
@@ -9,7 +10,7 @@ internal shared class OpaqueJsonEquality {
     internal func Same(left JsonElement, right JsonElement) bool {
         if left.ValueKind != right.ValueKind { return false }
         if left.ValueKind == JsonValueKind.Undefined { return true }
-        if left.GetRawText() == right.GetRawText() { return true }
+        if JsonMarshal.GetRawUtf8Value(left).SequenceEqual(JsonMarshal.GetRawUtf8Value(right)) { return true }
         try { return JsonElement.DeepEquals(left, right) }
         catch (InvalidOperationException) { return false }
     }

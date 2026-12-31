@@ -951,7 +951,7 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(28, branches.Count)
+        Assert.Equal(29, branches.Count)
         Assert.Equal("stable", branches["abort"].GetProperty("stability").GetString())
         for tag in []string{"tool.execution_progress", "tool.shell_output", "external_tool.completed", "session.tools_updated", "model.log"} {
             Assert.True(SessionEventPersistence.IsAlwaysEphemeral(tag))
@@ -971,10 +971,13 @@ public class SessionEventUnionTests {
 
         for tag in []string{"session.idle", "assistant.idle", "assistant.usage", "assistant.intent", "pending_messages.modified",
                            "assistant.message_start", "assistant.message_delta", "assistant.reasoning_delta",
-                           "assistant.tool_call_delta", "assistant.streaming_delta", "session.tools_updated"} {
+                           "assistant.tool_call_delta", "assistant.streaming_delta", "session.tools_updated",
+                           "session.background_tasks_changed"} {
             let branch = branches[tag]
             Assert.Equal(if tag is ("assistant.intent" or "pending_messages.modified" or "assistant.tool_call_delta" or
-                "assistant.streaming_delta" or "session.tools_updated") { "experimental" } else { "stable" },
+                "assistant.streaming_delta" or "session.tools_updated" or "session.background_tasks_changed") {
+                "experimental"
+            } else { "stable" },
                 branch.GetProperty("stability").GetString())
             Assert.Contains("ephemeral", branch.GetProperty("required").EnumerateArray().Select(e -> e.GetString()!!))
             Assert.Equal(JsonValueKind.True, branch.GetProperty("properties").GetProperty("ephemeral").GetProperty("const").ValueKind)
@@ -989,6 +992,16 @@ public class SessionEventUnionTests {
             BuildOptions{SchemaRegistry: SchemaRegistry()})
         Assert.True(payloadSchema.Evaluate(payload).IsValid)
         Assert.False(payloadSchema.Evaluate(JsonElement.Parse("{\"unexpected\":true}")).IsValid)
+
+        let background = SessionBackgroundTasksChangedEventBuilder()
+        Assert.True(background.IsAlwaysEphemeral)
+        let backgroundPayload = background.BuildRawData()
+        Assert.Equal(0, backgroundPayload.GetPropertyCount())
+        let backgroundRef = branches[background.EventType].GetProperty("properties").GetProperty("data").GetProperty("$$ref").GetString()!!
+        let backgroundSchema = JsonSchema.FromText(definitions.GetProperty(backgroundRef.Split('/')[2]).GetRawText(),
+            BuildOptions{SchemaRegistry: SchemaRegistry()})
+        Assert.True(backgroundSchema.Evaluate(backgroundPayload).IsValid)
+        Assert.False(backgroundSchema.Evaluate(JsonElement.Parse("{\"unexpected\":true}")).IsValid)
 
         for tag in []string{"session.run_settled", "session.holder_registered"} {
             let branch = branches[tag]

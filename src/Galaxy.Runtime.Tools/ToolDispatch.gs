@@ -52,6 +52,13 @@ internal class ToolDispatch {
     internal func Metadata(name string) ToolMetadataEntry? ->
         if entries.TryGetValue(name, out let entry) { entry } else { nil }
 
+    internal func OwnsAbortCleanup(name string?) bool {
+        if name == nil { return false }
+        let route = Route(name, Metadata(name))
+        return route == ToolDispatchRoute.External ||
+            (route == ToolDispatchRoute.Shell && name is ("bash" or "powershell"))
+    }
+
     internal func SearchAlias(name string) string? {
         if !known || seen.Contains(name) || name is not ("rg" or "grep") { return nil }
         let alternative = if name == "rg" { "grep" } else { "rg" }

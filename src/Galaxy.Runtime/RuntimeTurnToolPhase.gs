@@ -115,7 +115,11 @@ internal sealed class RuntimeTurnToolPhase(clock TimeProvider) : ITurnToolPhase 
                 }
                 return nil
             })
-        let pending = sequencer.InvokeAsync(phase, SessionToolInvoker(HostOwnsEffects(), TurnOutputProcessor.Adapt(batch.Output)), HostBackend(batch, clock), token, callbacks)
+        let report Func[IReadOnlyList[ToolCall], int64, Task]? = if let interrupted = batch.Interrupted {
+            (calls, elapsed) -> interrupted(calls.Select(call -> identities[call]).ToArray(), elapsed)
+        } else { nil }
+        let pending = sequencer.InvokeAsync(phase, SessionToolInvoker(HostOwnsEffects(), TurnOutputProcessor.Adapt(batch.Output)),
+            HostBackend(batch, clock), token, callbacks, interrupted: report)
         let outcome = await pending.ConfigureAwait(false)
         let messages = List[TurnToolInjection]()
         for execution in outcome.Executions {

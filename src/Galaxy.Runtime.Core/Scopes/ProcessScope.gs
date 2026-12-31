@@ -125,6 +125,7 @@ public class ProcessScope {
             FeatureFlagRpc.Register(registry)
             ModelQueries.Register(registry)
             ExternalToolRpc.Register(registry)
+            ViewPermission.Register(registry)
             ReplayFinishRpc.Register(registry, launch)
         }
         for route in routes {
@@ -285,8 +286,10 @@ public class ProcessScope {
         }
 
     @ProcessGlobalMutator
-    internal func TcpConnectionOpenTracked(serverId uint32, sink IOutboundFrameSink, framing FramingKind, inputEnded Action) uint32 ->
-        OpenManagedConnection(serverId, ConnectionTransport.Tcp, framing, true, inputEnded, nil, nil, sink, nil)
+    internal func TcpConnectionOpenTracked(serverId uint32, sink IOutboundFrameSink, framing FramingKind,
+                                           inputEnded Action, finalFrameLost Action?) uint32 ->
+        OpenManagedConnection(serverId, ConnectionTransport.Tcp, framing, true, inputEnded, nil, nil, sink, nil,
+            finalFrameLost)
 
     private func OpenManagedConnection(serverId uint32, transport ConnectionTransport, framing FramingKind, tracked bool,
                                        inputEnded Action?, completed Action?, deliver Action[ReadOnlyMemory[uint8]]?,

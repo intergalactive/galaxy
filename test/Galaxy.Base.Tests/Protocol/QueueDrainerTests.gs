@@ -46,6 +46,7 @@ public class QueueDrainerTests {
         internal let Queue SessionQueue
         internal let StateLock RecursiveReadWriteLock
         internal let Drainer SessionQueueDrainer
+        internal let Admission SessionSendAdmission
         internal let Tasks OwnedTaskScope
         internal let Faults List[Exception] = List[Exception]()
         internal var Current bool = true
@@ -55,13 +56,15 @@ public class QueueDrainerTests {
                       lockClock TimeProvider? = nil, stamp Func[EventEmission, JsonElement]? = nil,
                       flushDetached Func[CancellationToken, Task]? = nil, pauseClock TimeProvider? = nil) {
             let clock = ManualTimeProvider()
+            let key = RegistryKey.Issue("drainer")
             StateLock = RecursiveReadWriteLock.CreateSessionLock(lockClock ?? clock)
-            Events = SessionEventCore(RegistryKey.Issue("drainer"), StateLock, clock, () -> Current, stamp: stamp)
+            Events = SessionEventCore(key, StateLock, clock, () -> Current, stamp: stamp)
             Queue = SessionQueue(Events, StateLock)
             Tasks = OwnedTaskScope(clock)
             Drainer = SessionQueueDrainer(Queue, Events, Tasks, () -> Current, () -> TurnActive,
                 () -> "interactive", flushDetached ?? ((_ CancellationToken) -> Task.CompletedTask), Faults.Add, flush, setup,
                 clock: pauseClock)
+            Admission = SessionSendAdmission(key, Queue, Drainer, () -> Current, () -> SessionMode.Interactive, clock)
         }
 
         public async func DisposeAsync() ValueTask {
@@ -1021,34 +1024,66 @@ public class QueueDrainerTests {
     }
 
     @Fact
-    public async func LateSteeringStartsTheNextRunBeforeOlderQueuedItems() Task {
+    public async func LateSteeringSalvagesUsersBeforeAndNotificationsBehindOlderQueuedItems() Task {
         await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
         let seen = List[string]()
         let queued = Gate()
-        let done = Gate()
+        let started = Gate()
+        let _ = await fixture.Queue.EnqueueMessageAsync(Send("first"))
+        let _ = await fixture.Queue.EnqueueMessageAsync(Send("older"))
         fixture.Drainer.Driver.SetOrThrow(CallbackDriver(async (work FifoWork, _ CancellationToken) -> {
             let item = Assert.IsType[FifoItem.Message](work.Item)
             seen.Add(item.DisplayText)
-            if item.DisplayText == "older" { done.SetResult() }
-            if item.DisplayText == "late steer" { Assert.Equal(FifoDelivery.Queued, item.Delivery) }
+            if item.DisplayText == "later" { Assert.Equal(FifoDelivery.Idle, item.Delivery) }
+            if item.DisplayText.StartsWith("late ", StringComparison.Ordinal) {
+                Assert.Equal(FifoDelivery.Queued, item.Delivery)
+            }
+            if item.DisplayText == "late priority" {
+                let pending = await fixture.Queue.SnapshotAsync()
+                Assert.Equal[string]([]string{"late one", "late two", "older", "system", "hidden"},
+                    pending.Items.Select(work -> Assert.IsType[FifoItem.Message](work.Item).DisplayText))
+            }
             if item.DisplayText == "first" {
+                started.SetResult()
                 await queued.Task.WaitAsync(timeout)
+                let system = Assert.Single((await fixture.Queue.SnapshotAsync()).Immediate)
+                let consumed = await fixture.Queue.EnqueueImmediateAsync(Send("consumed"), ImmediateClass.Visible)
+                let hidden = await fixture.Queue.EnqueueImmediateAsync(Send("hidden"), ImmediateClass.Hidden)
+                Assert.Equal(consumed.Order, Assert.Single(await fixture.Queue.TakeSteeringAsync()).Order)
+                Assert.Empty(await fixture.Queue.TakeSteeringAsync())
+                let pending = await fixture.Queue.SnapshotAsync()
+                Assert.Equal[int64]([]int64{system.Order, hidden.Order}, pending.Immediate.Select(entry -> entry.Order))
+                Assert.Equal(consumed.Order, Assert.Single(pending.InFlight).Order)
                 // The final model call has returned; this steering is not consumed by the run.
-                let _ = await fixture.Queue.EnqueueImmediateAsync(Send("late steer"), ImmediateClass.Visible)
+                let _ = await fixture.Queue.EnqueueImmediateAsync(Send("late one"), ImmediateClass.Visible)
+                let _ = await fixture.Queue.EnqueueImmediateAsync(Send("late two"), ImmediateClass.Visible)
+                let _ = await fixture.Queue.EnqueueImmediateAsync(Send("late priority"), ImmediateClass.Visible, sendNow: true)
                 let snapshot = await fixture.Queue.SnapshotAsync()
                 Assert.Equal("older", Assert.IsType[FifoItem.Message](Assert.Single(snapshot.Items).Item).DisplayText)
             }
             return DrainStep.TurnCompleted()
         }))
-        let _ = await fixture.Queue.EnqueueMessageAsync(Send("first"))
-        let _ = await fixture.Queue.EnqueueMessageAsync(Send("older"))
-        let _ = fixture.Drainer.TryDrainAsync()
+        let draining = fixture.Drainer.TryDrainAsync()
+        await started.Task.WaitAsync(timeout)
+        Assert.True(SpinWait.SpinUntil(() -> fixture.Drainer.SteeringConsumer != nil, timeout))
+        let sending = fixture.Admission.SendAsync(JsonElement.Parse(
+            "{\"prompt\":\"system\",\"source\":\"system\",\"mode\":\"immediate\",\"wait\":true}"))
+        let system = Assert.Single((await fixture.Queue.SnapshotAsync()).Immediate)
+        Assert.False(sending.IsCompleted)
         queued.SetResult()
-        await done.Task.WaitAsync(timeout)
-        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
-        Assert.Equal[string]([]string{"first", "late steer", "older"}, seen)
+        Assert.True(await draining.WaitAsync(timeout))
+        Assert.Equal(system.MessageId, await sending.WaitAsync(timeout))
+        Assert.Single(TakeEvents(feed), item -> item.Type == "session.idle")
+        Assert.False(fixture.Drainer.ReadProcessing())
+        Assert.Equal[string]([]string{"first", "late priority", "late one", "late two", "older"}, seen)
+        let _ = await fixture.Admission.SendAsync(JsonElement.Parse("{\"prompt\":\"later\",\"wait\":true}")).WaitAsync(timeout)
+        Assert.Equal("later", seen.Last())
+        Assert.Single(TakeEvents(feed), item -> item.Type == "session.idle")
         let snapshot = await fixture.Queue.SnapshotAsync()
-        Assert.Empty(snapshot.Items)
+        Assert.Equal[string]([]string{"system", "hidden"},
+            snapshot.Items.Select(work -> Assert.IsType[FifoItem.Message](work.Item).DisplayText))
+        Assert.All(snapshot.Items, work -> Assert.False(Assert.IsType[FifoItem.Message](work.Item).Visible))
         Assert.Empty(snapshot.Immediate)
         Assert.Empty(fixture.Faults)
     }

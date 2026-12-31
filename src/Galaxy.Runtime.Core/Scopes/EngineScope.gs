@@ -56,7 +56,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal prop Features IReadOnlyList[string] -> Router.Features
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
     private let completeHostLaunch bool
-    internal var OwnedStderr StderrLogSink? = nil
+    internal var HostStderr HostStderrDestination? = nil
+    internal prop OwnedStderr StderrLogSink? -> HostStderr?.Owner
     // Guarded by the process registry gate.
     internal var IsPublished bool = false
     internal let State ScopeSlots = ScopeSlots()
@@ -835,7 +836,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     private func StartLoggingClose() Task {
         try {
-            if completeHostLaunch { return Process.Logging.FlushHostLoggingAsync(OwnedStderr, Clock) }
+            if completeHostLaunch { return Process.Logging.FlushHostLoggingAsync(HostStderr, Clock) }
             return Task.CompletedTask
         } catch (error Exception) {
             return Task.FromException(error)
@@ -917,6 +918,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate {
             attempt = nil
             if closed || IsFinalizationClaimedLocked { return false }
+            HostStderr?.BeginClose()
             IsFinalizationClaimedLocked = true
             FinishShutdownPreparation()
             attempt = Shutdown.CurrentAttemptLocked

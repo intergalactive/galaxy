@@ -725,6 +725,156 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "LineAliasUsesOnlyItsTargetLineSlots"
   },
+  "S08-015": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolsTests",
+    "testMethod": "RunValidatesAndGuardsBeforeRequestingShellPermission"
+  },
+  "S08-016": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolsTests",
+    "testMethod": "InitialWaitFallsBackClampsAndRejectsNonpositive"
+  },
+  "S08-017": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "RunningHintsAreExact"
+  },
+  "S08-018": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "RunningHintsAreExact"
+  },
+  "S08-019": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "RunningHintsAreExact"
+  },
+  "S08-020": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "RunningHintsAreExact"
+  },
+  "S08-021": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "PromotionAndNotificationSuffixAreExact"
+  },
+  "S08-022": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "PromotionAndNotificationSuffixAreExact"
+  },
+  "S08-024": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "EndedStatesAreExact"
+  },
+  "S08-025": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "EndedStatesAreExact"
+  },
+  "S08-026": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "EndedStatesAreExact"
+  },
+  "S08-027": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "EndedStatesAreExact"
+  },
+  "S08-028": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "EndedStatesAreExact"
+  },
+  "S08-029": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "EndedStatesAreExact"
+  },
+  "S08-030": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "EndedStatesAreExact"
+  },
+  "S08-031": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolMarkerTests",
+    "testMethod": "EndedStatesAreExact"
+  },
+  "S08-032": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "PermissionPrecedesResolutionAndMissingResult"
+  },
+  "S08-033": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "DirectoryListsOnlyVisibleChildrenInOrdinalOrder"
+  },
+  "S08-034": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "DirectoryListsOnlyVisibleChildrenInOrdinalOrder"
+  },
+  "S08-035": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "ImagesReturnBinaryContent"
+  },
+  "S08-036": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "TextLimitsAndContextGuidanceUseCatalog"
+  },
+  "S08-037": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "TextLimitsAndContextGuidanceUseCatalog"
+  },
+  "S08-038": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "RangedTextAndTruncationGoldens"
+  },
+  "S08-039": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "RangedTextAndTruncationGoldens"
+  },
+  "S08-040": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "TextLimitsAndContextGuidanceUseCatalog"
+  },
   "S08-041": {
     "sliceId": "P03.123",
     "testAssembly": "Galaxy.Base.Tests",
@@ -808,6 +958,48 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-111": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolsTests",
+    "testMethod": "RunValidatesAndGuardsBeforeRequestingShellPermission"
+  },
+  "S08-112": {
+    "sliceId": "P03.109",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellManagerTests",
+    "testMethod": "ReadMatchesUnreadLinesAndDoesNotMatchAcknowledgedHistory"
+  },
+  "S08-118": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "PdfUsesRouteAndExtractsSelectedPages"
+  },
+  "S08-119": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "PdfUsesRouteAndExtractsSelectedPages"
+  },
+  "S08-120": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "PdfUsesRouteAndExtractsSelectedPages"
+  },
+  "S08-121": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "PdfUsesRouteAndExtractsSelectedPages"
+  },
+  "S08-122": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "PdfUsesRouteAndExtractsSelectedPages"
   },
   "S08-125": {
     "sliceId": "P03.123",
@@ -1388,14 +1580,14 @@
   "SX-021": {
     "sliceId": "P03.121",
     "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
-    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "RangedTextAndTruncationGoldens"
   },
   "SX-022": {
     "sliceId": "P03.121",
     "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
-    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+    "testType": "Galaxy.Base.Tests.Protocol.ViewToolTests",
+    "testMethod": "RangedTextAndTruncationGoldens"
   },
   "SX-023": {
     "sliceId": "P03.88",

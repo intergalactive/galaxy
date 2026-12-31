@@ -103,7 +103,7 @@ async func Main(args []string) Task[int32] {
         return await ContainmentProbe.RunOwnerAsync(args[2])
     }
     if args[0] == "socket-umask" {
-        return await CheckShortSocketsAsync(args[1])
+        return await CheckShortSocketsAsync(args[1], args[2])
     }
     if args[0] == "probe-host-setting" && OperatingSystem.IsLinux() {
         let helper = args[2]
@@ -243,22 +243,19 @@ async func Main(args []string) Task[int32] {
             persisted.GetProperty("sibling").GetProperty("label").GetRawText() != surrogate { return 11 }
         return 0
     }
-    if args[0] is "shell-tree" or "shell-tree-child" {
+    if args[0] is "shell-tree" or "shell-tree-child" or "shell-tree-grandchild" {
+        using let ignore = if OperatingSystem.IsWindows() { nil }
+                           else { PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx -> { ctx.Cancel = true }) }
         // A nonterminal shell must get EOF without the caller closing its input.
         if args[0] == "shell-tree" && await Console.In.ReadLineAsync() != nil { return 5 }
-        let start = Self()
-        start.ArgumentList.Add(if args[0] == "shell-tree" { "shell-tree-child" } else { "shell-tree-grandchild" })
-        start.ArgumentList.Add(args[1])
-        using let child = Process.Start(start) ?? throw InvalidOperationException()
-        await Task.Delay(Timeout.Infinite)
-    }
-    if args[0] == "shell-tree-grandchild" {
-        using let ready = NamedPipeClientStream(".", args[1], PipeDirection.Out,
-                                               PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
-        await ready.ConnectAsync()
-        using let writer = StreamWriter(ready)
-        await writer.WriteLineAsync(Environment.ProcessId.ToString())
-        await writer.FlushAsync()
+        // The last inherited stdout line confirms all three processes are ready.
+        Console.WriteLine(Environment.ProcessId)
+        if args[0] != "shell-tree-grandchild" {
+            let start = Self()
+            start.ArgumentList.Add(if args[0] == "shell-tree" { "shell-tree-child" } else { "shell-tree-grandchild" })
+            using let child = Process.Start(start) ?? throw InvalidOperationException()
+            await Task.Delay(Timeout.Infinite)
+        }
         await Task.Delay(Timeout.Infinite)
     }
     if args[0] == "orphan" || args[0] == "tree" {
@@ -334,26 +331,63 @@ async func Main(args []string) Task[int32] {
     return 2
 }
 
-async func CheckShortSocketsAsync(helper string) Task[int32] {
+async func CheckShortSocketsAsync(helper string, mode string) Task[int32] {
     let mask = 0x92u // 0222
+    Console.Error.WriteLine("socket-umask ($mode): setting up the fixture")
     let previous = FixtureNative.SetUmask(mask)
     try {
-        let directory = Path.GetDirectoryName(helper)!!
         let env = []KeyValuePair[string, string?]{
             KeyValuePair[string, string?]("DOTNET_ROOT", Path.GetDirectoryName(Environment.ProcessPath!!))
         }
-        using let image = ExecutableImage.Open(helper)
         let launch = ContainmentLaunch(helper, environment: env)
-        let owner = ContainmentLaunch(helper, []string{"probe-socket-owner"}, environment: env)
-        owner.BindImage(image.Identity)
-        let reply = ContainmentProbe.Run(launch, owner, image.Identity)
-        if reply != "${ProcessContainment.SupervisorArgument} ${BuildIdentity.Version}\n" { return 7 }
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
-        let driver = ContainmentLaunch(helper, []string{"normal"}, environment: env)
-        await using let child = await ProcessContainment.StartAsync(driver, launch, deadline.Token, Path.GetTempPath())
-        let socketDirectory = File.ReadAllText(Path.Combine(directory, "supervisor-socket-directory"))
-        if Directory.Exists(socketDirectory) { return 8 }
-        return if FixtureNative.SetUmask(mask) == mask { 0 } else { 9 }
+        if mode == "probe" {
+            Console.Error.WriteLine("socket-umask (probe): opening the helper image")
+            using let image = ExecutableImage.Open(helper)
+            let owner = ContainmentLaunch(helper, []string{"probe-socket-owner"}, environment: env)
+            owner.BindImage(image.Identity)
+            Console.Error.WriteLine("socket-umask (probe): connecting and waiting for the version reply")
+            // The product bounds probe connection and exchange with one 18-second deadline.
+            let reply = ContainmentProbe.Run(launch, owner, image.Identity)
+            if reply != "${ProcessContainment.SupervisorArgument} ${BuildIdentity.Version}\n" {
+                throw IOException("The probe did not return the expected version; got: ${reply ?? "<nil: deadline or owner failure>"}")
+            }
+        } else if mode == "supervisor" {
+            Console.Error.WriteLine("socket-umask (supervisor): starting and connecting the driver")
+            // Startup (10 s) and cleanup (12 s) leave cold-start headroom under the 30 s watchdog.
+            using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+            let driver = ContainmentLaunch(helper, []string{"normal"}, environment: env)
+            let child = await ProcessContainment.StartAsync(driver, launch, deadline.Token, Path.GetTempPath())
+            var unlinkFailure Exception? = nil
+            try {
+                Console.Error.WriteLine("socket-umask (supervisor): checking that the connected sockets were unlinked")
+                let directory = Path.GetDirectoryName(helper)!!
+                let socketDirectory = File.ReadAllText(Path.Combine(directory, "supervisor-socket-directory"))
+                if Directory.Exists(socketDirectory) {
+                    throw IOException("The supervisor socket directory still exists after the driver connected.")
+                }
+            } catch (error Exception) {
+                unlinkFailure = error
+                rethrow
+            } finally {
+                Console.Error.WriteLine("socket-umask (supervisor): terminating the driver and releasing the supervisor")
+                // The driver is waiting on stdin; skip the cooperative grace period.
+                try {
+                    await child.DisposeAsync(TimeSpan.Zero).AsTask().WaitAsync(TimeSpan.FromSeconds(12))
+                } catch (error Exception) when unlinkFailure != nil {
+                    Console.Error.WriteLine("socket-umask (supervisor): cleanup also failed: $error")
+                }
+            }
+        } else {
+            throw ArgumentException("Unknown socket-umask mode: $mode")
+        }
+        if FixtureNative.SetUmask(mask) != mask {
+            throw IOException("The socket operation did not preserve the restrictive umask.")
+        }
+        Console.Error.WriteLine("socket-umask ($mode): completed")
+        return 0
+    } catch (error Exception) {
+        Console.Error.WriteLine("socket-umask ($mode) failed: $error")
+        return 1
     } finally {
         let _ = FixtureNative.SetUmask(previous)
     }

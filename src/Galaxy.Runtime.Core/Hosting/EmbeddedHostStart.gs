@@ -160,7 +160,7 @@ internal shared class EmbeddedHostStart {
             completeLaunch: started -> {
                 started.PowerShellPrewarmEnabled = windows && !launch.DisablePowerShellPrewarm &&
                     (options & DisablePowerShellPrewarmOption) == 0U
-                started.OwnedStderr = logging.RegisterStderr(stderr)
+                started.HostStderr = logging.OpenHostStderr(stderr)
                 let (effective, failure, published) = logging.CommitHostLogging(requested, data, knobs, clock)
                 fileFailure = failure
                 if !published {

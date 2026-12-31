@@ -1,5 +1,6 @@
 package Galaxy.Base.Tools
 
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import System
 import System.Buffers
@@ -29,14 +30,43 @@ internal shared class BuiltinToolPlan {
     public const DefaultShellWaitSeconds int32 = 30
     // Assembly positions are independent of ToolOrder ranks.
     private let rows []BuiltinToolRow = Enum.GetValues[BuiltinToolRow]()
-    private let runBash BuiltinToolDefinition = BuiltinToolDefinition("bash", "Run a Bash command.")
-    private let runPowerShell BuiltinToolDefinition = BuiltinToolDefinition("powershell", "Run a PowerShell command.")
+    private let runSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{" +
+        "\"command\":{\"type\":\"string\"},\"description\":{\"type\":\"string\",\"maxLength\":100}," +
+        "\"shellId\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"sync\",\"async\"],\"default\":\"sync\"}," +
+        "\"detach\":{\"type\":\"boolean\",\"default\":false},\"initial_wait\":{\"type\":\"number\",\"default\":30}}," +
+        "\"required\":[\"command\",\"description\"]}")
+    private let readSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{" +
+        "\"shellId\":{\"type\":\"string\"},\"delay\":{\"type\":\"number\",\"minimum\":0}," +
+        "\"until\":{\"type\":\"string\",\"maxLength\":200}},\"required\":[\"shellId\",\"delay\"]}")
+    private let stopSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{" +
+        "\"shellId\":{\"type\":\"string\"}},\"required\":[\"shellId\"]}")
+    private let listSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{},\"required\":[]}")
+    private let runBash BuiltinToolDefinition = BuiltinToolDefinition("bash", "Run a Bash command.", InputSchema: runSchema)
+    private let runPowerShell BuiltinToolDefinition = BuiltinToolDefinition("powershell", "Run a PowerShell command.", InputSchema: runSchema)
     private let bashLifecycle []BuiltinToolDefinition = ShellLifecycle(runBash.Name)
     private let powerShellLifecycle []BuiltinToolDefinition = ShellLifecycle(runPowerShell.Name)
     private let grep BuiltinToolDefinition = BuiltinToolDefinition("grep", "Search file contents.")
     private let rg BuiltinToolDefinition = grep with { Name = "rg" }
     private let glob BuiltinToolDefinition = BuiltinToolDefinition("glob", "Find files by glob pattern.")
-    private let view BuiltinToolDefinition = BuiltinToolDefinition("view", "Read files or list directories.")
+    internal let ViewDescription string = String.Join("\n", []string{
+        "Shows files, images, and directories.",
+        "* Images return base64 and MIME type.",
+        "* Text returns file contents.",
+        "* Lists non-hidden entries one level deep.",
+        "* PDFs return documents or page-by-page text; `view_range` selects pages.",
+        "* MUST use absolute `path`. Use `view_range` above 20 KB to avoid truncation."})
+    internal let ViewInstructions string =
+        "Issue independent reads of whole files or ranges as separate `view` calls in the same response, so they run concurrently. " +
+        "Use `view_range` on the first read of a likely large file to avoid truncation."
+    private let view BuiltinToolDefinition = BuiltinToolDefinition("view", ViewDescription,
+        InputSchema: JsonElement.Parse("{\"type\":\"object\",\"properties\":{" +
+            "\"path\":{\"type\":\"string\",\"description\":\"Absolute path of an existing file or directory.\"}," +
+            "\"view_range\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"},\"minItems\":2,\"maxItems\":2," +
+            "\"description\":\"A 1-based inclusive range of lines or PDF pages; [start, -1] reads through EOF. " +
+            "Use for files over 20 KB, which otherwise truncate.\"}," +
+            "\"forceReadLargeFiles\":{\"type\":\"boolean\",\"default\":false," +
+            "\"description\":\"Defaults to false. Use only when the whole content is worth its context cost.\"}}," +
+            "\"required\":[\"path\"]}", JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth}), Instructions: ViewInstructions)
     internal let CreateDescription string = String.Join("\n", []string{
         "Creates a new file.",
         "* Writes the given content at the given path.",
@@ -222,9 +252,9 @@ internal shared class BuiltinToolPlan {
     }
 
     private func ShellLifecycle(shell string) []BuiltinToolDefinition -> []BuiltinToolDefinition{
-        BuiltinToolDefinition("read_" + shell, "Read output from a shell session."),
-        BuiltinToolDefinition("stop_" + shell, "Stop a shell session."),
-        BuiltinToolDefinition("list_" + shell, "List shell sessions.")
+        BuiltinToolDefinition("read_" + shell, "Read output from a shell session.", InputSchema: readSchema),
+        BuiltinToolDefinition("stop_" + shell, "Stop a shell session.", InputSchema: stopSchema),
+        BuiltinToolDefinition("list_" + shell, "List shell sessions.", InputSchema: listSchema)
     }
 
     private func ShellInput(shell string) BuiltinToolDefinition ->

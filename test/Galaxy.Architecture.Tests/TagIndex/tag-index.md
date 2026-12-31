@@ -1,5 +1,5 @@
-<!-- Test data for the tag-index lint: both 18 §12 tables, copied verbatim.
-     Update this copy whenever 18 §12 changes. -->
+<!-- Test data for the tag-index lint: both 18 §12 tables and the identified
+     provisional shell marker rows. Update this copy whenever 18 §12 changes. -->
 
 ## 12. Tag index
 
@@ -102,3 +102,8 @@ Section column with those rules, including the leading `[[PLAN]]` marker. A row 
 | `... <n> messages omitted ...`, `...<truncated>...` | Compaction summary message, original instructions | messages skipped; a message cut | §9.2 |
 | `Co-authored-by:`, `Galaxy-Session:` (trailer keys) | `<git_commit_trailer>` | session option `coauthor` set | §10.1 |
 | `[image omitted]` | Agent-backend conversation checkpoint | an image in the history | §11.3 |
+| `<command` (prefix) | Shell run, read, and stop results | running, matched, started, promoted, busy, or stopped | 08 §9.2.3 (provisional; intergalactive/galaxy#829) |
+| `<shellId:` (prefix) | Shell run and read results | completed or exited with error | 08 §9.2.3 (provisional; intergalactive/galaxy#829) |
+| `[Output truncated.` (prefix) | View tool result | Text or PDF output truncated | P03.121 |
+| `[page` (prefix) | View tool result | PDF text page header | P03.121 |
+| `<no active shell sessions>`, `<no current command>` | Shell list results | no shell sessions or no current command | 08 §9.2.3 (provisional; intergalactive/galaxy#829) |

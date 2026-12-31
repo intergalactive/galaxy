@@ -857,6 +857,41 @@ public class FramedJsonRpcConnectionTests {
     @Theory
     @InlineData(FramingKind.ContentLength)
     @InlineData(FramingKind.Ndjson)
+    public async func UnmatchedIdFirstErrorDoesNotAllocateTheBody(framing FramingKind) Task {
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let sink = RecordingSink(false)
+        let ids = RuntimeRequestIds()
+        let oldId = ids.Allocate()
+        Assert.True(ids.TryRemove(oldId))
+        let blobBytes = 1024 * 1024
+        let blob = String('x', blobBytes)
+        let error = FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$oldId,\"error\":\"$blob\"}")
+        using let wire = MemoryStream(Encoding.UTF8.GetBytes(error + Request(framing, 3)))
+        let input = PipeReader.Create(wire, StreamPipeReaderOptions(bufferSize: 16 * 1024, leaveOpen: true))
+        let connection = FramedJsonRpcConnection(input, framing, sink, tasks, clock, () -> {},
+            tryAcceptResponse: ids.TryAcceptResponse, mayAcceptResponse: ids.MayAcceptResponse)
+        let readerThread = System.Environment.CurrentManagedThreadId
+        var allocated = -1L
+        // The memory stream supplies chunks synchronously; stop measuring before encoding the next reply.
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        let running = connection.RunAsync(message -> {
+            Assert.Equal(readerThread, System.Environment.CurrentManagedThreadId)
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before
+            Reply(connection, message)
+        }, CancellationToken.None)
+
+        Assert.InRange(allocated, 0L, int64(blobBytes / 2))
+        using let invalid = await ReadReply(sink, framing).WaitAsync(TestLiveness.Watchdog)
+        AssertError(invalid, -32600)
+        using let next = await ReadReply(sink, framing).WaitAsync(TestLiveness.Watchdog)
+        AssertResult(next, 3)
+        await running
+    }
+
+    @Theory
+    @InlineData(FramingKind.ContentLength)
+    @InlineData(FramingKind.Ndjson)
     public async func LateMethodRefusalDoesNotChargeTentativeBytes(framing FramingKind) Task {
         let clock = ManualTimeProvider()
         using let tasks = OwnedTaskScope(clock)

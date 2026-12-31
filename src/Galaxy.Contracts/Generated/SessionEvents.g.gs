@@ -3753,6 +3753,11 @@ public partial class PendingMessagesModifiedData {
     }
 }
 
+public partial class SessionBackgroundTasksChangedData {
+    public init() {
+    }
+}
+
 public partial class AbortData {
     private var _v_Reason string
     internal var _hasReason bool
@@ -5543,6 +5548,90 @@ public partial class ModelCallFailureData {
     }
 }
 
+public partial class PermissionCompletedData {
+    private var _v_RequestId string
+    internal var _hasRequestId bool
+    @JsonPropertyName("requestId")
+    @JsonPropertyOrder(0)
+    public prop RequestId string {
+        get -> _v_RequestId
+        set {
+            _v_RequestId = value
+            _hasRequestId = true
+        }
+    }
+
+    private var _v_Result JsonElement
+    internal var _hasResult bool
+    @JsonPropertyName("result")
+    @JsonPropertyOrder(1)
+    public prop Result JsonElement {
+        get -> _v_Result
+        set {
+            _v_Result = value
+            _hasResult = true
+        }
+    }
+
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolCallId string?
+
+    public init() {
+        _v_RequestId = ""
+        _hasRequestId = false
+        _v_Result = default(JsonElement)
+        _hasResult = false
+        ToolCallId = nil
+    }
+}
+
+public partial class PermissionRequestedData {
+    private var _v_RequestId string
+    internal var _hasRequestId bool
+    @JsonPropertyName("requestId")
+    @JsonPropertyOrder(0)
+    public prop RequestId string {
+        get -> _v_RequestId
+        set {
+            _v_RequestId = value
+            _hasRequestId = true
+        }
+    }
+
+    private var _v_PermissionRequest JsonElement
+    internal var _hasPermissionRequest bool
+    @JsonPropertyName("permissionRequest")
+    @JsonPropertyOrder(1)
+    public prop PermissionRequest JsonElement {
+        get -> _v_PermissionRequest
+        set {
+            _v_PermissionRequest = value
+            _hasPermissionRequest = true
+        }
+    }
+
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolCallId string?
+
+    @JsonPropertyName("agentId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AgentId string?
+
+    public init() {
+        _v_RequestId = ""
+        _hasRequestId = false
+        _v_PermissionRequest = default(JsonElement)
+        _hasPermissionRequest = false
+        ToolCallId = nil
+        AgentId = nil
+    }
+}
+
 public partial class SessionPermissionRecoveryData {
     private var _v_EpisodeId string
     internal var _hasEpisodeId bool
@@ -6285,6 +6374,9 @@ public sealed partial class SessionEvent {
             case item is ExternalToolRequestedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ExternalToolRequestedData)
             case item is ModelCallFailureEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ModelCallFailureData)
             case item is PendingMessagesModifiedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
+            case item is PermissionCompletedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.PermissionCompletedData)
+            case item is PermissionRequestedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.PermissionRequestedData)
+            case item is SessionBackgroundTasksChangedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData)
             case item is SessionErrorEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionErrorData)
             case item is SessionHolderRegisteredEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
             case item is SessionIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionIdleData)
@@ -6343,6 +6435,9 @@ public sealed partial class SessionEvent {
             case _ is ExternalToolRequestedEvent: ExternalToolRequestedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ExternalToolRequestedData), cloned)
             case _ is ModelCallFailureEvent: ModelCallFailureEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ModelCallFailureData), cloned)
             case _ is PendingMessagesModifiedEvent: PendingMessagesModifiedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.PendingMessagesModifiedData), cloned)
+            case _ is PermissionCompletedEvent: PermissionCompletedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.PermissionCompletedData), cloned)
+            case _ is PermissionRequestedEvent: PermissionRequestedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.PermissionRequestedData), cloned)
+            case _ is SessionBackgroundTasksChangedEvent: SessionBackgroundTasksChangedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)
             case _ is SessionHolderRegisteredEvent: SessionHolderRegisteredEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionHolderRegisteredData), cloned)
             case _ is SessionIdleEvent: SessionIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionIdleData), cloned)
@@ -6531,6 +6626,36 @@ public class PendingMessagesModifiedEvent : SessionEvent {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data PendingMessagesModifiedData, rawData JsonElement) : base(envelope, "pending_messages.modified", rawData, true) {
+        Data = data
+    }
+}
+
+public class PermissionCompletedEvent : SessionEvent {
+    public let Data PermissionCompletedData
+    public init(envelope SessionEventEnvelope, data PermissionCompletedData) : base(envelope, "permission.completed", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data PermissionCompletedData, rawData JsonElement) : base(envelope, "permission.completed", rawData, true) {
+        Data = data
+    }
+}
+
+public class PermissionRequestedEvent : SessionEvent {
+    public let Data PermissionRequestedData
+    public init(envelope SessionEventEnvelope, data PermissionRequestedData) : base(envelope, "permission.requested", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data PermissionRequestedData, rawData JsonElement) : base(envelope, "permission.requested", rawData, true) {
+        Data = data
+    }
+}
+
+public class SessionBackgroundTasksChangedEvent : SessionEvent {
+    public let Data SessionBackgroundTasksChangedData
+    public init(envelope SessionEventEnvelope, data SessionBackgroundTasksChangedData) : base(envelope, "session.background_tasks_changed", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionBackgroundTasksChangedData, rawData JsonElement) : base(envelope, "session.background_tasks_changed", rawData, true) {
         Data = data
     }
 }
@@ -6743,6 +6868,9 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             case "external_tool.requested": ExternalToolRequestedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ExternalToolRequestedData), raw)
             case "model.call_failure": ModelCallFailureEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ModelCallFailureData), raw)
             case "pending_messages.modified": PendingMessagesModifiedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.PendingMessagesModifiedData), raw)
+            case "permission.completed": PermissionCompletedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.PermissionCompletedData), raw)
+            case "permission.requested": PermissionRequestedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.PermissionRequestedData), raw)
+            case "session.background_tasks_changed": SessionBackgroundTasksChangedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData), raw)
             case "session.error": SessionErrorEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionErrorData), raw)
             case "session.holder_registered": SessionHolderRegisteredEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionHolderRegisteredData), raw)
             case "session.idle": SessionIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionIdleData), raw)
@@ -6831,8 +6959,10 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(ModelMetricRequests))
 @JsonSerializable(typeof(ModelMetricUsage))
 @JsonSerializable(typeof(PendingMessagesModifiedData))
+@JsonSerializable(typeof(PermissionCompletedData))
 @JsonSerializable(typeof(PermissionRecoveryAttempt))
 @JsonSerializable(typeof(PermissionRecoveryRunState))
+@JsonSerializable(typeof(PermissionRequestedData))
 @JsonSerializable(typeof(PublicMessageAttachment))
 @JsonSerializable(typeof(ResponsesReasoning))
 @JsonSerializable(typeof(SendAttachment))
@@ -6857,6 +6987,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(SendAttachmentSelectionDataSelection))
 @JsonSerializable(typeof(SendAttachmentSelectionPosition))
 @JsonSerializable(typeof(SendAttachmentSessionReferenceData))
+@JsonSerializable(typeof(SessionBackgroundTasksChangedData))
 @JsonSerializable(typeof(SessionErrorData))
 @JsonSerializable(typeof(SessionErrorType))
 @JsonSerializable(typeof(SessionEvent))

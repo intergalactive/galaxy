@@ -18,7 +18,8 @@ public data class TurnToolBatch(Calls IReadOnlyList[TurnToolCall], Tools IReadOn
                                Validate Func[TurnToolCall, JsonElement, string?]?,
                                Invoke Func[TurnToolCall, CancellationToken, Task[TurnToolEffect]],
                                Publish Func[JsonElement, JsonElement, Task],
-                               Output ITurnToolOutputProcessor? = nil)
+                               Output ITurnToolOutputProcessor? = nil,
+                               Interrupted Func[IReadOnlyList[TurnToolCall], int64, Task]? = nil)
 
 public enum TurnToolResult { Success, Failure, Timeout, Rejected, Denied }
 

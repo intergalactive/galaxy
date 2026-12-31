@@ -199,7 +199,7 @@ method Public Galaxy.Runtime.Core.StandaloneRuntime::ObserveTcpShutdownReply(UIn
 method Public Galaxy.Runtime.Core.StandaloneRuntime::RetireTcpConnection(UInt32):Void
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ServerBeginShutdown(UInt32):Boolean
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ServerShutdownAsync(UInt32):[System.Runtime]System.Threading.Tasks.Task`1<Boolean>
-method Public Galaxy.Runtime.Core.StandaloneRuntime::TcpConnectionOpenTracked(UInt32, [Galaxy.Base]Galaxy.Base.Protocol.FramingKind, [Galaxy.Base]Galaxy.Base.Protocol.IOutboundFrameSink, [System.Runtime]System.Action):UInt32
+method Public Galaxy.Runtime.Core.StandaloneRuntime::TcpConnectionOpenTracked(UInt32, [Galaxy.Base]Galaxy.Base.Protocol.FramingKind, [Galaxy.Base]Galaxy.Base.Protocol.IOutboundFrameSink, [System.Runtime]System.Action, [System.Runtime]System.Action):UInt32
 method Public Galaxy.Runtime.Core.StandaloneRuntime::get_HasConnectionToken():Boolean
 method Public Galaxy.Runtime.Core.WorkspaceStat::.ctor(Galaxy.Runtime.Core.WorkspaceEntryKind, [System.Runtime]System.Nullable`1<Int64>, [System.Runtime]System.DateTimeOffset):Void
 method Public Galaxy.Runtime.Core.WorkspaceStat::.ctor(Galaxy.Runtime.Core.WorkspaceEntryKind, [System.Runtime]System.Nullable`1<Int64>, [System.Runtime]System.DateTimeOffset, [System.Runtime]System.Nullable`1<Int32>):Void

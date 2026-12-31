@@ -158,6 +158,8 @@ internal shared class EmbeddedHostStart {
             prepared: settings, connectionToken: connectionToken, captureProviderProxy: captureProviderProxy, startupProxy: startupProxy,
             knobs: knobs, executionLaunchers: executionLaunchers, runtimeModulePath: runtimeModulePath,
             completeLaunch: started -> {
+                started.PowerShellPrewarmEnabled = windows && !launch.DisablePowerShellPrewarm &&
+                    (options & DisablePowerShellPrewarmOption) == 0U
                 started.OwnedStderr = logging.RegisterStderr(stderr)
                 let (effective, failure, published) = logging.CommitHostLogging(requested, data, knobs, clock)
                 fileFailure = failure
@@ -196,9 +198,7 @@ internal shared class EmbeddedHostStart {
                 "Proxy environment: HTTP_PROXY=$http HTTPS_PROXY=$https NO_PROXY=$bypass GALAXY_SYSTEM_PROXY=$discovery",
                 engine: engine)
         }
-        if windows && !launch.DisablePowerShellPrewarm && (options & DisablePowerShellPrewarmOption) == 0U {
-            engine.StartPowerShellPrewarm()
-        }
+        if !standalone { engine.StartPowerShellPrewarm() }
         return engine.ServerId
     }
 

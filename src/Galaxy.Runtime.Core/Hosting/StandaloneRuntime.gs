@@ -47,6 +47,10 @@ public sealed class StandaloneRuntime {
 
     public prop HasConnectionToken bool -> connectionToken != nil
 
+    public func NotifyTcpReady(serverId uint32) {
+        process.FindServer(serverId)?.StartPowerShellPrewarm()
+    }
+
     public func ObserveTcpShutdownReply(serverId uint32, replyFlushed Action[int64]) {
         process.FindServer(serverId)!!.Shutdown.ObserveStandaloneReply(replyFlushed)
     }

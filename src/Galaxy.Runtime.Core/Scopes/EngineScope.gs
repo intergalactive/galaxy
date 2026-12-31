@@ -201,7 +201,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         private var work OwnedTaskHandle? = nil
 
         internal func Start(run Func[CancellationToken, Task]) {
-            work = owner.Spawn(run)
+            work = HostEventWorkers.Start(() -> owner.Spawn(run))
         }
 
         internal func RequestShutdown() {
@@ -215,8 +215,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     private var powerShellPrewarm PowerShellWarmup? = nil
+    internal prop PowerShellPrewarmEnabled bool
 
     internal func StartPowerShellPrewarm() {
+        if !PowerShellPrewarmEnabled { return }
         lock SessionGate {
             if IsFinalizationClaimedLocked || powerShellPrewarm != nil { return }
             let owner = CreateOwnedTaskScope()

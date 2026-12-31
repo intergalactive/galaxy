@@ -68,6 +68,11 @@ execution.
   runtime base directory and the same restricted `PATH` and `SystemRoot`
   environment as local launch verification. Startup does not wait for or
   require success; shutdown cancels and joins the server's prewarm.
+  The standalone host starts prewarm only after publishing TCP readiness
+  or flushing a successful stdio `connect` reply. A failed TCP bind
+  therefore never has to drain a probe before reporting startup failure.
+  On Windows the supervisor inherits no handles, and the probe child
+  inherits only NUL stdin and its dedicated stdout and stderr pipes.
   `--no-eager-powershell-resolution` and host-options bit 1 (value 2)
   independently disable the prewarm, not launch verification.
 - S08-181 through S08-184 catalog invalid shell options, busy shells,

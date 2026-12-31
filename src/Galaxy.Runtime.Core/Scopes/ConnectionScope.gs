@@ -533,7 +533,9 @@ internal class ConnectionScope : IDisposable {
         request.Settle()
         lock Engine.SessionGate {
             RemoveInboundLocked(id, request)
-            let queued = output.TryEnqueueReply(body, retained, notifications, onFlushed)
+            let afterFlush Action? = if handshakeClient != nil && Transport == ConnectionTransport.Stdio &&
+                Engine.PowerShellPrewarmEnabled { Engine.StartPowerShellPrewarm } else { onFlushed }
+            let queued = output.TryEnqueueReply(body, retained, notifications, afterFlush)
             if queued && handshakeClient != nil && closeReason == nil {
                 RecordClient(handshakeClient.ClientInfo, handshakeClient.SupportsClientTasks, handshakeClient.Experimental,
                     handshakeClient.Purpose, handshakeClient.SupportedTaskKinds)

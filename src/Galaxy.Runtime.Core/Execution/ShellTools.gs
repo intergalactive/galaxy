@@ -172,7 +172,7 @@ internal sealed class ShellTools(manager ShellManager, cwd Func[string?], clock 
             let baseline = BuiltinToolPlan.DefaultShellWaitSeconds
             if value.ValueKind == JsonValueKind.Undefined { return (baseline, nil) }
             if value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out let seconds) || !Double.IsFinite(seconds) {
-                return (0, "Invalid shell option: initial_wait.")
+                return (0, ShellOptions.InvalidMessage("initial_wait"))
             }
             if seconds <= 0 {
                 return (0, InterfaceStrings.Format(StringKeys.S08_016,
@@ -210,7 +210,7 @@ internal sealed class ShellTools(manager ShellManager, cwd Func[string?], clock 
             }
         }
 
-        private func Invalid(option string) TurnToolEffect -> Failure("Invalid shell option: $option.", "invalid_input")
+        private func Invalid(option string) TurnToolEffect -> Failure(ShellOptions.InvalidMessage(option), "invalid_input")
 
         private func Failure(text string, category string, id string? = nil) TurnToolEffect {
             Tag("galaxy.shell.error_category", category)

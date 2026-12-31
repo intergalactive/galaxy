@@ -25,6 +25,7 @@ internal class ProcessLogging {
     private let startGate object = Object()
     private let retentionGate object = Object()
     private let redaction RedactionFilter
+    private let lateStderr LateStderrAdmission
     private var stderr StderrLogSink? = nil
     private var live LiveProcessLogging = LiveProcessLogging(RuntimeLogLevels.Rank(RuntimeLogLevel.Info), nil, false)
     private var settings HostLoggingSettings? = nil
@@ -32,7 +33,10 @@ internal class ProcessLogging {
     private var captureHost int32 = 0
     private var dropped int64 = 0
 
-    internal init(redaction RedactionFilter) { this.redaction = redaction }
+    internal init(redaction RedactionFilter) {
+        this.redaction = redaction
+        lateStderr = LateStderrAdmission(Drop)
+    }
 
     internal prop DroppedCount int64 -> Interlocked.Read(in dropped)
     internal func Drop() { let _ = Interlocked.Increment(ref dropped) }
@@ -127,6 +131,9 @@ internal class ProcessLogging {
         }
     }
 
+    internal func OpenHostStderr(writer TextWriter) HostStderrDestination ->
+        HostStderrDestination(StderrDispatcher.ForWriter(writer), RegisterStderr(writer), lateStderr, Drop)
+
     internal func QueueStartDiagnostic(writer TextWriter, warning string) {
         try {
             let text = redaction.RedactRegistered(warning + Environment.NewLine)
@@ -138,18 +145,21 @@ internal class ProcessLogging {
     }
 
     internal func StopStderrAsync() Task {
+        lateStderr.Stop()
         if let sink = Volatile.Read(in stderr) { return sink.StopAsync() }
         return Task.CompletedTask
     }
 
-    internal func FlushHostLoggingAsync(ownedStderr StderrLogSink?, clock TimeProvider) Task {
+    internal func FlushHostLoggingAsync(hostStderr HostStderrDestination?, clock TimeProvider) Task {
         let currentFile = Volatile.Read(in live).File
+        let draining = hostStderr?.Retire() ?? Task.CompletedTask
+        let ownedStderr = hostStderr?.Owner
         if ownedStderr == nil {
             if currentFile == nil { return Task.CompletedTask }
             return currentFile.FlushAsync()
         }
         // A blocked caller-owned writer must not hold host shutdown indefinitely.
-        let stopping = ownedStderr.StopAsync().WaitAsync(Limits.ServerShutdownTimeout, clock)
+        let stopping = draining.WaitAsync(Limits.ServerShutdownTimeout, clock)
         let stderrCompletion = ReleaseStderrAsync(stopping, ownedStderr)
         if currentFile == nil { return stderrCompletion }
         let fileCompletion = currentFile.FlushAsync()
@@ -175,8 +185,15 @@ internal class ProcessLogging {
         }
     }
 
+    internal func WriteFencedWarning(message string, destination HostStderrDestination?, clock TimeProvider? = nil) ->
+        WriteCore(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.ServerShutdown", message, emptyFields, nil, clock, destination)
+
     internal func Write(level RuntimeLogLevel, target string, message string = "", fields JsonElement = default(JsonElement),
-                        engine EngineScope? = nil, clock TimeProvider? = nil) {
+                        engine EngineScope? = nil, clock TimeProvider? = nil) ->
+        WriteCore(level, target, message, fields, engine, clock, nil)
+
+    private func WriteCore(level RuntimeLogLevel, target string, message string, fields JsonElement,
+                          engine EngineScope?, clock TimeProvider?, fencedHost HostStderrDestination?) {
         try {
             let rank = RuntimeLogLevels.Rank(level)
             let current = Volatile.Read(in live)
@@ -194,12 +211,14 @@ internal class ProcessLogging {
             let sameEngine = engine != nil && Object.ReferenceEquals(engine.Process.Logging, this)
             let bridgeCandidate = rank <= global && sameEngine && BoolField(eventFields, "session_event") == true
             let processSink = if rank <= global { Volatile.Read(in stderr) } else { nil }
-            let hostOnly = processSink == nil && !fileEnabled && !bridgeCandidate
+            let fencedSink = if rank <= global { fencedHost } else { nil }
+            let hasStderr = processSink != nil || fencedSink != nil
+            let hostOnly = !hasStderr && !fileEnabled && !bridgeCandidate
             let sessionId = TextField(eventFields, "session_id", if hostOnly { HostScalarBytes } else { Int32.MaxValue })
             let bridge = bridgeCandidate && sessionId != nil
             let host = if rank <= global && sessionId != nil && Volatile.Read(in captureHost) != 0 &&
                 sameEngine { engine!!.HostEvents } else { nil }
-            if host == nil && processSink == nil && !fileEnabled && !bridge {
+            if host == nil && !hasStderr && !fileEnabled && !bridge {
                 Drop()
                 return
             }
@@ -222,13 +241,15 @@ internal class ProcessLogging {
             let agentId = SafeText(TextField(eventFields, "agent_id"))
             if bridge && sessionEvent == true && !engine!!.TryBridgeSessionLog(sessionId!!,
                 SessionLogNotice(level, sessionMessage ?? "", agentId, sessionPersist == true)) { Drop() }
-            if processSink != nil || fileEnabled {
+            if hasStderr || fileEnabled {
                 let escaped = OneLine(safeMessage)
                 let text = if escaped == safeMessage { escaped } else { redaction.Redact(escaped) }
                 let suffix = if safeFields.GetPropertyCount() == 0 { "" } else { " " + safeFields.GetRawText() }
                 let masked = redaction.RedactRegistered("${time.ToString("O", CultureInfo.InvariantCulture)} [${categories[rank]}] $text$suffix\n")
                 let line = if masked.EndsWith('\n') { masked } else { masked + "\n" }
-                if processSink != nil && !processSink.TryOffer(line) { Drop() }
+                if let sink = fencedSink {
+                    if !sink.TryOfferFenced(line, processSink) { Drop() }
+                } else if processSink != nil && !processSink.TryOffer(line) { Drop() }
                 if fileEnabled && !fileSink!!.TryOffer(line) { Drop() }
             }
             if host != nil {

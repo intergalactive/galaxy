@@ -202,8 +202,7 @@ internal sealed class ServerShutdown {
                 cleanupFinished = true
             }
             if fenced {
-                engine.Process.Logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.ServerShutdown",
-                    "Shutdown work ended.", clock: engine.Clock)
+                engine.Process.Logging.WriteFencedWarning("Shutdown work ended.", engine.HostStderr, engine.Clock)
             }
         }
 

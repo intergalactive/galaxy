@@ -157,7 +157,7 @@ internal shared class EmbeddedHostStart {
             prepared: settings, connectionToken: connectionToken, captureProviderProxy: captureProviderProxy, startupProxy: startupProxy,
             knobs: knobs, executionLaunchers: executionLaunchers, runtimeModulePath: runtimeModulePath,
             completeLaunch: started -> {
-                started.OwnedStderr = logging.RegisterStderr(stderr)
+                started.HostStderr = logging.OpenHostStderr(stderr)
                 let (effective, failure, published) = logging.CommitHostLogging(requested, data, knobs, clock)
                 fileFailure = failure
                 if !published {

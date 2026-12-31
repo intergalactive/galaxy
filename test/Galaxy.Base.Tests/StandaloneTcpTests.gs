@@ -393,7 +393,8 @@ public class StandaloneTcpTests {
             }
             sink.Release.SetResult()
             await quiesced.Task.WaitAsync(watchdog)
-            Assert.True(writer.Completion.IsCompleted)
+            // Quiescence can be reported before the owning scope publishes task completion.
+            await writer.Completion.WaitAsync(watchdog)
             if !retireBeforeQuiescence {
                 Assert.True(managed.ContainsKey(id))
                 runtime.RetireTcpConnection(id)

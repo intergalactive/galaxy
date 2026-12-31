@@ -1,6 +1,6 @@
 # ADR-0210: Chat completion options and the local thinking-off fallback
 
-- **Status:** Accepted; interim, pending [#729](https://github.com/intergalactive/galaxy/issues/729)
+- **Status:** Accepted
 - **Date:** 2026-12-29
 - Slice: P03.129
 
@@ -34,7 +34,7 @@ first matching branch wins:
 | --- | --- | --- |
 | Local thinking-off | Effort `none` on `serverKind` `ollama` or `llama-server` | `ollama`: `reasoning_effort: "none"` (the one Chat exception for `none`). `llama-server`: `chat_template_kwargs: {enable_thinking: false}`. Then the default-sampling omission rule applies. |
 | Provider effort | The model has effort levels and a resolved effort | `reasoning_effort`. Hosted `openai` and `azure` models that require it get `temperature: 1` instead of a configured temperature. |
-| Thinking budget | The policy's `clientOptions.thinkingBudget` | `thinking_budget` |
+| Thinking budget | The selected model policy's `clientOptions.thinkingBudget` is positive and effort is not `none` | `thinking_budget`. Apply the same hosted temperature rule as for the effort branch. |
 | Default sampling | Otherwise | `temperature`, `top_p: 0.95`, and both penalties `0` |
 
 The default-sampling block is omitted on a custom OpenAI-compatible provider
@@ -43,7 +43,15 @@ configured temperature is still sent. A custom provider is an `openai`-type
 provider whose base URL host is not `api.openai.com`, a `local_model`
 provider, or a local server. An explicitly configured temperature is
 `service.agent.temperature`, or a numeric `temperature` already present on
-the canonical body. Its raw number text is preserved.
+the canonical body. The canonical value takes precedence, including zero,
+unless the hosted temperature rule applies. Neither the effort nor budget
+branch injects an omitted temperature.
+
+An explicit `none` suppresses an inherited thinking budget even on a model
+with no effort levels. Check the original request before effort resolution
+loses that distinction; an absent effort may still inherit the budget.
+Do not invent `reasoning_effort` or another unsupported control; the
+supported local thinking-off controls retain their existing fallback.
 
 ## Thinking-off fallback
 
@@ -74,9 +82,9 @@ therefore has no `effort` after the `think: false` fallback.
 (scheme, host, port and path, without a trailing slash). Spec 06 §5.5 says
 the rejection is remembered "so later calls to that server send
 `think: false`", which ties the memo to a server rather than to a provider
-name. With this key, two provider entries that point at the same server share
-what was learned. The server kind keeps unrelated control families apart.
-A different port, which is a different server, still tries the first control.
+name, model, or session. Credentials and query parameters are excluded.
+Equivalent base URLs share what was learned for each control. A different
+server kind, port, or path prefix starts without that rejection.
 
 ## Effective sampling
 
@@ -98,8 +106,11 @@ The resolved effort includes the client default. For example, a hosted
 model reports what the P03.41 mapper sends, such as `temperature: 1` with
 adaptive thinking.
 
-The session's `reasoningEffort` now reaches root turns. Subagent turns keep
-their own resolution.
+The session's `reasoningEffort` supplies root turns. Subagent turns and
+auxiliary calls keep their own resolution and per-call overrides. On warm
+resume, a supplied seed (including zero) replaces the live seed; omission
+retains it. The descriptor echoes the effective seed, which is sent only
+on supported wires.
 
 ## Scope
 
@@ -110,24 +121,6 @@ their own resolution.
   thinking after thinking-off was sent, arrives with P08.39 (local-server
   checks), together with its test.
 - `service.agent.temperature` is applied only on the Chat route.
-
-## Open question
-
-The following choices are interim until
-[#729](https://github.com/intergalactive/galaxy/issues/729) is resolved:
-
-1. `temperature: 1` is sent only on hosted `openai` and `azure` models that
-   require it, and only when a temperature is configured.
-2. A numeric `temperature` already on the canonical body counts as explicitly
-   configured.
-3. The session `reasoningEffort` reaches root turns; subagent turns keep their
-   own resolution.
-4. A warm resume accepts and replaces `samplingSeed`.
-5. Responses and Gemini routes omit `effectiveSampling` until their slices.
-6. The thinking budget comes from the policy's `clientOptions.thinkingBudget`.
-7. On a model with no effort levels, effort `none` resolves to no effort, so
-   its thinking budget still applies.
-8. `service.agent.temperature` is applied only on the Chat route.
 
 ## Consequences
 

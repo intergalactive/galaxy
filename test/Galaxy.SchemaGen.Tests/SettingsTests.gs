@@ -321,21 +321,46 @@ public class SettingsTests {
         Assert.Equal("{\"\\ud800\":1}", opaque.GetRawText())
     }
 
-    @OsTheory(TestOs.Windows, "Windows UNC paths require both a server and a share.")
+    @Theory
+    @InlineData("C:\\provider.exe", true)
+    @InlineData("C:provider.exe", false)
     @InlineData("//server/share/provider.exe", true)
     @InlineData("//server", false)
     @InlineData("//server/", false)
     @InlineData("\\\\server\\share\\provider.exe", true)
     @InlineData("\\\\server", false)
     @InlineData("\\\\server\\", false)
+    @InlineData("\\\\?\\C:\\provider.exe", true)
+    @InlineData("\\\\?\\C:provider.exe", false)
+    @InlineData("\\\\?\\C:/provider.exe", false)
+    @InlineData("\\\\?\\Volume{guid}\\provider.exe", false)
     @InlineData("\\\\?\\UNC\\server\\share\\provider.exe", true)
+    @InlineData("\\\\?\\UNC/server/share/x", false)
     @InlineData("\\\\?\\UNC\\server\\", false)
-    public func WindowsHeadersProviderRequiresACompleteUncPath(path string, accepted bool) {
+    @InlineData("\\\\?\\UNC\\\\share\\provider.exe", false)
+    @InlineData("\\\\?\\UNC\\server\\\\provider.exe", false)
+    @InlineData("\\\\./C:/provider.exe", true)
+    @InlineData("//?/C:/provider.exe", true)
+    @InlineData("\\\\.\\pipe\\provider", false)
+    @InlineData("\\??\\C:\\provider.exe", true)
+    @InlineData("\\??\\C:provider.exe", false)
+    @InlineData("\\??\\C:/provider.exe", false)
+    @InlineData("\\??\\unc\\server\\share\\provider.exe", true)
+    @InlineData("\\??\\UNC\\server", false)
+    @InlineData("C:\\provider\0.exe", false)
+    public func WindowsHeadersProviderPathForms(path string, accepted bool) {
+        Assert.Equal(accepted, SettingLeaf.IsAbsoluteWindowsPath(path))
+
         let encoded = JsonEncodedText.Encode(path).ToString()
         let input = JsonElement.Parse("{\"telemetry\":{\"headersProvider\":{\"path\":\"$encoded\"}}}")
+        let acceptedOnUnix = path.StartsWith('/')
+        let schema = ParseSchema(File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "schemas", SettingsArtifacts.SchemaFile)))
+        Assert.Equal(accepted || acceptedOnUnix, schema.Evaluate(input).IsValid)
+
+        let acceptedOnHost = if OperatingSystem.IsWindows() { accepted } else { acceptedOnUnix }
         let loaded = SettingsProjection("", SettingsRegistry.Product, ConfigurationSource.User).ReadObject(input)
-        Assert.Equal(accepted, loaded.Get("telemetry")!!.TryGetProperty("headersProvider", out _))
-        if accepted { Assert.Empty(loaded.Problems) }
+        Assert.Equal(acceptedOnHost, loaded.Get("telemetry")!!.TryGetProperty("headersProvider", out _))
+        if acceptedOnHost { Assert.Empty(loaded.Problems) }
         else { Assert.Equal(ConfigurationProblemCodes.InvalidValue, Assert.Single(loaded.Problems).Code) }
     }
 

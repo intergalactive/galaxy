@@ -125,9 +125,14 @@ public class TurnLoopDriverTests {
         let windows = OperatingSystem.IsWindows()
         let name = if windows { "powershell" } else { "bash" }
         let clock = ShellEscalationClock(driveOutputGrace: true)
-        let shells = ShellManager(_ -> ShellManagerTests.Local(), ShellResolver(), EnvironmentKnobRegistry.Process, clock,
+        let resolver = ShellResolver()
+        // The cold pwsh probe polls for exit. Verify it before using the manual clock for teardown.
+        if windows { await ShellEnvironmentTests.VerifyPowerShellAsync(resolver) }
+        let shells = ShellManager(_ -> ShellManagerTests.Local(), resolver, EnvironmentKnobRegistry.Process, clock,
             if windows { ShellKind.PowerShell } else { ShellKind.Bash })
         let output = Channel.CreateUnbounded[string]()
+        let outputGate = Object()
+        let stdout = StringBuilder()
         let errors = StringBuilder()
         let dotnet = ExecutionTests.Dotnet()
         let fixture = Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll")
@@ -136,6 +141,13 @@ public class TurnLoopDriverTests {
         } else {
             "'" + dotnet.Replace("'", "'\\''") + "' '" + fixture.Replace("'", "'\\''") + "' shell-tree"
         }
+        let diagnostics = () -> {
+            let (_, state, _) = shells.Inspect("tree")
+            lock outputGate {
+                return "Shell status: ${state?.Status}; shell PID: ${state?.Pid}" +
+                    "\nCommand:\n$command\nStdout:\n$stdout\nStderr:\n$errors"
+            }
+        }
         using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture(nil, name),
             invokeTool: async (_ TurnAttemptContext, call TurnToolCall, _ SessionEventCore.RunWriter, token CancellationToken) -> {
@@ -143,12 +155,15 @@ public class TurnLoopDriverTests {
                 try {
                     let execution = shells.RunCommandAsync(command, AppContext.BaseDirectory, ShellManagerTests.NativeEnvironment(),
                         TimeSpan.FromMinutes(10), token, id: "tree", output: chunk -> {
+                            lock outputGate {
+                                let buffer = if chunk.Stream == ShellStream.Stdout { stdout } else { errors }
+                                let _ = buffer.Append(chunk.Text)
+                            }
                             if chunk.Stream == ShellStream.Stdout { let _ = output.Writer.TryWrite(chunk.Text) }
-                            else { let _ = errors.Append(chunk.Text) }
                         })
                     let result = await execution.WaitAsync(watchdog.Token)
                     let _ = output.Writer.TryComplete(InvalidOperationException(
-                        "The shell exited before abort (code ${result.Execution?.State.ExitCode}): $errors"))
+                        "The shell stopped before abort (outcome ${result.Outcome}, code ${result.Execution?.State.ExitCode}).\n${diagnostics()}"))
                     return TurnToolEffect("unexpected natural exit", TurnToolResult.Success)
                 } catch (error Exception) {
                     let _ = output.Writer.TryComplete(error)
@@ -163,9 +178,13 @@ public class TurnLoopDriverTests {
         let pending = rig.Driver.RunAsync(Work(model), run)
         let members = List[Process]()
         try {
-            for _ in 0 ... 3 {
-                let line = await output.Reader.ReadAsync(watchdog.Token)
-                members.Add(Process.GetProcessById(int32.Parse(line.Trim())))
+            try {
+                for _ in 0 ... 3 {
+                    let line = await output.Reader.ReadAsync(watchdog.Token)
+                    members.Add(Process.GetProcessById(int32.Parse(line.Trim())))
+                }
+            } catch (error OperationCanceledException) when watchdog.IsCancellationRequested {
+                throw TimeoutException("Timed out waiting for shell tree readiness (${members.Count}/3 PIDs).\n${diagnostics()}", error)
             }
             Assert.All(members, member -> Assert.False(member.HasExited))
             let sibling = await ObserveToolCompletionAsync(events, TestWatchdog.Timeout)

@@ -746,8 +746,11 @@ public class EmbeddedHostStartTests {
         return if stat == nil { nil } else { stat.Substring(stat.LastIndexOf(')') + 2).Split(' ') }
     }
 
-    @OsFact(TestOs.Unix, "Uses a restrictive umask and Unix socket address length limits.")
-    public async func FallbackSocketsWorkUnderRestrictiveUmaskAndAreUnlinkedWhileConnected() Task {
+    // Give each handshake its own watchdog rather than stacking probe, startup and cleanup deadlines.
+    @OsTheory(TestOs.Unix, "Uses a restrictive umask and Unix socket address length limits.")
+    @InlineData("probe")
+    @InlineData("supervisor")
+    public async func FallbackSocketsWorkUnderRestrictiveUmaskAndAreUnlinkedWhileConnected(mode string) Task {
         using let temp = TestTempDirectory("containment-short-socket-umask")
         let helper = FixtureHelper(temp, "socket-lifetime")
         let preferred = temp.ChildPath(String('é', 60))
@@ -756,11 +759,12 @@ public class EmbeddedHostStartTests {
         options.Arguments.Add(Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"))
         options.Arguments.Add("socket-umask")
         options.Arguments.Add(helper)
+        options.Arguments.Add(mode)
         options.EnvironmentVariables["TMPDIR"] = preferred
-        options.Timeout = TimeSpan.FromSeconds(30)
+        options.Timeout = TestWatchdog.Timeout
         let result = await ChildProcessRunner.RunAsync(options)
-        Assert.False(result.TimedOut)
-        Assert.True(result.ExitCode == 0, "Socket fixture: exit ${result.ExitCode}; ${result.StderrUtf8}")
+        Assert.False(result.TimedOut, "Socket fixture ($mode) timed out. Stderr:\n${result.StderrUtf8}")
+        Assert.True(result.ExitCode == 0, "Socket fixture ($mode): exit ${result.ExitCode}. Stderr:\n${result.StderrUtf8}")
     }
 
     @OsFact(TestOs.Unix, "Uses Unix socket address length limits.")

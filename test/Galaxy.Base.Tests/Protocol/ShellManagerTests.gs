@@ -5,6 +5,7 @@ import Galaxy.Base.IO
 import Galaxy.Base.Processes
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
+import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
@@ -14,6 +15,7 @@ import System.Collections.Generic
 import System.Collections.Immutable
 import System.Diagnostics
 import System.IO
+import System.Linq
 import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
@@ -265,7 +267,8 @@ public class ShellManagerTests {
         let recording = RecordingExecutionTarget(spawn: (request ExecutionSpawn) ->
             if request.Argv[^1] == "hold" { hold } else { ShellTestProcess(0) })
         let target = Recorded(recording)
-        let manager = Manager(target, TimeProvider.System)
+        let clock = ManualTimeProvider()
+        let manager = Manager(target, clock)
         let cwd = AppContext.BaseDirectory
         let signal = watchdog.Token
         manager.RestoreEnded("7", cwd, Empty())
@@ -275,9 +278,12 @@ public class ShellManagerTests {
             let first = await manager.StartAsync("first", cwd, Empty(), signal)
             Assert.Equal("8", first.ShellId)
             await first.Done.Task.WaitAsync(signal)
+            let created = clock.GetUtcNow()
+            clock.Advance(TimeSpan.FromSeconds(5))
             manager.Configure(ShellOptions.Read(JsonElement.Parse("{\"shellToolProcessFlags\":[]}"), ShellKind.Bash))
             let current = await manager.StartAsync("hold", cwd, Empty(), signal, id: first.ShellId)
             Assert.True(first.Id < current.Id)
+            Assert.Equal(created, manager.List().Single(entry -> entry.ShellId == current.ShellId).CreatedAt)
             Assert.False(await manager.StopAsync(first.ShellId, first.Id))
             Assert.Equal(ShellStatus.Running, manager.Inspect(current.ShellId).Item2!!.Status)
             let busy = await Assert.ThrowsAsync[InvalidOperationException](() ->
@@ -359,8 +365,14 @@ public class ShellManagerTests {
             let state = manager.Inspect("late").Item2!!
             Assert.Equal(ShellStatus.Cancelled, state.Status)
             Assert.Null(state.Pid)
-            Assert.Equal(if closeSession { ShellShutdownKind.AutoCleanup } else { ShellShutdownKind.Stopped },
+            Assert.Equal(if closeSession { ShellShutdownKind.AutoCleanup } else { ShellShutdownKind.Aborted },
                 Assert.Single(manager.Shutdowns()).Reason)
+            if !closeSession {
+                let tools = ShellTools(manager, () -> AppContext.BaseDirectory, TimeProvider.System, ShellKind.Bash)
+                let call = TurnToolCall("fixture", "read_bash", "{\"shellId\":\"late\",\"delay\":0}", false, nil, nil)
+                let result = await tools.InvokeAsync(call, nil, token).WaitAsync(token)
+                Assert.StartsWith("shellId: late is no longer available.\nActive shell sessions:", result.Text)
+            }
         } finally {
             let _ = spawn.TrySetResult(child)
             await manager.CloseAsync().WaitAsync(token)

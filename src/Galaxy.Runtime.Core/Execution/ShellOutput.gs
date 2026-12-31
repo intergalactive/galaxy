@@ -46,6 +46,7 @@ internal sealed class ShellOutputCapture {
     private var lineOffset int64
     private var readLength int32
     private var changed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var outputChanged TaskCompletionSource?
     private let shellId string
     private let executionId int64
     private let redaction RedactionFilter?
@@ -53,6 +54,7 @@ internal sealed class ShellOutputCapture {
     private var log TextWriter?
     private var nextSequence int64
     private var closed bool
+    private var wasTruncated bool
     private var activity Action? = nil
 
     internal init(shellId string, executionId int64, redaction RedactionFilter?, sink Action[ShellOutputChunk]?,
@@ -107,6 +109,7 @@ internal sealed class ShellOutputCapture {
                 FinishCarry(decoder.Stream, truncated)
             }
             if let carry = mergedCarry { AppendMerged(carry.Finish(truncated)) }
+            wasTruncated = truncated
             closed = true
             if let writer = log {
                 log = nil
@@ -129,6 +132,16 @@ internal sealed class ShellOutputCapture {
     internal prop Recent ImmutableArray[string] { get { lock gate { return ImmutableArray.CreateRange(recent) } } }
 
     internal prop HasUnread bool { get { lock gate { return readLength != merged.Length } } }
+    internal prop Truncated bool { get { lock gate { return wasTruncated } } }
+
+    internal func UnreadOrChanged() Task {
+        lock gate {
+            if readLength != merged.Length { return Task.CompletedTask }
+            let pending = outputChanged ?? TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            outputChanged = pending
+            return pending.Task
+        }
+    }
 
     internal func Acknowledge() string {
         lock gate {
@@ -259,6 +272,10 @@ internal sealed class ShellOutputCapture {
     private func AppendMerged(safe string) {
         if safe.Length == 0 { return }
         let _ = merged.Append(safe)
+        if let pending = outputChanged {
+            outputChanged = nil
+            pending.SetResult()
+        }
         if let writer = log {
             try { writer.Write(safe) }
             catch (IOException) {

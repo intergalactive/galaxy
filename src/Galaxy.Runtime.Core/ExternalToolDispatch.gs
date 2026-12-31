@@ -28,6 +28,13 @@ internal shared class ExternalToolDispatch {
         if surface == nil {
             return TurnToolEffect(OfferedToolRoutes.Unavailable(name, []string{}), TurnToolResult.Failure, Dispatched: false)
         }
+        let kind = ShellOptions.PlatformShell
+        let family = BuiltinToolPlan.ShellName(kind == ShellKind.PowerShell)
+        if ShellTools.Handles(name, family) &&
+           surface.Tools.Any(tool -> tool.Name == name && tool.Source == SessionToolSource.Builtin) {
+            let shell = ShellTools(route.Services.Shells, () -> route.WorkingDirectory.Cwd, route.Scope.Engine.Clock, kind)
+            return await shell.InvokeAsync(input, agentId, token).ConfigureAwait(false)
+        }
         let (claim, failure) = ClaimAtCallStart(route, surface, name)
         if claim == nil {
             return TurnToolEffect(failure ?? "Tool '$name' has no available handler.", TurnToolResult.Failure, Dispatched: false)

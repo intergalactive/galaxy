@@ -8,6 +8,7 @@ import System.Security.Authentication
 import System.Security.Cryptography
 import System.Text
 import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 // Unlike ClientWebSocket, this test peer can see a ping and deliberately not pong.
@@ -116,6 +117,20 @@ class WirePeer : IDisposable {
 
     public func ExpectQuiet() {
         Assert.False(tcp.Client.Poll(100000, SelectMode.SelectRead), "Unexpected data or EOF before deadline")
+    }
+
+    public async func ExpectNoBytesAfterCloseAsync() Task {
+        using let deadline = CancellationTokenSource(Tls.ReadTimeout)
+        let first = [1]uint8
+        var count int32
+        try {
+            count = await Tls.ReadAsync(first, 0, first.Length, deadline.Token)
+        } catch (IOException) {
+            // After a complete WebSocket Close, TLS may report EOF as an I/O error.
+            deadline.Token.ThrowIfCancellationRequested()
+            return
+        }
+        Assert.Equal(0, count)
     }
 
     public func ExpectTransportClose() {

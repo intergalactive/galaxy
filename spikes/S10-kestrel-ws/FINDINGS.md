@@ -82,10 +82,13 @@ by [ADR-0002](../../docs/adr/0002-deterministic-test-harness-and-clock-hook.md).
   that does not automatically pong observed a real ping at 30 s of injected
   idle time and a transport abort at 60 s. Data and control traffic reset the
   deadline, including data received after a ping. Racing Close with the 30 s
-  tick produced no ping after Close. Paused-writer stream tests also verified
-  that Close or disposal discards an already queued ping, that a pending ping
-  is cancelled on Close or request abort, and that an inbound read resets the
-  idle episode and discards a superseded queued ping instead of bursting.
+  tick produced no ping after Close. Once the peer has read the complete Close
+  frame, it accepts EOF or a TLS read error but fails on any further application
+  byte (even a partial frame) or a read timeout. Paused-writer stream tests also
+  verified that Close or disposal discards an already queued ping, that a
+  pending ping is cancelled on Close or request abort, and that an inbound read
+  resets the idle episode and discards a superseded queued ping instead of
+  bursting.
 
 **The runtime's `KeepAliveInterval` / `KeepAliveTimeout` pair passes the two
 basic probes, but not the full reset rule.** With `--keepalive-probe`

@@ -1,14 +1,17 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Protocol
+import Galaxy.Shared
 import System
 import System.Buffers
 import System.Collections.Generic
 import System.Globalization
+import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 
 internal data class SchemaFragment(Resource string, Fragment string)
+internal data class SchemaReference(Resource string, Value JsonElement)
 
 internal class ToolSchemas {
     shared {
@@ -19,35 +22,36 @@ internal class ToolSchemas {
         private func Sanitize(schema JsonElement, anthropic bool) JsonElement {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
-            let references = List[SchemaFragment]()
+            let references = List[SchemaReference]()
             let anchors = HashSet[SchemaFragment]()
             WriteSchema(writer, schema, anthropic, "", "", references, anchors)
             writer.Flush()
             let sanitized = JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
             for reference in references {
-                let fragment = Uri.UnescapeDataString(reference.Fragment.Substring(1))
+                let text = JsonStringCodeUnits.Read(reference.Value)!!
+                if !text.StartsWith("#", StringComparison.Ordinal) { continue }
+                let fragment = Uri.UnescapeDataString(text.Substring(1))
                 let resolves = if fragment == "" || fragment.StartsWith("/", StringComparison.Ordinal) {
                     HasSchemaAt(sanitized, reference.Resource + fragment)
                 } else { anchors.Contains(SchemaFragment(reference.Resource, fragment)) }
                 if !resolves {
-                    throw JsonException("Tool schema reference '${reference.Fragment}' has no target after sanitization.")
+                    throw JsonException("Tool schema reference '${DisplayToken(reference.Value)}' has no target after sanitization.")
                 }
             }
             return sanitized
         }
 
         private func WriteSchema(writer Utf8JsonWriter, value JsonElement, anthropic bool, path string, resource string,
-                                 references List[SchemaFragment], anchors HashSet[SchemaFragment]) {
+                                 references List[SchemaReference], anchors HashSet[SchemaFragment]) {
             switch value.ValueKind {
                 case JsonValueKind.Object: {
                     let currentResource = if Keyword(value, "$$id") is JsonElement id && id.ValueKind == JsonValueKind.String &&
                                              !id.ValueEquals("") { path } else { resource }
                     if Keyword(value, "$$ref") is JsonElement reference && reference.ValueKind == JsonValueKind.String {
-                        let text = StringToken(reference)
-                        if text.StartsWith("#", StringComparison.Ordinal) { references.Add(SchemaFragment(currentResource, text)) }
+                        references.Add(SchemaReference(currentResource, reference))
                     }
                     if Keyword(value, "$$anchor") is JsonElement anchor && anchor.ValueKind == JsonValueKind.String {
-                        let _ = anchors.Add(SchemaFragment(currentResource, StringToken(anchor)))
+                        let _ = anchors.Add(SchemaFragment(currentResource, JsonStringCodeUnits.Read(anchor)!!))
                     }
                     writer.WriteStartObject()
                     for property in value.EnumerateObject() {
@@ -101,7 +105,7 @@ internal class ToolSchemas {
         }
 
         private func WriteSchemaArray(writer Utf8JsonWriter, value JsonElement, anthropic bool, path string, resource string,
-                                      references List[SchemaFragment], anchors HashSet[SchemaFragment]) {
+                                      references List[SchemaReference], anchors HashSet[SchemaFragment]) {
             if value.ValueKind != JsonValueKind.Array {
                 writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
                 return
@@ -127,16 +131,32 @@ internal class ToolSchemas {
             try { return property.Name } catch (InvalidOperationException) { return nil }
         }
 
-        // Like PointerKey, a value with an escaped lone surrogate is compared by its escaped source text.
-        private func StringToken(value JsonElement) string {
+        private func DisplayToken(value JsonElement) string {
             try { return value.GetString()!! } catch (InvalidOperationException) {
                 let raw = value.GetRawText()
                 return raw.Substring(1, raw.Length - 2)
             }
         }
 
-        private func PointerKey(item JsonProperty, raw string) string {
-            try { return item.Name } catch (InvalidOperationException) { return raw }
+        private func PointerKey(item JsonProperty, raw string? = nil) string {
+            try { return item.Name } catch (InvalidOperationException) {
+                let escaped = raw ?? Encoding.UTF8.GetString(JsonMarshal.GetRawUtf8PropertyName(item))
+                return JsonStringCodeUnits.Read(JsonElement.Parse("\"" + escaped + "\"",
+                    JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth}))!!
+            }
+        }
+
+        private func PointerChild(value JsonElement, key string) JsonElement? {
+            if key.AsSpan().IndexOfAnyInRange(char(0xd800), char(0xdfff)) < 0 {
+                try { return if value.TryGetProperty(key, out let child) { child } else { nil } }
+                catch (InvalidOperationException) {}
+            }
+            // String lookup cannot transcode a lone surrogate in either the pointer or a candidate name.
+            var found JsonElement? = nil
+            for item in value.EnumerateObject() {
+                if PointerKey(item) == key { found = item.Value }
+            }
+            return found
         }
 
         // The escaped source text of each property name of an object, in order.
@@ -164,7 +184,7 @@ internal class ToolSchemas {
                         }
                     }
                     let key = token.Replace("~1", "/").Replace("~0", "~")
-                    if value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out let child) {
+                    if value.ValueKind == JsonValueKind.Object && PointerChild(value, key) is JsonElement child {
                         value = child
                     } else if value.ValueKind == JsonValueKind.Array && (key.Length == 1 || !key.StartsWith("0", StringComparison.Ordinal)) &&
                               int32.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out let index) &&

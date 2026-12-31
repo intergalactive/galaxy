@@ -3,6 +3,7 @@ package Galaxy.Tools.SchemaGen
 import System
 import System.Net
 import System.Net.Sockets
+import System.Text
 import System.Text.RegularExpressions
 
 // RFC 3986 §§2–4. Check the authored components before any URI normalization.
@@ -19,10 +20,39 @@ internal shared class UriReference {
         "\\[(?:(?<ipv6>[0-9A-Fa-f:.]+)|[vV][0-9A-Fa-f]+\\.[A-Za-z0-9._~!$$&'()*+,;=:-]+)\\])(?::[0-9]*)?\\z",
         RegexOptions.NonBacktracking
     )
+    private let StrictUtf8 UTF8Encoding = UTF8Encoding(false, true)
 
     internal func IsValid(text string) bool -> Check(text, false)
 
     internal func IsUri(text string) bool -> Check(text, true)
+
+    internal func DecodeFragment(fragment string) string? {
+        var index = fragment.IndexOf('%')
+        if index < 0 { return fragment }
+        let decoded = StringBuilder(fragment.Length).Append(fragment, 0, index)
+        let bytes = [(fragment.Length - index) / 3]uint8
+        try {
+            while index < fragment.Length {
+                var count = 0
+                while index < fragment.Length && fragment[index] == '%' {
+                    if index > fragment.Length - 3 ||
+                       !Uri.IsHexDigit(fragment[index + 1]) || !Uri.IsHexDigit(fragment[index + 2]) {
+                        return nil
+                    }
+                    bytes[count] = uint8(Uri.FromHex(fragment[index + 1]) * 16 + Uri.FromHex(fragment[index + 2]))
+                    count++
+                    index += 3
+                }
+                let _ = decoded.Append(StrictUtf8.GetString(bytes, 0, count))
+                let start = index
+                while index < fragment.Length && fragment[index] != '%' { index++ }
+                let _ = decoded.Append(fragment, start, index - start)
+            }
+        } catch (DecoderFallbackException) {
+            return nil
+        }
+        return decoded.ToString()
+    }
 
     private func Check(text string, requireScheme bool) bool {
         let parts = Reference.Match(text)

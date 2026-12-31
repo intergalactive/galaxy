@@ -41,6 +41,29 @@ public class ReferenceProfileTests {
     }
 
     @Theory
+    @InlineData("A%FF", "A%FF", false)
+    @InlineData("A%25FF", "A%FF", true)
+    @InlineData("A%E2%82", "A%E2%82", false)
+    @InlineData("A%ED%A0%80", "A%ED%A0%80", false)
+    @InlineData("A%C0%AF", "A%C0%AF", false)
+    @InlineData("caf%C3%A9%7E1", "café/", true)
+    @InlineData("%F0%9F%9A%80", "🚀", true)
+    public func ReferenceFragmentsRequireValidUtf8(token string, definition string, allowed bool) {
+        using let fixture = SchemaFixture()
+        let definitions = fixture.Api["definitions"]!!
+        definitions[definition] = JsonNode.Parse("{\"type\":\"string\"}")
+        definitions["Opaque"] = JsonNode.Parse("{\"x-raw-json\":true,\"$$ref\":\"#/definitions/$token\"}")
+        fixture.Save()
+
+        let errors = SchemaLint.Check(fixture.Dir)
+        if allowed {
+            Assert.Empty(errors)
+        } else {
+            Assert.StartsWith("SG026 api.schema.json#/definitions/Opaque/$$ref:", Assert.Single(errors), StringComparison.Ordinal)
+        }
+    }
+
+    @Theory
     @InlineData("#/definitions/Target", true)
     @InlineData("api.schema.json#/definitions/Target", false)
     public func RemoteReferencesMustStayInTheRemoteDocument(reference string, allowed bool) {

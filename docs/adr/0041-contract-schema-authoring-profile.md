@@ -69,6 +69,14 @@ and `lifecycleDiagnostics` in the bundle. `remote.schema.json` is
 self-contained: it uses only same-document references and is not a target
 for bundle references.
 
+Fragment percent escapes must decode to valid UTF-8 before
+[JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901#section-6) unescaping
+(`~1` and `~0`). Encode a literal percent sign as `%25`.
+
+When the conformance peer loads a schema directory, it prefers `bundle.json`.
+If there is no bundle, it loads `api.schema.json` and registers
+`session-events.schema.json` and `lifecycle-diagnostics.schema.json` when present.
+
 Lint reports the file and JSON Pointer for unresolved references, other
 reference forms (including `#/$defs/...`, named fragments, and nested
 pointers), and any `$id`, `$anchor`, `$recursiveRef`, or `$recursiveAnchor`.

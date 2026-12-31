@@ -13,13 +13,25 @@ import System.Threading.Tasks
 import Xunit
 
 public class PeerSchemaValidationTests {
-    @Fact
-    public func BundledReferencesResolveAtTheirDefiningDocument() {
-        let bundle = PeerJson.Parse(
-            "{\"api\":{\"server\":{\"probe\":{\"rpcMethod\":\"probe\",\"params\":{\"$$ref\":\"session-events.schema.json#/definitions/Probe\"}}}}," +
-            "\"sessionEvents\":{\"definitions\":{\"Probe\":{\"type\":\"object\",\"required\":[\"count\"]," +
-            "\"properties\":{\"count\":{\"$$ref\":\"#/definitions/Count\"}}},\"Count\":{\"type\":\"integer\"}}}}")
-        let validator = ApiSchemaValidator.FromBundleElement(bundle)
+    @Theory
+    @InlineData("session-events.schema.json", "sessionEvents", true)
+    @InlineData("session-events.schema.json", "sessionEvents", false)
+    @InlineData("lifecycle-diagnostics.schema.json", "lifecycleDiagnostics", false)
+    public func CrossDocumentReferencesResolveAtTheirDefiningDocument(file string, key string, bundled bool) {
+        using let directory = TestTempDirectory("peer-schema-refs")
+        let api = "{\"server\":{\"probe\":{\"rpcMethod\":\"probe\",\"params\":{\"$$ref\":\"$file#/definitions/Probe\"}}}," +
+            "\"session\":{},\"clientSession\":{},\"clientGlobal\":{}}"
+        let sibling = "{\"definitions\":{\"Probe\":{\"type\":\"object\",\"required\":[\"count\"]," +
+            "\"properties\":{\"count\":{\"$$ref\":\"#/definitions/Count\"}}},\"Count\":{\"type\":\"integer\"}}}"
+        if bundled {
+            File.WriteAllText(directory.ChildPath("bundle.json"), "{\"api\":$api,\"$key\":$sibling}")
+            File.WriteAllText(directory.ChildPath("api.schema.json"), "not JSON")
+        } else {
+            File.WriteAllText(directory.ChildPath("api.schema.json"), api)
+            File.WriteAllText(directory.ChildPath(file), sibling)
+            File.WriteAllText(directory.ChildPath("remote.schema.json"), "not JSON")
+        }
+        let validator = ApiSchemaValidator.FromBundlePath(directory.Path)
         let pending = Dictionary[string, string](StringComparer.Ordinal)
         Assert.Equal(FrameKind.Request, validator.ValidateClientToPeer(
             PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"probe\",\"params\":{\"count\":3}}"), pending))

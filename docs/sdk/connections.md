@@ -174,6 +174,29 @@ tool invocations. An ordinary RPC response error exposes its code, message
 and data as `GalaxyRpcException`; when the runtime provided `data.stack`,
 that value is exposed as the exception's stack trace.
 
+## Client and session methods
+
+The client wraps `session.list` (`ListSessionsAsync`, where the
+`WorkingDirectory` filter is sent as `cwd`), `session.getMetadata`,
+`session.getLastId`, `session.setForeground`, `status.get` and `models.list`.
+`OnLifecycle` subscribes to `session.lifecycle` notifications.
+
+A session wraps `session.abort`, `session.getMessages` (`GetEventsAsync`),
+`session.log` and `session.tools.set`. `client.Rpc` and `session.Rpc` expose
+the generated proxies; the session proxy binds the session ID.
+
+`DisconnectAsync(closeIfIdle)` sends `session.detach`, once more if the
+runtime answers `success: false`. After a success the session object is
+dead: `On`, every wrapper and `session.Rpc` throw
+`SessionDisconnectedException` with the message `Session is disconnected`.
+Concurrent disconnects share one operation; canceling a caller's wait does
+not cancel the detach. After a detach times out, same-ID lifecycle calls
+fail with a reconnect-required error while its reply is outstanding. A
+late successful reply can still disconnect the session. Queued events are
+still delivered, and disconnect does not wait for subscribers to finish.
+The session stays on disk and can be resumed. See
+[ADR-0219](../adr/0219-sdk-client-session-methods.md).
+
 ## Wire handshake
 
 When speaking the wire protocol on a framed runtime connection, send

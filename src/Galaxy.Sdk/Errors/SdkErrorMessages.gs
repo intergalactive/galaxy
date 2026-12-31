@@ -17,8 +17,13 @@ internal shared class SdkErrorMessages {
     internal func InitializationReentry(id string) GalaxyError ->
         GalaxyError(InterfaceStrings.Format(StringKeys.S16_011, []StringSlot{StringSlot("id", id)}))
 
+    internal func DetachReconnectRequired(id string) GalaxyError ->
+        GalaxyError("Session '$id' has an unanswered detach request. Reconnect before retrying.")
+
     internal func DisconnectedWait(structured bool) GalaxyError ->
         GalaxyError(InterfaceStrings.Format(structured ? StringKeys.S16_016 : StringKeys.S16_015))
+
+    internal func SessionDisconnected() string -> InterfaceStrings.Format(StringKeys.S16_027)
 
     internal func S16021(feature string) string ->
         InterfaceStrings.Format(StringKeys.S16_021, []StringSlot{StringSlot("feature", feature)})

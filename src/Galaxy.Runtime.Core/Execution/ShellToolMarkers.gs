@@ -84,8 +84,9 @@ internal shared class ShellToolMarkers {
         for entry in entries.OrderBy(item -> item.State?.Status != ShellStatus.Running).ThenBy(item -> item.StartedAt) {
             let state = entry.State
             let code = if let exit = state?.ExitCode { Number(exit) } else { "undefined" }
-            let status = if state?.Status == ShellStatus.Running { "running" }
-                else if state?.Status == ShellStatus.Cancelled { "cancelled" }
+            let current = state?.Status ?? ShellStatus.Completed
+            let status = if current == ShellStatus.Running { "running" }
+                else if current == ShellStatus.Cancelled { "cancelled" }
                 else { "completed (exit code: $code)" }
             let pid = if let process = state?.Pid { Number(process) } else { "unknown" }
             let elapsed = Number(int64(Math.Max(0, Math.Floor((now - (entry.StartedAt ?? now)).TotalSeconds))))

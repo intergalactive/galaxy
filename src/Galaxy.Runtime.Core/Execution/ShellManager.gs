@@ -253,8 +253,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             }
             execution = current
             if tool && execution.State.Status != ShellStatus.Running &&
-               (execution.ResultRead || execution.EndReason == ShellShutdownKind.Stopped ||
-                execution.EndReason == ShellShutdownKind.AutoCleanup) {
+               (execution.ResultRead || IsStopped(execution.EndReason)) {
                 return ShellReadResult(execution.State, "", false, Ended: true, Reason: execution.EndReason)
             }
             if blocking {
@@ -285,8 +284,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                 acknowledged = true
                 return ShellReadResult(execution.State, text, matched && execution.State.Status == ShellStatus.Running,
                     clock.GetElapsedTime(started), execution.Cwd,
-                    Ended: tool && (execution.EndReason == ShellShutdownKind.Stopped ||
-                        execution.EndReason == ShellShutdownKind.AutoCleanup),
+                    Ended: tool && IsStopped(execution.EndReason),
                     Reason: execution.EndReason, Truncated: execution.Output.Truncated)
             }
         } finally {
@@ -298,6 +296,11 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                 }
             }
         }
+    }
+
+    private func IsStopped(reason ShellShutdownKind?) bool {
+        guard let value = reason else { return false }
+        return value == ShellShutdownKind.Stopped || value == ShellShutdownKind.AutoCleanup
     }
 
     private func InvalidUntil(detail string) StructuredRequestException ->

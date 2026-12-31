@@ -18,8 +18,8 @@ internal shared class SettingsMerge {
     private let EmptyObject JsonElement = JsonElement.Parse("{}")
 
     internal func EffectiveValues(values IReadOnlyDictionary[string, JsonElement]) IReadOnlyDictionary[string, JsonElement] {
-        if !values.TryGetValue("telemetry", out let telemetry) || telemetry.ValueKind != JsonValueKind.Object ||
-            !telemetry.TryGetProperty("headersProvider", out let provider) || provider.ValueKind != JsonValueKind.Null {
+        if !values.TryGetValue("telemetry", out let telemetry) ||
+            !PersistenceJson.TryGetMember(telemetry, "headersProvider", out let provider) || provider.ValueKind != JsonValueKind.Null {
             return values
         }
         let fields = PersistenceJson.CopyObject(telemetry)
@@ -149,7 +149,7 @@ internal shared class SettingsMerge {
         value?.ValueKind == JsonValueKind.String && value.Value.ValueEquals(expected)
 
     private func Member(value JsonElement?, key string) JsonElement? ->
-        if value?.ValueKind == JsonValueKind.Object && value.Value.TryGetProperty(key, out let field) { field } else { nil }
+        if value != nil && PersistenceJson.TryGetMember(value.Value, key, out let field) { field } else { nil }
 
     private func MergeSandboxHosts(target OrderedDictionary[string, JsonElement], lower JsonElement?, upper JsonElement) {
         let left = Member(Member(Member(lower, "userPolicy"), "network"), "allowedHosts")
@@ -209,7 +209,7 @@ internal shared class SettingsMerge {
     private func NamedUnion(first JsonElement?, second JsonElement?) JsonElement {
         let names = HashSet[string](StringComparer.Ordinal)
         return ArrayValue(ArrayItems(first).Concat(ArrayItems(second)).Where(item ->
-            item.ValueKind == JsonValueKind.Object && item.TryGetProperty("name", out let name) &&
+            PersistenceJson.TryGetMember(item, "name", out let name) &&
             name.ValueKind == JsonValueKind.String && names.Add(PersistenceJson.DecodeString(name))))
     }
 }

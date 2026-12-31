@@ -42,6 +42,7 @@ public class PreparedPromptContextTests {
     @InlineData("modelList", "models")
     @InlineData("family", "modelFamily")
     @InlineData("settings", "settings")
+    @InlineData("surrogateSetting", "settings.telemetry")
     @InlineData("flags", "featureFlags")
     @InlineData("capability", "capabilities")
     @InlineData("ambient", "ambient")
@@ -65,6 +66,9 @@ public class PreparedPromptContextTests {
         } else { field }
         Assert.NotEqual(Value(baseline, property), Value(changed, property))
         if input == "family" { Assert.Equal(Value(baseline, "settings"), Value(changed, "settings")) }
+        if input == "surrogateSetting" {
+            Assert.Contains("\"head\\ud800\\ud800\"", Value(changed, property)!!, StringComparison.Ordinal)
+        }
         let first = cache.Prepare(baseline)
         Assert.Same(first, cache.Prepare(baseline))
         let second = cache.Prepare(changed)
@@ -150,9 +154,11 @@ public class PreparedPromptContextTests {
         if input == "flags" { flags["galaxy_stable_mode_tools"] = true }
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options, suppressStart: true,
             publicId: "fixture-session", overrides: flags, cwd: if input == "cwd" { "/different" } else { "/work" },
-            settingsOptions: if input == "settings" {
-                JsonElement.Parse("{\"service\":{\"agent\":{\"retryPolicy\":{\"errorCodesToRetry\":[418]}}}}")
-            } else { nil })
+            settingsOptions: switch input {
+                case "settings": JsonElement.Parse("{\"service\":{\"agent\":{\"retryPolicy\":{\"errorCodesToRetry\":[418]}}}}")
+                case "surrogateSetting": JsonElement.Parse("{\"telemetry\":{\"head\\ud800\\ud800\":1}}")
+                default: nil
+            })
         let route = session.Route!!
         if input == "mode" { route.Mode.Current = SessionMode.Plan }
         if input == "trusted" { route.WorkingDirectory.Trusted = true }

@@ -16,9 +16,10 @@ internal shared class PersistenceJson {
     internal func ParseJsonc(payload ReadOnlyMemory[uint8]) JsonDocument ->
         JsonDocument.Parse(payload, JsonDocumentOptions{CommentHandling: JsonCommentHandling.Skip, AllowTrailingCommas: true})
 
-    internal func Encode(values OrderedDictionary[string, JsonElement], settings SettingsNode? = nil) []uint8 {
+    internal func Encode(values OrderedDictionary[string, JsonElement], settings SettingsNode? = nil,
+                         preserveNumbers bool = false) []uint8 {
         let output = StringBuilder()
-        WriteObject(output, values, 0, settings, false)
+        WriteObject(output, values, 0, settings, preserveNumbers)
         let _ = output.Append('\n')
         return Encoding.UTF8.GetBytes(output.ToString())
     }
@@ -52,6 +53,17 @@ internal shared class PersistenceJson {
         let result = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
         for member in value.EnumerateObject() { result[DecodeName(member)] = member.Value }
         return result
+    }
+
+    internal func TryGetMember(value JsonElement, key string, out member JsonElement) bool {
+        member = default(JsonElement)
+        if value.ValueKind != JsonValueKind.Object { return false }
+        // Compare code units: JsonElement's lookup can throw even on a different name.
+        // Keep the last match, as TryGetProperty does for duplicate names.
+        for property in value.EnumerateObject() {
+            if StringComparer.Ordinal.Equals(DecodeName(property), key) { member = property.Value }
+        }
+        return member.ValueKind != JsonValueKind.Undefined
     }
 
     private func WriteObject(output StringBuilder, values OrderedDictionary[string, JsonElement], depth int32,

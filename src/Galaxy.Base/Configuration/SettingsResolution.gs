@@ -98,8 +98,9 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
         }
 
         private func ApplyHeadersProviderDefaults(values OrderedDictionary[string, JsonElement]) {
-            if !values.TryGetValue("telemetry", out let telemetry) || telemetry.ValueKind != JsonValueKind.Object ||
-                !telemetry.TryGetProperty("headersProvider", out let provider) || provider.ValueKind != JsonValueKind.Object {
+            if !values.TryGetValue("telemetry", out let telemetry) ||
+                !PersistenceJson.TryGetMember(telemetry, "headersProvider", out let provider) ||
+                provider.ValueKind != JsonValueKind.Object {
                 return
             }
             let fields = PersistenceJson.CopyObject(provider)
@@ -156,7 +157,7 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
                 if !managed.TryGetValue(key, out var control) { continue }
                 if key is "ifc" or "github" {
                     let field = if key == "ifc" { "sinkTools" } else { "mergePreApproval" }
-                    if control.ValueKind != JsonValueKind.Object || !control.TryGetProperty(field, out let policy) { continue }
+                    if !PersistenceJson.TryGetMember(control, field, out let policy) { continue }
                     let subset = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
                     subset.Add(field, policy)
                     control = SettingsInput.EncodeObject(subset)

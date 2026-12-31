@@ -90,7 +90,7 @@ internal data class TurnLoopConfig(
             StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.InvalidParams, message, nil))
 
         private func Member(value JsonElement?, name string) JsonElement? ->
-            if value?.ValueKind == JsonValueKind.Object && value.Value.TryGetProperty(name, out let field) { field } else { nil }
+            if value != nil && PersistenceJson.TryGetMember(value.Value, name, out let field) { field } else { nil }
     }
 }
 

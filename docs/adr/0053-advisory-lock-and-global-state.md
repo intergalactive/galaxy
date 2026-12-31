@@ -38,6 +38,8 @@ launch roots or loading settings layers. Publication uses the existing
   guards on that file. No revision metadata is written.
 - Values follow JavaScript JSON semantics: IEEE 754 doubles use `JSON.stringify` formatting, so integers above `2^53` can lose precision and non-finite numbers become `null`, matching the reference implementation.
 - JSON strings and member names preserve escaped isolated UTF-16 code units.
+  Settings lookup compares member names as UTF-16 code units, so an unknown
+  member cannot prevent looking up a known name with the same prefix.
   Settings validation still rejects unknown members of closed objects; an
   unrelated write preserves those members on disk without making them effective.
 - The writer receives the original path, the resolved target under lease,

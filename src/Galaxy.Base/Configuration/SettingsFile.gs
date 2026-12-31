@@ -30,9 +30,8 @@ public sealed class SettingsSnapshot : IConfigSection {
 
     internal func ReadModelFamily() string? {
         guard let service = Get("service") else { return nil }
-        return if service.ValueKind == JsonValueKind.Object &&
-            service.TryGetProperty("agent", out let agent) && agent.ValueKind == JsonValueKind.Object &&
-            agent.TryGetProperty("modelFamily", out let key) && key.ValueKind == JsonValueKind.String {
+        return if PersistenceJson.TryGetMember(service, "agent", out let agent) &&
+            PersistenceJson.TryGetMember(agent, "modelFamily", out let key) && key.ValueKind == JsonValueKind.String {
             PersistenceJson.DecodeString(key)
         } else { nil }
     }

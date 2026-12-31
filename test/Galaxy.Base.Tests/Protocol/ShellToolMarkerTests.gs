@@ -58,12 +58,12 @@ public class ShellToolMarkerTests {
             case 3: (StringKeys.S08_027, ShellShutdownKind.Completed, 0 as int32?, []StringSlot{id, StringSlot("code", "0")})
             case 4: (StringKeys.S08_028, ShellShutdownKind.Completed, nil as int32?, []StringSlot{id})
             case 5: (StringKeys.S08_029, ShellShutdownKind.AutoCleanup, nil as int32?, []StringSlot{id})
-            case 6: (StringKeys.S08_030, ShellShutdownKind.AutoCleanup, nil as int32?, []StringSlot{id})
+            case 6: (StringKeys.S08_030, ShellShutdownKind.Aborted, nil as int32?, []StringSlot{id})
             default: (StringKeys.S08_031, ShellShutdownKind.AutoCleanup, nil as int32?, []StringSlot{id})
         }
         Assert.Equal(expected, InterfaceStrings.Format(key, slots))
         Assert.Equal(expected, ShellToolMarkers.Ended("test", index != 7, ShellExecutionState(ShellStatus.Failed, ExitCode: code),
-            if index < 6 { reason } else { nil }, "powershell"))
+            reason, "powershell"))
     }
 
     @Theory

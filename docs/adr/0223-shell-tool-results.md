@@ -37,10 +37,14 @@ tracks the attached-shell edge cases:
 
 - The fixture may approve the `shell` request. The live route fails closed
   until the session permission responder is wired. It never silently
-  approves. Until detached execution lands, reject async detach rather than
-  start an attached process instead. Sync `detach` has no effect; PTY is
-  neither offered nor launched. Invalid PTY combinations still return the
-  specified validation message.
+  approves. When wiring the responder, build the existing
+  `Galaxy.Runtime.Tools.ShellPermissionRequest` rather than extending the
+  fixture-only `ShellToolPermission`. The real request must carry §4.8's
+  `commands`, `possiblePaths`, `canOfferSessionApproval`, and sandbox fields
+  for remembered approvals. Until detached execution lands, reject async
+  detach rather than start an attached process instead. Sync `detach` has
+  no effect; PTY is neither offered nor launched. Invalid PTY combinations
+  still return the specified validation message.
 - A first read of an unreported exit can return its output and completion
   marker; a later read gives the classified ended result. A repeated stop
   of an explicitly stopped command is successful. Other nonrunning IDs

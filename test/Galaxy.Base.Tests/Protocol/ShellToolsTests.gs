@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests.Protocol
 
+import Galaxy.Base.Configuration
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Base.Tools
@@ -7,6 +8,7 @@ import Galaxy.Runtime.Core
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Diagnostics
 import System.IO
 import System.Text
@@ -16,6 +18,31 @@ import System.Threading.Tasks
 import Xunit
 
 public class ShellToolsTests {
+    @Fact
+    public async func LiveBuiltinRunWithoutPermissionResponderDoesNotLaunch() Task {
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let target = RecordingExecutionTarget()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(executionTarget: target))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(watchdog.Token, cwd: AppContext.BaseDirectory, suppressStart: true)
+        let route = session.Route!!
+        route.WorkingDirectory.Workspace.SetOrThrow(RecordingShellWorkspace())
+        using let writer = route.Events.AdmitRun()!!
+        let name = BuiltinToolPlan.ShellName(ShellOptions.PlatformShell == ShellKind.PowerShell)
+        let surface = SessionToolSurface(ImmutableArray.Create(SessionTool(name, SessionToolSource.Builtin, JsonElement.Parse("{}"))),
+            ImmutableArray[string].Empty)
+        let call = TurnToolCall("fixture", name, "{\"command\":\"echo ready\",\"description\":\"Print readiness\"}", false, nil, nil)
+        let result = await ExternalToolDispatch.InvokeTurnToolAsync(route, surface, call, writer, nil, watchdog.Token)
+            .WaitAsync(watchdog.Token)
+        Assert.Equal(TurnToolResult.Denied, result.ResultType)
+        Assert.Empty(target.Requests)
+    }
+
+    private sealed class RecordingShellWorkspace : IResolvedSessionWorkspace {
+        public func TargetForPath(path string) ExecutionTargetDescriptor ->
+            ExecutionTargetDescriptor("container", "test-engine", "test", workdir: path)
+    }
+
     @Theory
     @InlineData("10", 30)
     @InlineData("900", 600)

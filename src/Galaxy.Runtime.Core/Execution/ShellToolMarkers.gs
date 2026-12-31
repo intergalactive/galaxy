@@ -81,7 +81,7 @@ internal shared class ShellToolMarkers {
 
     internal func List(entries IEnumerable[ShellListEntry], now DateTimeOffset) string {
         let text = StringBuilder()
-        for entry in entries.OrderBy(item -> item.State?.Status != ShellStatus.Running).ThenBy(item -> item.StartedAt) {
+        for entry in entries.OrderBy(item -> item.State?.Status != ShellStatus.Running).ThenBy(item -> item.CreatedAt) {
             let state = entry.State
             let code = if let exit = state?.ExitCode { Number(exit) } else { "undefined" }
             let current = state?.Status ?? ShellStatus.Completed
@@ -89,7 +89,7 @@ internal shared class ShellToolMarkers {
                 else if current == ShellStatus.Cancelled { "cancelled" }
                 else { "completed (exit code: $code)" }
             let pid = if let process = state?.Pid { Number(process) } else { "unknown" }
-            let elapsed = Number(int64(Math.Max(0, Math.Floor((now - (entry.StartedAt ?? now)).TotalSeconds))))
+            let elapsed = Number(int64(Math.Max(0, Math.Floor((now - entry.CreatedAt).TotalSeconds))))
             let command = entry.Command?.Replace("\r", "\\r").Replace("\n", "\\n") ?? "<no current command>"
             let unread = if entry.Unread { "yes" } else { "no" }
             if text.Length == 0 { let _ = text.Append("Active shell sessions:") }

@@ -18,7 +18,7 @@ import System.Threading
 import System.Threading.Tasks
 
 internal enum ShellStatus { Running, Completed, Failed, Cancelled }
-internal enum ShellShutdownKind { Stopped, Error, Completed, AutoCleanup }
+internal enum ShellShutdownKind { Stopped, Error, Completed, AutoCleanup, Aborted }
 internal enum ShellMode { Sync, Async }
 internal enum ShellWaitOutcome { Finished, Background, Retry }
 
@@ -28,7 +28,7 @@ internal data class ShellReadResult(State ShellExecutionState, Output string, Ma
                                     Elapsed TimeSpan = default(TimeSpan), Cwd string? = nil, Ended bool = false,
                                     Reason ShellShutdownKind? = nil, Truncated bool = false)
 internal data class ShellListEntry(ShellId string, ExecutionId int64?, State ShellExecutionState?, Unread bool,
-                                  StartedAt DateTimeOffset?, Description string?, Command string? = nil,
+                                  CreatedAt DateTimeOffset, Description string?, Command string? = nil,
                                   Mode ShellMode = ShellMode.Sync, CommandCount int64 = 0, Reason ShellShutdownKind? = nil)
 internal data class ShellCompletion(ShellId string, ExecutionId int64, State ShellExecutionState)
 internal data class ShellPlacementStamp(Cwd string?, Workspace IResolvedSessionWorkspace?)
@@ -56,7 +56,7 @@ internal data class ShellSessionContext(SessionId string = "", Redaction Redacti
                                         Placement Func[ShellPlacementStamp]? = nil)
 
 internal sealed class ShellExecution(shellId string, id int64, command string, description string?, mode ShellMode,
-                                     started DateTimeOffset, redaction RedactionFilter? = nil,
+                                     redaction RedactionFilter? = nil,
                                      sink Action[ShellOutputChunk]? = nil, publisher ShellOutputPublisher? = nil,
                                      generation int64 = 0, placement ShellPlacementStamp? = nil, cwd string = "") {
     internal let ShellId string = shellId
@@ -66,7 +66,6 @@ internal sealed class ShellExecution(shellId string, id int64, command string, d
     internal let Mode ShellMode = mode
     internal let Generation int64 = generation
     internal let Placement ShellPlacementStamp? = placement
-    internal let StartedAt DateTimeOffset = started
     internal let Cwd string = cwd
     internal let Lifetime CancellationTokenSource = CancellationTokenSource()
     internal let Ready TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -162,7 +161,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             var stopped Task? = nil
             lock gate {
                 if !execution.State.Background && execution.State.Status == ShellStatus.Running {
-                    CancelLocked(execution, ShellShutdownKind.Stopped)
+                    CancelLocked(execution, ShellShutdownKind.Aborted)
                     stopped = execution.Done.Task
                 }
             }
@@ -211,7 +210,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                 if backgroundOnly && (execution == nil || !execution.Announced) { continue }
                 let record = records[name]
                 entries.Add(ShellListEntry(name, execution?.Id, execution?.State, execution?.Output.HasUnread == true,
-                    execution?.StartedAt ?? record.CreatedAt, execution?.Description,
+                    record.CreatedAt, execution?.Description,
                     if let command = execution?.Command { session.Redaction?.Redact(command) ?? command } else { nil },
                     execution?.Mode ?? ShellMode.Sync, record.CommandCount, execution?.EndReason))
             }
@@ -253,7 +252,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             }
             execution = current
             if tool && execution.State.Status != ShellStatus.Running &&
-               (execution.ResultRead || IsStopped(execution.EndReason)) {
+               (execution.ResultRead || IsCancelled(execution.EndReason)) {
                 return ShellReadResult(execution.State, "", false, Ended: true, Reason: execution.EndReason)
             }
             if blocking {
@@ -284,7 +283,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                 acknowledged = true
                 return ShellReadResult(execution.State, text, matched && execution.State.Status == ShellStatus.Running,
                     clock.GetElapsedTime(started), execution.Cwd,
-                    Ended: tool && IsStopped(execution.EndReason),
+                    Ended: tool && IsCancelled(execution.EndReason),
                     Reason: execution.EndReason, Truncated: execution.Output.Truncated)
             }
         } finally {
@@ -298,9 +297,9 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         }
     }
 
-    private func IsStopped(reason ShellShutdownKind?) bool {
+    private func IsCancelled(reason ShellShutdownKind?) bool {
         guard let value = reason else { return false }
-        return value == ShellShutdownKind.Stopped || value == ShellShutdownKind.AutoCleanup
+        return value == ShellShutdownKind.Stopped || value == ShellShutdownKind.AutoCleanup || value == ShellShutdownKind.Aborted
     }
 
     private func InvalidUntil(detail string) StructuredRequestException ->
@@ -369,11 +368,10 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             let publisher = if !string.IsNullOrEmpty(toolCallId) && session.Publish != nil {
                 ShellOutputPublisher(toolCallId, agentId, session.Publish, Warn)
             } else { nil }
-            let started = clock.GetUtcNow()
-            execution = ShellExecution(shellId, nextExecution, command, description, mode, started,
+            execution = ShellExecution(shellId, nextExecution, command, description, mode,
                 session.Redaction, output, publisher, generation, placement, shell.Cwd)
             if defaults.LogShells == true {
-                let stamp = started.ToUnixTimeMilliseconds()
+                let stamp = clock.GetUtcNow().ToUnixTimeMilliseconds()
                 logStamp = if let last = shell.LastLogStamp { Math.Max(stamp, last + 1) } else { stamp }
                 shell.LastLogStamp = logStamp
             }
@@ -486,7 +484,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
     private func CancelLaunch(execution ShellExecution) {
         lock gate {
             if !execution.Ready.Task.IsCompleted {
-                CancelLocked(execution, ShellShutdownKind.Stopped)
+                CancelLocked(execution, ShellShutdownKind.Aborted)
             }
         }
     }
@@ -533,7 +531,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
 
     private func PublishLaunch(execution ShellExecution, pid int32?, caller CancellationToken) bool {
         lock gate {
-            if caller.IsCancellationRequested { CancelLocked(execution, ShellShutdownKind.Stopped) }
+            if caller.IsCancellationRequested { CancelLocked(execution, ShellShutdownKind.Aborted) }
             if execution.StopReason != nil { return false }
             CheckContextLocked(execution)
             execution.State = execution.State with { Pid = pid }
@@ -631,7 +629,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         var cancellation Task?
         lock gate {
             if !execution.Ready.Task.IsCompleted && caller.IsCancellationRequested {
-                CancelLocked(execution, ShellShutdownKind.Stopped)
+                CancelLocked(execution, ShellShutdownKind.Aborted)
             }
             cancellation = execution.Cancellation
             // Failed cleanup can also leave a cancellation callback blocked on the provider.
@@ -653,7 +651,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                 (if error != nil || code != 0 { ShellShutdownKind.Error } else { ShellShutdownKind.Completed })
         }
         let status = switch reason {
-            case ShellShutdownKind.Stopped or ShellShutdownKind.AutoCleanup: ShellStatus.Cancelled
+            case ShellShutdownKind.Stopped or ShellShutdownKind.AutoCleanup or ShellShutdownKind.Aborted: ShellStatus.Cancelled
             case ShellShutdownKind.Completed: ShellStatus.Completed
             default: ShellStatus.Failed
         }

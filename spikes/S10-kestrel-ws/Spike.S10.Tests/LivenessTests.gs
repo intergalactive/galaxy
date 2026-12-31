@@ -26,7 +26,7 @@ public class LivenessTests {
         clock.Advance(TimeSpan.FromSeconds(1))
         peer.ExpectCloseAtIdleBoundary()
         clock.Advance(TimeSpan.FromSeconds(30))
-        peer.ExpectTransportClose()
+        await peer.ExpectNoBytesAfterCloseAsync()
     }
 
     @Theory

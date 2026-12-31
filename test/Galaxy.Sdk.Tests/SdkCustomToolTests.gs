@@ -460,6 +460,33 @@ public class SdkCustomToolTests {
     }
 
     @Fact
+    public async func DisconnectWhileHeldDiscardsTheRequestEvenWhenSetSucceeds() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, ",\"features\":[\"session.tools\"]")
+        try {
+            let ran = Signal()
+            let handler Func[string] = () -> {
+                let _ = ran.TrySetResult(true)
+                return "added"
+            }
+            let session = client.RegisterSession("known")
+            let cancelled = Signal()
+            using let registration = session.InvocationCancellation.Register(() -> { let _ = cancelled.TrySetResult(true) })
+            let set = session.SetToolsAsync([]AIFunctionDeclaration{GalaxyTool.DefineTool(handler, GalaxyToolOptions{Name: "two"})})
+            let request = await ReadAsync(peer, "session.tools.set")
+            await RequestedAsync(peer, "parked", "two", "{}")
+            await BarrierAsync(client, peer)
+            session.MarkDisconnected()
+            await ReplyAsync(peer, request, "{}")
+            await set.WaitAsync(timeout)
+            await cancelled.Task.WaitAsync(timeout)
+            await BarrierAsync(client, peer)
+            Assert.False(ran.Task.IsCompleted)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
     public async func SetToolsCancellationBeforeSendSkipsAndAfterSendWaitsForReply() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()

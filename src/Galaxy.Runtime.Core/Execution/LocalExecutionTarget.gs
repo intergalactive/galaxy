@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Processes
+import Galaxy.Base.Strings
 import System
 import System.Collections.Generic
 import System.IO
@@ -50,7 +51,7 @@ internal sealed class LocalExecutionTarget : IExecutionTarget {
     }
 
     private func MissingShellDirectory(path string) DirectoryNotFoundException ->
-        DirectoryNotFoundException("Shell working directory does not exist: $path")
+        DirectoryNotFoundException(InterfaceStrings.Format(StringKeys.S08_183, []StringSlot{StringSlot("cwd", path)}))
 }
 
 internal sealed class ExecutionDrainUnconfirmedException(cause Exception) : IOException(cause.Message, cause)

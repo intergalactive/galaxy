@@ -198,6 +198,49 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
 
+    private sealed class PowerShellWarmup(owner OwnedTaskScope) {
+        private var work OwnedTaskHandle? = nil
+
+        internal func Start(run Func[CancellationToken, Task]) {
+            work = HostEventWorkers.Start(() -> owner.Spawn(run))
+        }
+
+        internal func RequestShutdown() {
+            if let spawned = work {
+                if !spawned.IsCompleted { owner.RequestShutdown() }
+            }
+        }
+
+        internal func JoinAsync(clock TimeProvider) Task ->
+            owner.RequestDisposal().WaitAsync(Limits.ServerShutdownTimeout, clock)
+    }
+
+    private var powerShellPrewarm PowerShellWarmup? = nil
+    internal prop PowerShellPrewarmEnabled bool
+
+    internal func StartPowerShellPrewarm() {
+        if !PowerShellPrewarmEnabled { return }
+        lock SessionGate {
+            if IsFinalizationClaimedLocked || powerShellPrewarm != nil { return }
+            let owner = CreateOwnedTaskScope()
+            let prewarm = PowerShellWarmup(owner)
+            try {
+                prewarm.Start(PrewarmPowerShellAsync)
+                powerShellPrewarm = prewarm
+            } catch (TaskSchedulerException) {
+                owner.Dispose()
+            }
+        }
+    }
+
+    private func PrewarmPowerShellAsync(token CancellationToken) Task {
+        let environment = ShellResolver.ProbeEnvironment(Knobs)
+        let path = ShellResolver.FindPowerShell(environment)
+        if path == nil { return Task.CompletedTask }
+        return Process.ShellResolution.PrewarmAsync(Execution.Bind(ExecutionPlacement.Host), path,
+            AppContext.BaseDirectory, environment, Clock, token)
+    }
+
     private var idleSweep SessionIdleSweep? = nil
     internal prop IdleSweep SessionIdleSweep? {
         get { lock SessionGate { return idleSweep } }
@@ -782,6 +825,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             sweep = idleSweep
         }
         sweep?.Dispose()
+        powerShellPrewarm?.RequestShutdown()
         Fetch.Dispose()
         rejectionClose.SetResult(Requests.Stop())
         directConnection?.Dispose()
@@ -913,12 +957,15 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                                        draining Task) Task[ExceptionDispatchInfo?] {
         let drainFailure = CaptureCloseFailureAsync(draining)
         let failure = await CaptureCloseFailureAsync(finalizing).ConfigureAwait(false)
+        let prewarmFailure = if let prewarm = powerShellPrewarm {
+            await CaptureCloseFailureAsync(prewarm.JoinAsync(Clock)).ConfigureAwait(false)
+        } else { nil }
         let executionFailure = await CaptureCloseFailureAsync(Execution.CloseAsync().WaitAsync(Limits.ServerShutdownTimeout, Clock)).ConfigureAwait(false)
         let fetchFailure = await CaptureCloseFailureAsync(Fetch.DisposeAsync().AsTask()).ConfigureAwait(false)
-        if !flushHostEvents { return failure ?? executionFailure ?? fetchFailure }
+        if !flushHostEvents { return failure ?? executionFailure ?? prewarmFailure ?? fetchFailure }
         let flushFailure = await CaptureCloseFailureAsync(ReleaseHostEventsAsync(StartHostEventsFlush())).ConfigureAwait(false)
         let publicationFailure = await drainFailure.ConfigureAwait(false)
-        return failure ?? executionFailure ?? fetchFailure ?? flushFailure ?? publicationFailure
+        return failure ?? executionFailure ?? prewarmFailure ?? fetchFailure ?? flushFailure ?? publicationFailure
     }
 
     private func StartHostEventsFlush() Task {

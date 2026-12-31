@@ -95,6 +95,7 @@ internal sealed class TcpLifetime {
         } catch (error Exception) when error is IOException or Win32Exception {
             return WrapperDiagnostic("S01-020", "error", error.Message)
         }
+        runtime.NotifyTcpReady(serverId)
         WrapperProbe.Stage("tcp-ready")
         return Serve(listener, serverId, plan.Framing, diagnostics)
     }

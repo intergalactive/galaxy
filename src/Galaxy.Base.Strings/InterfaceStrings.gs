@@ -91,6 +91,10 @@ public shared class StringKeys {
     public let S08_178 string = "S08-178"
     public let S08_179 string = "S08-179"
     public let S08_180 string = "S08-180"
+    public let S08_181 string = "S08-181"
+    public let S08_182 string = "S08-182"
+    public let S08_183 string = "S08-183"
+    public let S08_184 string = "S08-184"
     public let S11_006 string = "S11-006"
     public let S11_027 string = "S11-027"
     public let S11_028 string = "S11-028"
@@ -480,6 +484,10 @@ public shared class InterfaceStrings {
             []SlotBinding{SlotBinding("size", "size")}),
         StringEntry.Literal(StringKeys.S08_179, "External tool request refused because the owning turn is stopping."),
         StringEntry.Literal(StringKeys.S08_180, "PowerShell 7.x is required. Install PowerShell 7.x and make pwsh available on PATH."),
+        StringEntry(StringKeys.S08_181, "Invalid shell option: <name>.", "", []SlotBinding{SlotBinding("name", "name value")}),
+        StringEntry.Literal(StringKeys.S08_182, "This shell already has a running execution."),
+        StringEntry(StringKeys.S08_183, "Shell working directory does not exist: <cwd>", "", []SlotBinding{SlotBinding("cwd", "cwd")}),
+        StringEntry.Literal(StringKeys.S08_184, "Could not locate an executable for bash."),
         StringEntry.Literal("S09-003", "Permission denied and could not request permission from user. The agent needed the user's approval and no one could answer."),
         StringEntry(StringKeys.S11_006, []string{
             "Agent started in background with agent_id: <id>. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified.",

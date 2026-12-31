@@ -36,7 +36,7 @@ internal data class ShellPlacementStamp(Cwd string?, Workspace IResolvedSessionW
 internal sealed class ShellReconfiguredException()
     : Exception(InterfaceStrings.Format(StringKeys.S08_164))
 
-internal sealed class ShellBusyException() : InvalidOperationException("This shell already has a running execution.")
+internal sealed class ShellBusyException() : InvalidOperationException(InterfaceStrings.Format(StringKeys.S08_182))
 
 internal data class ShellShutdown(ShellId string, ExecutionId int64, Reason ShellShutdownKind,
                                   ExitCode int32?, CommandSha256 string)
@@ -336,7 +336,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                                   output Action[ShellOutputChunk]? = nil, toolCallId string? = nil,
                                   agentId string? = nil, shapeErrors bool = false) Task[ShellExecution] {
         token.ThrowIfCancellationRequested()
-        if command.Contains('\0') { throw SessionCreate.Invalid("Invalid shell option: command.") }
+        if command.Contains('\0') { throw ShellOptions.Invalid("command") }
         if !ShellKillGuard.Allows(command, kind) { throw SessionCreate.Invalid(ShellDiagnosticStrings.UnsafeKill) }
         var execution ShellExecution
         var shell ShellRecord
@@ -349,7 +349,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                 if let current = existing.Last {
                     if current.State.Status == ShellStatus.Running || (current.Done.Task.IsFaulted && !current.CleanupConfirmed) {
                         if shapeErrors { throw ShellBusyException() }
-                        throw InvalidOperationException("This shell already has a running execution.")
+                        throw InvalidOperationException(InterfaceStrings.Format(StringKeys.S08_182))
                     }
                 }
                 if existing.Last?.Reconfigured == true || !SamePlacement(existing.Placement, placement) {

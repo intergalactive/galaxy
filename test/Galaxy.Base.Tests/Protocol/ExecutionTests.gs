@@ -460,11 +460,12 @@ internal sealed class RecordingExecutionTarget(backing IWorkspaceFiles? = nil,
     resolve Func[string, string]? = nil,
     readNoFollow Func[string, Stream?]? = nil,
     spawn Func[ExecutionSpawn, IExecutionProcess]? = nil,
-    spawnAsync Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]]? = nil) : IExecutionTarget, IWorkspaceFiles, IWorkspaceNoFollowReads {
+    spawnAsync Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]]? = nil,
+    kind string = "container") : IExecutionTarget, IWorkspaceFiles, IWorkspaceNoFollowReads {
     internal let Calls List[string] = List[string]()
     internal let Descriptors List[ExecutionTargetDescriptor] = List[ExecutionTargetDescriptor]()
     internal let Requests List[ExecutionSpawn] = List[ExecutionSpawn]()
-    public prop Kind string -> "container"
+    public prop Kind string -> kind
     public prop FeatureId string -> "recording-execution"
 
     public func Files(descriptor ExecutionTargetDescriptor) IWorkspaceFiles {

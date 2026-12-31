@@ -45,7 +45,10 @@ execution.
 - Support PowerShell 7.x only, as decided in intergalactive/galaxy#687.
   Windows PowerShell 5.1, other shells and later majors are never fallbacks.
   Resolve `pwsh` (`pwsh.exe` on Windows) and, before any user command runs,
-  probe it on the execution target that will launch the shell. The probe
+  probe it on the execution target that will launch the shell. Search only
+  fully qualified directories on the target's launch `PATH`, in order, and
+  select the first executable. Do not search the cwd or guessed install
+  locations. Locally, use the runtime host's current `PATH`. The probe
   must exit with status zero and print exactly a numeric major of 7 and
   `$PSHOME`. Cache only verified results, keyed by target and resolved
   executable; failures are always probed again. Bound the launch probe at
@@ -60,16 +63,21 @@ execution.
   block, so a successful pipeline finishes normally. A failed pipeline or
   terminating error exits with a nonzero `$LASTEXITCODE` when one is set,
   and otherwise with status 1.
-- Interim choices, pending a fuller specification:
-  - Resolution uses the first fully qualified directory on the runtime
-    host's `PATH` that contains an executable `pwsh`. It does not search
-    fixed install locations. The probe runs with the runtime's base
-    directory as its working directory and only `PATH` (plus `SystemRoot`
-    on Windows) in its environment.
-  - Prewarm is a resolver primitive. Server startup wiring and the option
-    to disable eager resolution belong to the hosting slices.
-  - Invalid shell options, a busy shell record, a missing working
-    directory and a missing Bash use uncatalogued diagnostic text.
+- As resolved in intergalactive/galaxy#749, a Windows host schedules its
+  optional 5-second prewarm on the local execution target. It uses the
+  runtime base directory and the same restricted `PATH` and `SystemRoot`
+  environment as local launch verification. Startup does not wait for or
+  require success; shutdown cancels and joins the server's prewarm.
+  The standalone host starts prewarm after opening its stdio connection
+  (without waiting for a `connect` request) or after publishing TCP
+  readiness. A failed TCP bind therefore never has to drain a probe
+  before reporting startup failure.
+  On Windows the supervisor inherits no handles, and the probe child
+  inherits only NUL stdin and its dedicated stdout and stderr pipes.
+  `--no-eager-powershell-resolution` and host-options bit 1 (value 2)
+  independently disable the prewarm, not launch verification.
+- S08-181 through S08-184 catalog invalid shell options, busy shells,
+  missing working directories, and missing Bash, respectively.
 - Follow-ups outside this slice: apply the same PowerShell 7 requirement to
   Galaxy-selected PowerShell hooks and the Windows `pwsh.exe` helper for
   WSL clipboard paste (unavailable when it cannot be verified), and remove

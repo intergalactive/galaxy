@@ -41,7 +41,7 @@ internal shared class WrapperArguments {
                     transports = transports | WrapperTransport.Stdio
                     continue
                 }
-                if flag == "--offline" {
+                if flag == "--offline" || flag == LaunchArguments.NoEagerPowerShellResolution {
                     launch.Add(flag)
                     continue
                 }

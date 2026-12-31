@@ -83,8 +83,8 @@ internal data class ShellOptions(NonInteractive bool? = nil,
             return result.ToImmutable()
         }
 
-        private func Invalid(name string) StructuredRequestException ->
-            SessionCreate.Invalid("Invalid shell option: $name.")
+        internal func Invalid(name string) StructuredRequestException ->
+            SessionCreate.Invalid(InterfaceStrings.Format(StringKeys.S08_181, []StringSlot{StringSlot("name value", name)}))
     }
 }
 
@@ -113,13 +113,14 @@ internal sealed class ShellResolver {
         }
     }
 
-    internal func Bash(knobs EnvironmentKnobRegistry) string {
+    internal func Bash(knobs EnvironmentKnobRegistry, isExecutable Func[string, bool]? = nil) string {
+        let executable = isExecutable ?? Func[string, bool](IsExecutable)
         let configured = knobs.ReadBashPath()
-        if configured != nil && IsExecutable(configured) { return configured }
+        if configured != nil && executable.Invoke(configured) { return configured }
         for path in []string{"/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash", "/run/current-system/sw/bin/bash"} {
-            if IsExecutable(path) { return path }
+            if executable.Invoke(path) { return path }
         }
-        throw Missing("bash")
+        throw FileNotFoundException(InterfaceStrings.Format(StringKeys.S08_184))
     }
 
     internal func PowerShellAsync(target BoundExecutionTarget, path string?, cwd string,
@@ -280,9 +281,6 @@ internal sealed class ShellResolver {
         private func LinuxAccess(directory int32, path nint, mode int32, flags int32) int32;
         @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "faccessat")
         private func MacAccess(directory int32, path nint, mode int32, flags int32) int32;
-
-        private func Missing(name string) FileNotFoundException ->
-            FileNotFoundException("Could not locate an executable for $name.")
     }
 }
 

@@ -60,6 +60,8 @@ public data class LaunchDiagnostic(Id string, SlotName string? = nil, SlotValue 
 }
 
 public shared class LaunchArguments {
+    internal const NoEagerPowerShellResolution string = "--no-eager-powershell-resolution"
+
     public func TakesValue(flag string) bool ->
         flag is "--data-dir" or "--config-source" or "--secret-store" or "--secret-store-key" or "--secret-store-new-key" or "--proxy-mode" or
             "--log-level" or "--log-dir" or "--offline-allow-host" or "--model-family" or "--containment-helper" or "--replay" or
@@ -97,11 +99,16 @@ public shared class LaunchArguments {
         var idleTimeout TimeSpan? = nil
         var ignoredIdleTimeout string? = nil
         var offline = false
+        var disablePowerShellPrewarm = false
 
         for var i = 0; i < args.Count; i++ {
             let token = args[i]
             if token == "--offline" {
                 offline = true
+                continue
+            }
+            if token == NoEagerPowerShellResolution {
+                disablePowerShellPrewarm = true
                 continue
             }
             let equalsAt = token.IndexOf('=')
@@ -216,6 +223,7 @@ public shared class LaunchArguments {
         launch.IgnoredSessionIdleTimeout = ignoredIdleTimeout
         launch.ModelFamily = modelFamily
         launch.ContainmentHelperPath = containmentHelper
+        launch.DisablePowerShellPrewarm = disablePowerShellPrewarm
         launch.BundledBinaryRoot = bundledBinaryRoot
         launch.Parsed = true
         return (launch, nil, level)

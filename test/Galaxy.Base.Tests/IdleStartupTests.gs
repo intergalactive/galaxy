@@ -55,6 +55,9 @@ public class IdleStartupTests {
                             "--data-dir", data, "--test-wrapper-idle-ready"} {
             info.ArgumentList.Add(arg)
         }
+        // The Windows PowerShell prewarm is a specified background warmup that starts a contained child.
+        // Turn it off so this check still proves that everything else waits for the first request.
+        if OperatingSystem.IsWindows() { info.ArgumentList.Add("--no-eager-powershell-resolution") }
         // The CLR's diagnostic socket, clock hook and test observer are not part of this launch.
         info.Environment["DOTNET_EnableDiagnostics"] = "0"
         info.Environment["GALAXY_RUNTIME_PROCESS_FILE_LOGGING"] = "0"

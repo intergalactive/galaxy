@@ -765,6 +765,95 @@ public class RunnerTests {
     }
 
     @Fact
+    public async func OnTimePeerVerdictPassesWithLateTeardown() Task {
+        using let directory = TestTempDirectory("conformance-peer-on-time-verdict")
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let clock = LaggingTimerClock()
+        let runner = ScenarioRunner("dotnet", clock)
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let scenario = PeerVerdictTimingScenario()
+        using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
+        let log = PeerResultLog(peer.VerdictsDirectory)
+        await log.WriteStartedAsync(0)
+        let reading = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseRead = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let start = clock.GetTimestamp()
+        let driver = DriverProcess(child, clock, beforeTerminate: () -> {
+            clock.MoveTimestampPastDeadline()
+            return Task.CompletedTask
+        }, beforeRead: token -> {
+            let _ = reading.TrySetResult()
+            return releaseRead.Task.WaitAsync(token)
+        })
+        let retained = RetainedDrivers()
+        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
+        try {
+            await reading.Task.WaitAsync(watchdog.Token)
+            await log.WriteCompletedAsync(0, 0)
+            clock.Inner.Advance(TimeSpan.FromMilliseconds(25))
+            releaseRead.SetResult()
+            let result = await run.WaitAsync(watchdog.Token)
+            Assert.True(result.Duration > Execution.Budget())
+            Assert.Null(result.Error)
+            Assert.Null(result.Failure)
+        } finally {
+            let _ = releaseRead.TrySetResult()
+            watchdog.Cancel()
+            let _ = await run
+            await retained.FinishAsync()
+        }
+    }
+
+    @Fact
+    public async func PeerVerdictPublishedAfterTheScenarioDeadlineIsRejected() Task {
+        using let directory = TestTempDirectory("conformance-peer-late-verdict")
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let clock = LaggingTimerClock()
+        let runner = ScenarioRunner("dotnet", clock)
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let scenario = PeerVerdictTimingScenario()
+        using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
+        let log = PeerResultLog(peer.VerdictsDirectory)
+        await log.WriteStartedAsync(0)
+        let start = clock.GetTimestamp()
+        let driver = DriverProcess(child, clock, beforeTerminate: () -> {
+            clock.MoveTimestampPastDeadline()
+            return log.WriteCompletedAsync(0, 0)
+        })
+        let retained = RetainedDrivers()
+        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
+        try {
+            let result = await run.WaitAsync(watchdog.Token)
+            Assert.Null(result.Error)
+            Assert.Equal("peer incarnation 0 published its verdict after the scenario deadline", result.Failure)
+        } finally {
+            watchdog.Cancel()
+            let _ = await run
+            await retained.FinishAsync()
+        }
+    }
+
+    private class LaggingTimerClock : TimeProvider {
+        internal let Inner ManualTimeProvider = ManualTimeProvider()
+        private var offset int64 = 0L
+
+        internal func MoveTimestampPastDeadline() {
+            // Advance the runner's clock without dispatching callbacks at the deadline.
+            Volatile.Write(ref offset, (Execution.Budget() + TimeSpan.FromSeconds(1)).Ticks)
+        }
+
+        public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
+        public override func GetTimestamp() int64 -> Inner.GetTimestamp() + Volatile.Read(in offset)
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
+            Inner.CreateTimer(callback, state, dueTime, period)
+    }
+
+    private func PeerVerdictTimingScenario() JsonElement {
+        return SuiteJson.Parse("{\"id\":\"verdict-timing\",\"title\":\"peer verdict timing\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.ping\",\"args\":{\"echo\":7},\"expect\":{\"result\":7}}],\"peer\":[{\"exit\":{\"code\":0}}]}")
+    }
+
+    @Fact
     public async func FailedStepWaitsForLaunchedPeersBeforeReporting() Task {
         using let directory = TestTempDirectory("conformance-peer-failed-step")
         using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)

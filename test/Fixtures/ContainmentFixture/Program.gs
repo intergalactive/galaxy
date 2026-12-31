@@ -335,13 +335,15 @@ async func CheckShortSocketsAsync(helper string, mode string) Task[int32] {
             // The product bounds probe connection and exchange with one 18-second deadline.
             let reply = ContainmentProbe.Run(launch, owner, image.Identity)
             if reply != "${ProcessContainment.SupervisorArgument} ${BuildIdentity.Version}\n" {
-                throw IOException("The probe did not return the expected version after socket unlink.")
+                throw IOException("The probe did not return the expected version; got: ${reply ?? "<nil: deadline or owner failure>"}")
             }
         } else if mode == "supervisor" {
             Console.Error.WriteLine("socket-umask (supervisor): starting and connecting the driver")
-            using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
+            // Startup (10 s) and cleanup (12 s) leave cold-start headroom under the 30 s watchdog.
+            using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
             let driver = ContainmentLaunch(helper, []string{"normal"}, environment: env)
             let child = await ProcessContainment.StartAsync(driver, launch, deadline.Token, Path.GetTempPath())
+            var unlinkFailure Exception? = nil
             try {
                 Console.Error.WriteLine("socket-umask (supervisor): checking that the connected sockets were unlinked")
                 let directory = Path.GetDirectoryName(helper)!!
@@ -349,10 +351,17 @@ async func CheckShortSocketsAsync(helper string, mode string) Task[int32] {
                 if Directory.Exists(socketDirectory) {
                     throw IOException("The supervisor socket directory still exists after the driver connected.")
                 }
+            } catch (error Exception) {
+                unlinkFailure = error
+                rethrow
             } finally {
                 Console.Error.WriteLine("socket-umask (supervisor): terminating the driver and releasing the supervisor")
                 // The driver is waiting on stdin; skip the cooperative grace period.
-                await child.DisposeAsync(TimeSpan.Zero).AsTask().WaitAsync(TimeSpan.FromSeconds(12))
+                try {
+                    await child.DisposeAsync(TimeSpan.Zero).AsTask().WaitAsync(TimeSpan.FromSeconds(12))
+                } catch (error Exception) when unlinkFailure != nil {
+                    Console.Error.WriteLine("socket-umask (supervisor): cleanup also failed: $error")
+                }
             }
         } else {
             throw ArgumentException("Unknown socket-umask mode: $mode")

@@ -352,7 +352,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         // Once claimed, the timeout cannot be undone by a racing request or resume.
         let failure = await CaptureCloseFailureAsync(ShutdownUnderLifecycleAsync(SessionShutdownKind.TimedOut,
             CancellationToken.None, nil, nil, "routine", nil)).ConfigureAwait(false)
-        if failure != nil { BeginClose(kind: SessionShutdownKind.TimedOut, shutdownType: "error") }
+        if failure != nil { BeginClose(kind: SessionShutdownKind.TimedOut) }
         await disposal.ConfigureAwait(false)
         failure?.Throw()
         return true

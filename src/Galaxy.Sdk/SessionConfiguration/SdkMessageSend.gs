@@ -13,16 +13,14 @@ import System.Threading.Tasks
 internal shared class SdkMessageSend {
     internal const WrappedResponseSchemaFeature string = "sendResponseSchemaEnvelope"
     private let documentOptions JsonDocumentOptions = JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth}
-    internal func Parameters(id string, options MessageOptions) JsonElement {
+    internal func Parameters(id string, options MessageOptions, typedSchema JsonElement? = nil) JsonElement {
         if options == nil { throw ArgumentNullException(nameof(options)) }
         if options.Prompt == nil { throw ArgumentException("A prompt is required.", nameof(options)) }
+        ValidateSchemaOptions(options, typedSchema != nil)
         let mode = options.Mode
-        let responseFormat = if let schema = options.ResponseSchema {
+        let responseFormat = if let schema = typedSchema ?? options.ResponseSchema {
             if schema.ValueKind != JsonValueKind.Object {
                 throw ArgumentException("A response schema must be a JSON object.", nameof(options))
-            }
-            if mode is SendDeliveryMode.Immediate or SendDeliveryMode.Interrupt {
-                throw ArgumentException("A response schema cannot be used with immediate or interrupt mode.", nameof(options))
             }
             SendResponseFormat{JsonSchema: ResponseSchema(schema)}
         } else { nil }
@@ -51,6 +49,18 @@ internal shared class SdkMessageSend {
         if let effort = options.ReasoningEffort { args.ReasoningEffort = SendReasoningEffort(effort) }
         let payload = JsonSerializer.SerializeToElement(args, RpcJsonContext.Default.SessionSendParams)
         return if args.Attachments == nil { payload } else { StripTaggedFilesEntries(payload) }
+    }
+
+    internal func ValidateSchemaOptions(options MessageOptions, typed bool) {
+        let hasExplicitSchema = options.ResponseSchema != nil
+        if typed && hasExplicitSchema {
+            throw ArgumentException("A typed result cannot be combined with a response schema.", nameof(options))
+        }
+        if typed || hasExplicitSchema {
+            if options.Mode is SendDeliveryMode.Immediate or SendDeliveryMode.Interrupt {
+                throw ArgumentException("A response schema cannot be used with immediate or interrupt mode.", nameof(options))
+            }
+        }
     }
 
     internal async func SendAsync(rpc SdkRpcRequests, parameters JsonElement, token CancellationToken) Task[string] {

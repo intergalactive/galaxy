@@ -710,7 +710,7 @@ jobs:
           pattern: checkpoint-p02-*
           path: checkpoint-reports
 
-      - name: Require checkpoint-p02, p03-session-lifecycle, p03-a0, and p03-a evidence from every expected RID
+      - name: Require checkpoint-p02, p03-session-lifecycle, p03-a0, p03-a, and p03-sdk-tool evidence from every expected RID
         if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
         env:
           EXPECTED_RIDS: ${{ steps.rid_jobs.outputs.expected_rids }}

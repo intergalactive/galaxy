@@ -1,5 +1,12 @@
 {
+  "02-U035": [
+    "replay-002"
+  ],
+  "03-U041": [
+    "replay-002"
+  ],
   "18-U087": [
+    "replay-002",
     "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.CatalogConstsAreExactlyTheTagsAndMarkers",
     "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.DirectReplayRemovalsAgreeAcrossCatalogIndexAndReplayTable",
     "xunit:Galaxy.Architecture.Tests.TagIndexLintTests.EveryCatalogTagAndMarkerHasAnIndexRow",

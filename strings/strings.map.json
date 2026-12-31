@@ -725,6 +725,60 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "LineAliasUsesOnlyItsTargetLineSlots"
   },
+  "S08-041": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "CreateRefusesADirectoryAndAMissingParentOnTheLocalTarget"
+  },
+  "S08-042": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "CreateOverAnExistingFileFailsWithoutWriting"
+  },
+  "S08-043": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "CreateCountsUtf16CharactersAfterLineEndingNormalization"
+  },
+  "S08-044": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "SingleEditReplacesOneOccurrence"
+  },
+  "S08-045": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "IdenticalTextsChangeNothingWithoutPermission"
+  },
+  "S08-046": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "ReplaceAllWithoutAnOccurrenceIsNoMatch"
+  },
+  "S08-047": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "AmbiguousOldTextNamesEveryMatch"
+  },
+  "S08-048": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "MissingOldTextFailsOnANonEmptyFile"
+  },
+  "S08-049": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "MissingNewTextFails"
+  },
   "S08-050": {
     "sliceId": "P03.09",
     "testAssembly": "Galaxy.Base.Tests",
@@ -754,6 +808,36 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "DeferredToolPipelineRowsFormatExactly"
+  },
+  "S08-125": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "EditsWithTopLevelFieldsAreInvalid"
+  },
+  "S08-126": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "ReplaceAllReplacesEveryExactOccurrence"
+  },
+  "S08-127": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "EditsApplyTogetherWithOnePermissionWriteAndCapture"
+  },
+  "S08-128": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "FailingEntryAppliesNoEdit"
+  },
+  "S08-129": {
+    "sliceId": "P03.123",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FileEditToolTests",
+    "testMethod": "OverlappingEntriesApplyNoEdit"
   },
   "S08-164": {
     "sliceId": "P01.14",
@@ -959,6 +1043,18 @@
     "testType": "Galaxy.Sdk.Tests.SdkErrorTests",
     "testMethod": "DeadlineMapsToTheStandardTimeoutExceptionAndExactCatalogText"
   },
+  "S16-013": {
+    "sliceId": "P03.93",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkSendAndWaitTests",
+    "testMethod": "AbortedRunThrowsTheExactAbortText"
+  },
+  "S16-014": {
+    "sliceId": "P03.93",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkSendAndWaitTests",
+    "testMethod": "PathBAutopilotErrorThrowsTheExactText"
+  },
   "S16-015": {
     "sliceId": "P03.79",
     "testAssembly": "Galaxy.Sdk.Tests",
@@ -994,6 +1090,12 @@
     "testAssembly": "Galaxy.Sdk.Tests",
     "testType": "Galaxy.Sdk.Tests.SdkErrorTests",
     "testMethod": "LocalFeatureAndExperimentalErrorsUseTheExactCatalogMessages"
+  },
+  "S16-023": {
+    "sliceId": "P03.93",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkSendAndWaitTests",
+    "testMethod": "InvalidStructuredOutputThrowsTheExactTextWithTheRawContent"
   },
   "S16-024": {
     "sliceId": "P02.20",

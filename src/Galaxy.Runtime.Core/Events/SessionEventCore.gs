@@ -965,7 +965,8 @@ internal class SessionEventCore : IDisposable {
         let envelope = prepared.Envelope
         envelopes.AdmitLive(envelope)
         let assets = if Externalizer.CarriesAssets(envelope.Type) { projected.BinaryAssets } else { nil }
-        let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets, input.ResumeReplyConnection)
+        let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets,
+            input.ResumeReplyConnection, input.ExternalToolReply)
         latestLiveTimestamp = record.Timestamp
         if recordOrdinal == 1L && record.Type == "session.start" {
             detachedForListing = ProjectionField.Text(envelope.Data, "detachedFromSpawningParentSessionId") != nil
@@ -1058,7 +1059,8 @@ internal class SessionEventCore : IDisposable {
             let (processed, controls) = Preprocess(emission)
             var input = processed with { Data = stamp?.Invoke(processed) ?? processed.Data }
             if input.Data.ValueKind != JsonValueKind.Object { throw EventEmissionException("Expected an object in event data.") }
-            let ephemeral = EventEmissionFields.Ephemeral(input.Type, input.Data, input.Ephemeral)
+            let ephemeral = if input.UseExplicitDurability { input.Ephemeral }
+                else { EventEmissionFields.Ephemeral(input.Type, input.Data, input.Ephemeral) }
             let envelope = envelopes.PrepareLive(input with { Ephemeral = ephemeral })
             let matcher = redaction?.Snapshot()
             if prompt != nil {

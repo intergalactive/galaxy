@@ -243,7 +243,8 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles, IVersionedDocumentF
                 default: WorkspaceEntryKind.Other
             }
             let time = DateTimeOffset.FromUnixTimeSeconds(entry.ModificationTime).AddTicks(entry.ModificationTimeNanoseconds / 100L)
-            return WorkspaceStat(kind, if kind == WorkspaceEntryKind.File { entry.Size } else { nil }, time)
+            return WorkspaceStat(kind, if kind == WorkspaceEntryKind.File { entry.Size } else { nil }, time,
+                nil, if kind == WorkspaceEntryKind.File { UnixFileMode(entry.Mode & 0xFFF) } else { nil })
         }
         // Named pipes live in the device namespace and cannot be statted as filesystem entries.
         let windowsPath = path.Replace('/', '\\')

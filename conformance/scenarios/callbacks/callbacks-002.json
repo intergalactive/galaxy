@@ -1,6 +1,6 @@
 {
   "id": "callbacks-002",
-  "title": "SDK tool handlers are declared before create, deduplicated, aborted by completion and replaced by setTools",
+  "title": "SDK tool definitions project without invocation, and handlers are installed, deduplicated, aborted and replaced",
   "tier": "wire",
   "covers": [
     "16 §11.2",
@@ -14,6 +14,20 @@
     "experimental": true
   },
   "steps": [
+    {
+      "op": "defineTool",
+      "args": { "name": "probe", "handler": { "throw": "Must not run when defined" } },
+      "expect": {
+        "result": { "$exact": true, "name": "probe", "description": "", "parameters": { "$exact": true, "type": "object" }, "hasHandler": true }
+      }
+    },
+    {
+      "op": "defineTool",
+      "args": { "name": "plain", "description": "A declaration", "parameters": { "type": "string" }, "skipPermission": true },
+      "expect": {
+        "result": { "$exact": true, "name": "plain", "description": "A declaration", "parameters": { "type": "string" }, "skipPermission": true, "hasHandler": false }
+      }
+    },
     {
       "op": "client.new"
     },

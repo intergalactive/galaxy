@@ -79,12 +79,13 @@ internal sealed class SessionSettingsState(settings SettingsSnapshot, repository
 
 internal data class SessionBuiltinTools(Definitions JsonElement, OfflineRemoved ImmutableArray[string])
 
-internal data class ExternalToolRegistration(Owner WeakReference[ConnectionScope], Tools ImmutableArray[SessionTool]) {
+internal data class ExternalToolRegistration(Owner WeakReference[ConnectionScope], Tools ImmutableArray[SessionTool],
+                                             Reply ExternalToolReplyGate? = nil) {
     internal func LiveOwner() ConnectionScope? ->
         if Owner.TryGetTarget(out let target) && target.IsExternalToolOwnerLiveLocked { target } else { nil }
 }
 
-internal data class ExternalToolClaim(Owner ConnectionScope, Tool SessionTool)
+internal data class ExternalToolClaim(Owner ConnectionScope, Tool SessionTool, Reply ExternalToolReplyGate? = nil)
 
 internal data class SessionToolConfiguration(Policy SessionToolPolicy, Inputs SessionToolInputs? = nil,
                                              Surface SessionToolSurface? = nil, Builtins SessionBuiltinTools? = nil,
@@ -140,19 +141,22 @@ internal sealed class SessionToolState {
         }
     }
 
-    internal func ReplaceExternalLocked(route LiveSession, owner ConnectionScope, definitions ImmutableArray[SessionTool]) bool {
+    internal func ReplaceExternalLocked(route LiveSession, owner ConnectionScope, definitions ImmutableArray[SessionTool],
+                                        reply ExternalToolReplyGate?) bool {
         let current = ReadConfiguration(route)
-        let next = PlanExternalLocked(current, owner, definitions)
+        let next = PlanExternalLocked(current, owner, definitions, reply)
         let updated = current.WithRegistrations(next).BuildSurface(route, EffectiveModel ?? route.Scope.ModelSelection.Identity)
+        let previous = current.Inputs?.ExternalDefinitions ?? default(JsonElement)
+        let replacement = updated.Inputs?.ExternalDefinitions ?? default(JsonElement)
+        let changed = !OpaqueJsonEquality.Same(previous, replacement)
         Configuration = updated
         ExternalRevision++
         ExternalReplacementTools = updated.Inputs?.ExternalTools ?? ImmutableArray[SessionTool].Empty
-        let previous = current.Inputs?.ExternalDefinitions ?? default(JsonElement)
-        let replacement = updated.Inputs?.ExternalDefinitions ?? default(JsonElement)
-        return !OpaqueJsonEquality.Same(previous, replacement)
+        return changed
     }
 
-    internal func PlanExternalLocked(current SessionToolConfiguration, owner ConnectionScope, definitions ImmutableArray[SessionTool])
+    internal func PlanExternalLocked(current SessionToolConfiguration, owner ConnectionScope, definitions ImmutableArray[SessionTool],
+                                     reply ExternalToolReplyGate? = nil)
                                      ImmutableArray[ExternalToolRegistration] {
         let names = HashSet[string](definitions.Select(tool -> tool.Name), StringComparer.Ordinal)
         let next = if current.Registrations.IsDefault { ImmutableArray.CreateBuilder[ExternalToolRegistration]() }
@@ -172,9 +176,9 @@ internal sealed class SessionToolState {
         }
         let owned = definitions.Select(tool -> tool with { ExternalOwnerId = owner.ExternalToolOwnerId }).ToImmutableArray()
         if index < 0 {
-            if !owned.IsEmpty { next.Add(ExternalToolRegistration(WeakReference[ConnectionScope](owner), owned)) }
+            if !owned.IsEmpty { next.Add(ExternalToolRegistration(WeakReference[ConnectionScope](owner), owned, reply)) }
         } else if owned.IsEmpty { next.RemoveAt(index) }
-        else { next[index] = ExternalToolRegistration(WeakReference[ConnectionScope](owner), owned) }
+        else { next[index] = ExternalToolRegistration(WeakReference[ConnectionScope](owner), owned, reply) }
         return next.ToImmutable()
     }
 
@@ -211,7 +215,7 @@ internal sealed class SessionToolState {
             if let owner = registration.LiveOwner() {
                 if owner.ExternalToolOwnerId != offeredOwner { continue }
                 for tool in registration.Tools {
-                    if tool.Name == name { return ExternalToolClaim(owner, tool) }
+                    if tool.Name == name { return ExternalToolClaim(owner, tool, registration.Reply) }
                 }
             }
         }
@@ -430,10 +434,12 @@ internal sealed class LiveSession : IDisposable {
     internal prop TurnDriver TurnLoopDriver -> QueueAndTurn.Driver
     internal prop Phase LiveSessionPhase -> LifecycleFlags.Phase
 
-    internal async func PublishPendingRequestAsync(kind string, plan PendingRequestPlan, token CancellationToken) Task[RecordedSessionEvent] {
+    internal async func PublishPendingRequestAsync(kind string, plan PendingRequestPlan, token CancellationToken,
+                                                   reply ExternalToolReplyGate? = nil) Task[RecordedSessionEvent] {
         var published RecordedSessionEvent?
         try {
-            published = await Events.TryEmitClaimedAsync(EventEmission(plan.Event.Type, plan.Event.Data),
+            let emission = EventEmission(plan.Event.Type, plan.Event.Data) with { ExternalToolReply = reply }
+            published = await Events.TryEmitClaimedAsync(emission,
                 () -> PendingRequests.Store.TryClaimPublication(kind, plan.RequestId), token).ConfigureAwait(false)
         } catch {
             let _ = await PendingRequests.Store.CancelAsync(kind, plan.RequestId, "Requested event publication failed").ConfigureAwait(false)

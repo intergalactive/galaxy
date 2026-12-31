@@ -283,6 +283,8 @@ async func Main(args []string) Task[int32] {
     }
     if args[0] == "self-test" && OperatingSystem.IsLinux() {
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        // Keep the drain deadline independent of the startup and exit watchdog.
+        using let pumps = CancellationTokenSource()
         let start = Self()
         start.ArgumentList.Add("orphan")
         start.ArgumentList.Add("detach")
@@ -291,7 +293,7 @@ async func Main(args []string) Task[int32] {
                                                        ContainmentLaunch(host.FileName, host.ArgumentList), watchdog.Token)
         try {
             using let output = StreamReader(run.StandardOutput)
-            let stderr = run.StandardError.CopyToAsync(Stream.Null, watchdog.Token)
+            let stderr = run.StandardError.CopyToAsync(Stream.Null, pumps.Token)
             let ready = await output.ReadLineAsync(watchdog.Token)
             if !Int32.TryParse(ready, out let pid) {
                 return 4
@@ -302,14 +304,16 @@ async func Main(args []string) Task[int32] {
             if exitCode != 23 || members.Count != 1 || members[0] != pid {
                 return 5
             }
-            let rest = output.ReadToEndAsync(watchdog.Token)
+            let rest = output.ReadToEndAsync(pumps.Token)
             await run.TerminateAsync(TimeSpan.Zero)
             if !await run.DrainOutputAsync(rest, stderr, FixtureWatchdog.Timeout) {
+                Console.Error.WriteLine("containment NativeAOT self-test timed out draining stdout and stderr")
                 return 6
             }
             Console.WriteLine("containment NativeAOT self-test passed")
             return 0
         } finally {
+            await pumps.CancelAsync()
             await run.DisposeAsync()
         }
     }

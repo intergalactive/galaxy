@@ -99,7 +99,8 @@ internal class SdkClientConnection {
         let requests = SdkRpcRequests(SdkJsonTransport(input, output,
             framing == RuntimeFraming.Ndjson ? FramingKind.Ndjson : FramingKind.ContentLength),
             resolveCallback, logger: logger, notify: notify, childExited: () -> HasExited, clock: clock,
-            describeWriteLoss: DescribeWriteLoss, recordWriteLoss: recordWriteLoss, initialization: initialization)
+            describeWriteLoss: DescribeWriteLoss, recordWriteLoss: recordWriteLoss, initialization: initialization,
+            connectionExit: Exit)
         let _ = Interlocked.Exchange(ref rpc, requests)
         if Exit.Status == TaskStatus.RanToCompletion { requests.SuppressWrites() }
         engine = RunEngineAsync(input, output)

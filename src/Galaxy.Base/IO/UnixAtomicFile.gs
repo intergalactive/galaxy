@@ -258,6 +258,11 @@ internal shared class UnixAtomicFile {
         }
     }
 
+    internal func TryOpenRelativeRead(directory SafeFileHandle, name string) SafeFileHandle? {
+        let (handle, _) = OpenExisting(directory, name, name, false)
+        return handle
+    }
+
     @SupportedOSPlatform("macos")
     internal func TryPublishDarwinNewEntry(directory SafeFileHandle, source string, target string) bool {
         let from = Marshal.StringToCoTaskMemUTF8(source)

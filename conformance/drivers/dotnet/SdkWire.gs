@@ -31,6 +31,8 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         driver.Errors.Register[GalaxyStartupException]("startupFailed")
         driver.Errors.Register[GalaxyRpcException]("rpcError", error -> error.Code, nil)
         driver.Errors.Register[GalaxyProtocolException]("disconnected")
+        driver.Errors.Register[GalaxyRunAbortedException]("aborted")
+        driver.Errors.Register[StructuredOutputException]("structuredOutput", nil, error -> error.Problems.ToArray())
         driver.Errors.Register[SessionDisconnectedException]("disconnected")
         driver.Ops.Register("client.new", (args, token) -> NewAsync(driver, args, token))
         driver.Ops.Register("client.createSession", (args, token) -> CreateSessionAsync(driver, args, token))
@@ -42,6 +44,7 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
                 .ConfigureAwait(false)
             return JsonElement()
         })
+        driver.Ops.Register("session.sendAndWait", SendAndWaitAsync)
         driver.Ops.Register("client.start", async (_, token) -> {
             await Client().StartAsync(token)
             return JsonElement()
@@ -154,6 +157,22 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         })
     }
 
+    private async func SendAndWaitAsync(args JsonElement, token CancellationToken) Task[JsonElement] {
+        let session = sessions.GetValueOrDefault(SuiteJson.Text(args, "session")) ??
+            throw InvalidOperationException("unknown session alias")
+        let timeout = if args.TryGetProperty("timeoutMs", out let ms) { TimeSpan.FromMilliseconds(ms.GetInt32()) } else { nil as TimeSpan? }
+        let reply = await session.SendAndWaitAsync(SuiteJson.Text(args, "prompt"), timeout, token).ConfigureAwait(false)
+        return ObjectValue(writer -> {
+            writer.WritePropertyName("response")
+            if let message = reply {
+                writer.WriteStartObject()
+                writer.WriteString("type", "assistant.message")
+                writer.WriteString("content", message.Data.Content)
+                writer.WriteEndObject()
+            } else { writer.WriteNullValue() }
+        })
+    }
+
     private func Bind(driver DriverShell, options JsonElement, name string) Func[JsonElement?, CancellationToken, Task[JsonElement]]? {
         if !options.TryGetProperty(name, out let behavior) { return nil }
         let interpreter = driver.Bind(name, behavior)
@@ -173,18 +192,18 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         let description = if entry.TryGetProperty("description", out let text) && text.ValueKind == JsonValueKind.String {
             text.GetString()
         } else { nil }
-        let schema = if entry.TryGetProperty("parameters", out let parameters) { parameters.Clone() } else { default(JsonElement) }
+        let schema = if entry.TryGetProperty("parameters", out let parameters) { parameters.Clone() }
+            else { SuiteJson.Parse("{\"type\":\"object\"}") }
         let flags = ToolFlags(entry)
         if !entry.TryGetProperty("handler", out let behavior) {
-            return DriverToolDeclaration(name, description ?? "",
-                if schema.ValueKind == JsonValueKind.Undefined { SuiteJson.Parse("{\"type\":\"object\"}") } else { schema }, flags)
+            return DriverToolDeclaration(name, description ?? "", schema, flags)
         }
         let interpreter = driver.Bind(name, behavior)
         let handler Func[ToolInvocation, CancellationToken, Task[object?]] = async (invocation, token) ->
             (await interpreter.InvokeAsync(invocation.Arguments, token).ConfigureAwait(false)).Value as object
         let function = GalaxyTool.DefineTool(handler, GalaxyToolOptions{Name: name, Description: description},
             AIFunctionFactoryOptions{AdditionalProperties: flags})
-        return if schema.ValueKind == JsonValueKind.Undefined { function } else { DriverToolFunction(function, schema) }
+        return DriverToolFunction(function, schema)
     }
 
     private func ToolFlags(entry JsonElement) Dictionary[string, object?] {

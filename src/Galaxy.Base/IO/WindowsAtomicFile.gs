@@ -403,6 +403,110 @@ internal shared class WindowsAtomicFile {
         }
     }
 
+    internal func OpenRewindRoot(root string) SafeFileHandle {
+        // A UNC or device root need not give stable local file identities or relative opens.
+        if root.Length != 3 || !char.IsAsciiLetter(root[0]) || root[1] != ':' || root[2] != '\\' ||
+            DriveInfo(root).DriveType == DriveType.Network {
+            throw IOException("The rewind session directory must be on a local volume.")
+        }
+        let handle = PinDirectory(root, true)
+        try {
+            CheckRewindDirectory(handle, root)
+            if !string.Equals(FinalPath(handle, root, false).TrimEnd('\\'), ExtendedPath(root).TrimEnd('\\'),
+                StringComparison.OrdinalIgnoreCase) {
+                throw IOException("The rewind volume root resolves to a different directory.")
+            }
+            using let observed = PinDirectory(root, true)
+            CheckRewindIdentity(handle, observed, root)
+            return handle
+        } catch (Exception) {
+            handle.Dispose()
+            rethrow
+        }
+    }
+
+    internal func OpenRewindDirectory(parent SafeFileHandle, name string, create bool, privateOnly bool,
+                                      beforeIdentityCheck Action[string]?) SafeFileHandle {
+        // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, plus READ_CONTROL and create rights for private directories.
+        let access = if privateOnly { 0x20087u } else { 0x81u }
+        var child SafeFileHandle? = nil
+        if create {
+            try {
+                child = CreateStage(parent, name, access | 0x100000u, false, PrivateStageDescriptor(), directory: true)
+            } catch (error IOException) when ((error.HResult & 0xFFFF) is 80 or 183) {
+                // Open the existing entry relative to the same parent; never follow a collision.
+            }
+        }
+        let opened = child ?? OpenLogEntry(parent, name, 1, access, 7)
+            ?? throw IOException("The rewind directory '$name' is missing.")
+        try {
+            CheckRewindDirectory(opened, name)
+            beforeIdentityCheck?.Invoke(name)
+            using let observed = OpenLogEntry(parent, name, 1, 0x80, 7)
+            CheckRewindIdentity(opened, observed, name)
+            return opened
+        } catch (Exception) {
+            opened.Dispose()
+            rethrow
+        }
+    }
+
+    internal func RequirePrivateRewindDirectory(handle SafeFileHandle, name string) {
+        CheckRewindDirectory(handle, name)
+        using let user = WindowsIdentity.GetCurrent()
+        if !SupportsAcls(handle, name) || !LaunchDirectory.WindowsOwnedAndPrivate(GetDacl(handle, name, true), user.User) {
+            throw IOException("The rewind directory '$name' is not private.")
+        }
+    }
+
+    internal func WriteRewindBlob(parent SafeFileHandle, staging string, name string, bytes []uint8) {
+        let acl = PrivateStageDescriptor()
+        // DELETE | READ_CONTROL | SYNCHRONIZE | FILE_READ_ATTRIBUTES | FILE_WRITE_DATA.
+        using let handle = CreateStage(parent, staging, 0x130082u, false, acl, allowPathFallback: false)
+        try {
+            CheckLogEntry(handle, staging)
+            if !IsPrivateOwnerAcl(GetDacl(handle, staging, true), acl) {
+                throw IOException("The rewind staging file is not private.")
+            }
+            let _ = Identity(handle, staging)
+            RandomAccess.Write(handle, bytes, 0L)
+            RandomAccess.FlushToDisk(handle)
+            let error = RenameHandle(handle, name, true, parent)
+            if error != 0 { throw Win32Failure("Cannot publish the rewind backup", name, error) }
+        } catch (Exception) {
+            RollBackStage(handle, staging, false)
+            rethrow
+        }
+    }
+
+    internal func OpenRewindBlob(parent SafeFileHandle, name string) FileStream? {
+        guard let handle = OpenLogEntry(parent, name, 1, 0x81, 3) else { return nil }
+        try {
+            if (Attributes(handle, name) & 0x450) != 0 {
+                handle.Dispose()
+                return nil
+            }
+            using let observed = OpenLogEntry(parent, name, 1, 0x80, 7)
+            CheckRewindIdentity(handle, observed, name)
+            return FileStream(handle, FileAccess.Read, 1)
+        } catch (Exception) {
+            handle.Dispose()
+            rethrow
+        }
+    }
+
+    private func CheckRewindDirectory(handle SafeFileHandle, name string) {
+        if (Attributes(handle, name) & 0x410) != 0x10 {
+            throw IOException("The rewind directory '$name' is not a directory or is a reparse point.")
+        }
+    }
+
+    private func CheckRewindIdentity(opened SafeFileHandle, observed SafeFileHandle?, name string) {
+        if observed == nil || Identity(opened, name) != Identity(observed, name) {
+            throw IOException("The rewind entry '$name' changed identity.")
+        }
+    }
+
     internal func CreatePrivateLogEntry(parent SafeFileHandle, name string) SafeFileHandle {
         let expected = PrivateStageDescriptor()
         // The synchronous NtCreateFile path requires explicit SYNCHRONIZE access.

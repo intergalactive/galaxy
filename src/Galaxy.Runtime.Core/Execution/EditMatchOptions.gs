@@ -3,7 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import System.Text.Json
 
-internal data class EditMatchOptions(MaxFuzzyLevel int32 = 10, MissFeedback bool = false) {
+internal data class EditMatchOptions(MaxFuzzyLevel int32 = 10, MissFeedback bool = false, ResultFeedback bool = false) {
     shared {
         internal func Resolve(sessionOptions JsonElement, policy ModelPolicy?, flags FeatureFlagSnapshot?) EditMatchOptions {
             let session = if sessionOptions.ValueKind == JsonValueKind.Object &&
@@ -19,8 +19,9 @@ internal data class EditMatchOptions(MaxFuzzyLevel int32 = 10, MissFeedback bool
                 overrides.TryGetValue("maxFuzzyLevel", out let policyMax) { MaxLevel(policyMax) } else { nil }
             let policyFeedback = if overrides != nil &&
                 overrides.TryGetValue("editMissFeedback", out let policyMiss) { BooleanValue(policyMiss) } else { nil }
+            let resultFeedback = flags?.IsEnabled("EDIT_RESULT_FEEDBACK") ?? false
             return EditMatchOptions(ceiling ?? policyCeiling ?? 10,
-                feedback ?? policyFeedback ?? (flags?.IsEnabled("EDIT_RESULT_FEEDBACK") ?? false))
+                feedback ?? policyFeedback ?? resultFeedback, resultFeedback)
         }
 
         private func MaxLevel(value JsonElement) int32? ->

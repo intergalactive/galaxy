@@ -140,7 +140,7 @@ method Public Galaxy.Runtime.Core.IFeatureFlagConsumer::get_ConsumedFlags():[Sys
 method Public Galaxy.Runtime.Core.IFeatureHook::get_FeatureId():String
 method Public Galaxy.Runtime.Core.IFileEffectInvocation`3::CreateEdit(String, String, String):!1
 method Public Galaxy.Runtime.Core.IFileEffectInvocation`3::Denial(!0, String, String, String, Boolean, String, !1):!2
-method Public Galaxy.Runtime.Core.IFileEffectInvocation`3::Failure(!0, Int64, String, Boolean):!2
+method Public Galaxy.Runtime.Core.IFileEffectInvocation`3::Failure(!0, Int64, String, Boolean, String):!2
 method Public Galaxy.Runtime.Core.IFileEffectInvocation`3::Success(!0, Int64, String, String, !1):!2
 method Public Galaxy.Runtime.Core.IFileEffectInvocation`3::ToolName(!0):String
 method Public Galaxy.Runtime.Core.IHostProtocolEngine::CreateSessionHost():Galaxy.Runtime.Core.SessionHost

@@ -4,25 +4,31 @@ import Microsoft.Win32.SafeHandles
 import System
 import System.IO
 import System.Runtime.InteropServices
+import System.Text
 
-// Private content-addressed blobs below a session directory. No component below the session directory is followed.
-internal sealed class RewindBackupFiles(sessionDirectory string, relative []string) {
+internal sealed class RewindBackupFiles(sessionDirectory string, relative []string) : IDisposable {
     private const DirectoryMode UnixFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
     private const BlobMode UnixFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+    private let gate object = Object()
+    private let initialization object = Object()
+    private var pinned SafeFileHandle? = nil
+    private var disposed bool
 
-    internal prop DirectoryPath string -> Path.Combine(sessionDirectory, Path.Combine(relative))
+    internal var BeforeDirectoryOpenForTest Action[string]? = nil
+    internal var BeforeWindowsIdentityCheckForTest Action[string]? = nil
 
     internal func Write(name string, bytes []uint8) {
         CheckName(name)
+        using let directory = OpenChain()
+        let staging = ".staging-${Guid.NewGuid():N}"
         if OperatingSystem.IsWindows() {
-            WriteWindows(name, bytes)
+            WindowsAtomicFile.WriteRewindBlob(directory, staging, name, bytes)
             return
         }
-        using let directory = OpenUnixChain()
-        let staging = ".staging-${Guid.NewGuid():N}"
         // WRONLY | CREAT | EXCL in portable flags; OpenRelative adds NOFOLLOW and CLOEXEC.
         let handle = UnixAtomicFile.OpenRelative(directory, staging, 0x61, 0x180)
         try {
+            UnixFilePermissions.PrepareStageAcl(handle, staging)
             File.SetUnixFileMode(handle, BlobMode)
             using let output = FileStream(handle, FileAccess.Write, 1)
             output.Write(bytes, 0, bytes.Length)
@@ -42,85 +48,138 @@ internal sealed class RewindBackupFiles(sessionDirectory string, relative []stri
     // Returns nil when the blob is missing, not a regular file, or larger than the limit.
     internal func TryRead(name string, maxBytes int32) ([]uint8)? {
         CheckName(name)
-        if OperatingSystem.IsWindows() { return ReadWindows(name, maxBytes) }
-        using let directory = OpenUnixChain()
+        using let directory = OpenChain()
+        if OperatingSystem.IsWindows() {
+            using let input = WindowsAtomicFile.OpenRewindBlob(directory, name)
+            return if input == nil { nil } else { ReadLimited(input, maxBytes) }
+        }
         guard let status = UnixFilePermissions.ReadAt(directory, name) else { return nil }
         if (status.Mode & 0xF000) != 0x8000 { return nil }
-        using let input = FileStream(UnixAtomicFile.OpenRelative(directory, name, 0, 0), FileAccess.Read, 1)
-        if (UnixFilePermissions.Read(input.SafeFileHandle).Mode & 0xF000) != 0x8000 { return nil }
+        guard let handle = UnixAtomicFile.TryOpenRelativeRead(directory, name) else { return nil }
+        using let input = FileStream(handle, FileAccess.Read, 1)
+        let opened = UnixFilePermissions.Read(handle)
+        if (opened.Mode & 0xF000) != 0x8000 || !opened.SameIdentity(status) { return nil }
         return ReadLimited(input, maxBytes)
     }
 
-    private func OpenUnixChain() SafeFileHandle {
-        var current = UnixFilePermissions.OpenDirectory(sessionDirectory)
-        for name in relative {
-            try {
-                let created = if OperatingSystem.IsMacOS() { DarwinMakeDirectory(current, name, uint16(DirectoryMode)) }
-                              else { LinuxMakeDirectory(current, name, uint32(DirectoryMode)) }
-                if created != 0 && Marshal.GetLastPInvokeError() != 17 { // EEXIST
-                    throw IOException("Cannot create the rewind backup directory '$name'.")
-                }
-                // O_NOFOLLOW | O_DIRECTORY: a symlink or other replacement fails instead of being followed.
-                let child = UnixFilePermissions.TryOpenDirectoryAt(current, name)
-                    ?? throw IOException("Cannot open the rewind backup directory '$name'.")
-                current.Dispose()
-                current = child
-                let status = UnixFilePermissions.Read(current)
-                if status.User != UnixFilePermissions.EffectiveUser() {
-                    throw IOException("The rewind backup directory '$name' has another owner.")
-                }
-                if status.PermissionBits != DirectoryMode { File.SetUnixFileMode(current, DirectoryMode) }
-            } catch (Exception) {
-                current.Dispose()
-                rethrow
-            }
+    public func Dispose() {
+        lock gate {
+            disposed = true
+            pinned?.Dispose()
+            pinned = nil
         }
-        return current
     }
 
-    private func WriteWindows(name string, bytes []uint8) {
-        let directory = PrepareWindowsChain()
-        let staging = Path.Combine(directory, ".staging-${Guid.NewGuid():N}")
+    private func OpenAnchor() SafeFileHandle {
+        if !Path.IsPathFullyQualified(sessionDirectory) { throw IOException("The rewind session path must be absolute.") }
+        let path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sessionDirectory))
+        let root = Path.GetPathRoot(path)!!
+        if path == root { throw IOException("A volume root cannot be a private session directory.") }
+        let components = path.Substring(root.Length).Split(Path.DirectorySeparatorChar)
+        var current = if OperatingSystem.IsWindows() { WindowsAtomicFile.OpenRewindRoot(root) } else {
+            if !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() {
+                throw PlatformNotSupportedException("Cannot pin the rewind session directory on this platform.")
+            }
+            UnixFilePermissions.OpenDirectory(root)
+        }
         try {
-            WriteWindowsStaging(staging, bytes)
-            File.Move(staging, Path.Combine(directory, name), true)
+            for i in 0 ... components.Length {
+                let name = components[i]
+                if !OperatingSystem.IsWindows() { let _ = UTF8Encoding(false, true).GetByteCount(name) }
+                let child = OpenDirectory(current, name, false, i == components.Length - 1)
+                current.Dispose()
+                current = child
+            }
+            lock gate {
+                ObjectDisposedException.ThrowIf(disposed, this)
+                pinned = current
+            }
+            return current
         } catch (Exception) {
-            try { File.Delete(staging) } catch (Exception) {}
+            current.Dispose()
             rethrow
         }
     }
 
-    private func ReadWindows(name string, maxBytes int32) ([]uint8)? {
-        let directory = PrepareWindowsChain()
-        let path = Path.Combine(directory, name)
-        if !File.Exists(path) ||
-            (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != FileAttributes.None { return nil }
-        using let input = FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)
-        return ReadLimited(input, maxBytes)
-    }
-
-    private func WriteWindowsStaging(staging string, bytes []uint8) {
-        using let output = FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None)
-        output.Write(bytes, 0, bytes.Length)
-        output.Flush(true)
-    }
-
-    // Interim on Windows: refuse reparse points below the session directory instead of pinning handles.
-    private func PrepareWindowsChain() string {
-        var current = sessionDirectory
-        for name in relative {
-            current = Path.Combine(current, name)
-            let _ = Directory.CreateDirectory(current)
-            if (File.GetAttributes(current) & FileAttributes.ReparsePoint) != FileAttributes.None {
-                throw IOException("The rewind backup directory '$name' is a reparse point.")
+    private func OpenChain() SafeFileHandle {
+        if relative.Length == 0 { throw InvalidOperationException("The backup directory must be below the session.") }
+        let session = BorrowAnchor()
+        var current = session
+        try {
+            for name in relative {
+                let child = OpenDirectory(current, name, true, true)
+                if current != session { current.Dispose() }
+                current = child
             }
+            return current
+        } catch (Exception) {
+            if current != session { current.Dispose() }
+            rethrow
+        } finally {
+            session.DangerousRelease()
         }
-        return current
+    }
+
+    private func BorrowAnchor() SafeFileHandle {
+        lock initialization {
+            var session SafeFileHandle?
+            lock gate {
+                ObjectDisposedException.ThrowIf(disposed, this)
+                session = pinned
+            }
+            // A session directory that does not exist yet may be created by session storage later.
+            let handle = session ?? OpenAnchor()
+            lock gate {
+                ObjectDisposedException.ThrowIf(disposed, this)
+                // Prevent disposal from closing the anchor while descent still uses it.
+                var borrowed = false
+                handle.DangerousAddRef(ref borrowed)
+            }
+            return handle
+        }
+    }
+
+    private func OpenDirectory(parent SafeFileHandle, name string, create bool, privateOnly bool) SafeFileHandle {
+        CheckName(name)
+        let child = if OperatingSystem.IsWindows() {
+            WindowsAtomicFile.OpenRewindDirectory(parent, name, create, privateOnly, BeforeWindowsIdentityCheckForTest)
+        } else {
+            if create {
+                let created = if OperatingSystem.IsMacOS() { DarwinMakeDirectory(parent, name, uint16(DirectoryMode)) }
+                              else { LinuxMakeDirectory(parent, name, uint32(DirectoryMode)) }
+                if created != 0 && Marshal.GetLastPInvokeError() != 17 { // EEXIST
+                    throw IOException("Cannot create the rewind backup directory '$name'.")
+                }
+                BeforeDirectoryOpenForTest?.Invoke(name)
+            }
+            UnixFilePermissions.TryOpenDirectoryAt(parent, name)
+                ?? throw IOException("Cannot open the rewind backup directory '$name'.")
+        }
+        try {
+            if privateOnly { RequirePrivate(child, name) }
+            return child
+        } catch (Exception) {
+            child.Dispose()
+            rethrow
+        }
+    }
+
+    private func RequirePrivate(handle SafeFileHandle, name string) {
+        if OperatingSystem.IsWindows() {
+            WindowsAtomicFile.RequirePrivateRewindDirectory(handle, name)
+            return
+        }
+        let status = UnixFilePermissions.Read(handle)
+        if status.User != UnixFilePermissions.EffectiveUser() || status.PermissionBits != DirectoryMode ||
+            !UnixFilePermissions.SupportsPermissions(handle) ||
+            (OperatingSystem.IsMacOS() && UnixFilePermissions.HasUnsafeDarwinDirectoryAcl(handle)) {
+            throw IOException("The rewind directory '$name' is not private.")
+        }
     }
 
     shared {
         private func CheckName(name string) {
-            if name.Length == 0 || name.IndexOfAny([]char{'/', '\\', '\0'}) >= 0 || name is "." or ".." {
+            if name.Length == 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name is "." or ".." {
                 throw ArgumentException("A backup name must be one path component.", nameof(name))
             }
         }

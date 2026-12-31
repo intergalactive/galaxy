@@ -726,7 +726,8 @@ public class ShellEnvironmentTests {
         using let state = TestTempDirectory("shell-log-private")
         using let elsewhere = TestTempDirectory("shell-log-target")
         let warnings = List[string]()
-        let clock = ShellTimerClock()
+        // Freeze log names, not the timers that drive native exit polling and cleanup.
+        let clock = ShellLogClock()
         let stamp = clock.GetUtcNow().ToUnixTimeMilliseconds()
         let logs = Path.Combine(state.Path, "shell-logs")
         let victim = elsewhere.ChildPath("victim.txt")
@@ -924,6 +925,10 @@ public class ShellEnvironmentTests {
             using let closing = CancellationTokenSource(TestWatchdog.Timeout)
             await manager.CloseAsync().WaitAsync(closing.Token)
         }
+    }
+
+    private sealed class ShellLogClock : TimeProvider {
+        public override func GetUtcNow() DateTimeOffset -> DateTimeOffset.UnixEpoch
     }
 
     shared {

@@ -31,6 +31,7 @@ import Galaxy.Runtime.Core.PromptPreparation
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Diagnostics
@@ -72,7 +73,7 @@ public class TurnLoopDriverTests {
             ToolCall(if slot < done.Length { "done-$slot" } else { "parked" },
                 FunctionInput("fixture", "{\"slot\":$slot}"))).ToArray()
         let model = ScriptedModelClient(rig.Clock, []ModelScript{
-            Response("tool_calls", calls: calls, useToolNames: true), Response("stop", "done")
+            Response("tool_calls", reasoning: "phase reasoning", calls: calls, useToolNames: true), Response("stop", "done")
         })
         let pending = rig.Driver.RunAsync(Work(model), run)
         for slot in 0 ... count { Assert.Equal(slot, await started.Reader.ReadAsync().AsTask().WaitAsync(watchdog)) }
@@ -86,29 +87,41 @@ public class TurnLoopDriverTests {
         }
         if abort {
             rig.Clock.Advance(TimeSpan.FromMilliseconds(112))
-            await rig.Cancellation.AbortAsync().WaitAsync(watchdog)
+            await rig.Events.CommitAbortAsync("user_abort", () -> true, () -> {
+                let _ = rig.Cancellation.AbortUserWorkAsync("user_abort", true)
+            }, CancellationToken.None, () -> true).WaitAsync(watchdog)
             let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(watchdog))
             Assert.IsType[FailedRun.AbortedRun](failed.Failure)
+            Assert.Equal("user_abort", failed.Outcome.TerminalReason)
         } else { Assert.IsType[RunResult.Completed](await pending.WaitAsync(watchdog)) }
         let records = rig.Events.Read(nil, 100)
         let starts = records.Where(row -> row.Type == "tool.execution_start").ToArray()
         let completes = records.Where(row -> row.Type == "tool.execution_complete").ToArray()
         Assert.Equal(count, starts.Length)
-        Assert.Equal(4, completes.Length)
+        Assert.Equal(count, completes.Length)
         Assert.True(starts.Last().Ordinal < completes.First().Ordinal)
         let injections = records.Where(row -> row.Type == "session.context_message").ToArray()
-        let interrupts = rig.Events.TailEphemeral().Where(row -> row.Type == "agent.interrupted")
+        let interrupts = rig.AbortDiagnostics.Where(entry -> entry.Item1 == "tool phase interrupted")
+        let interrupted = "The execution of this tool, or a previous tool was interrupted."
         if abort {
             Assert.Empty(injections)
-            let interruption = Assert.Single(interrupts)
-            Assert.True(completes.Last().Ordinal < interruption.Ordinal)
-            let payload = interruption.Snapshot().Data
+            let payload = Assert.Single(interrupts).Item2
             Assert.Equal("tool_call", payload.GetProperty("activity").GetString())
             Assert.Equal(112L, payload.GetProperty("elapsedMs").GetInt64())
             Assert.Equal[string]([]string{"parked", "parked"}, payload.GetProperty("toolCallIds")
                 .EnumerateArray().Select(value -> value.GetString()!!))
             Assert.Equal[string]([]string{"fixture", "fixture"}, payload.GetProperty("toolNames")
                 .EnumerateArray().Select(value -> value.GetString()!!))
+            let report = Assert.Single(records, event -> event.Type == "abort")
+            let notice = Assert.Single(rig.Events.TailEphemeral(), event -> event.Type == "session.info" &&
+                event.Snapshot().Data.GetProperty("infoType").ValueEquals("cancellation"))
+            let end = Assert.Single(records, event -> event.Type == "assistant.turn_end")
+            Assert.True(completes[3].Ordinal < report.Ordinal && report.Ordinal < notice.Ordinal &&
+                notice.Ordinal < completes[4].Ordinal && completes[5].Ordinal < end.Ordinal)
+            for completion in completes.Skip(4) {
+                Assert.Equal(interrupted, completion.Snapshot().Data.GetProperty("error").GetProperty("message").GetString())
+            }
+            Assert.DoesNotContain(records, event -> event.Type == "session.completion_receipt")
         } else {
             Assert.Empty(interrupts)
             Assert.Equal[string](order.Select(slot -> "context-$slot"),
@@ -116,7 +129,10 @@ public class TurnLoopDriverTests {
             Assert.True(completes.Last().Ordinal < injections.First().Ordinal)
         }
         let history = rig.Events.ReadPersistedConversation().ChatMessages
-        Assert.Equal[string](Enumerable.Range(0, 4).Select(slot -> "result-$slot"),
+        let assistant = Assert.Single(history, message -> message.ToolCalls != nil)
+        Assert.Equal(if abort { nil } else { "phase reasoning" }, assistant.ReasoningText)
+        let finished = Enumerable.Range(0, 4).Select(slot -> "result-$slot")
+        Assert.Equal[string](if abort { finished.Concat([]string{interrupted, interrupted}) } else { finished },
             history.Where(message -> message.Role == MessageRole.Tool).Select(message -> (message.Content as TextContent)!!.Value))
     }
 
@@ -196,10 +212,9 @@ public class TurnLoopDriverTests {
             Assert.Equal(ShellStatus.Cancelled, Assert.Single(shells.List()).State!!.Status)
             for member in members { await member.WaitForExitAsync(watchdog.Token) }
             Assert.Single(rig.Events.Read(nil, 100).Where(row -> row.Type == "tool.execution_complete"))
-            let interruption = Assert.Single(rig.Events.TailEphemeral().Where(row -> row.Type == "agent.interrupted"))
-            Assert.True(sibling.Ordinal < interruption.Ordinal)
-            Assert.Equal("tree", interruption.Snapshot().Data.GetProperty("toolCallIds")[0].GetString())
-            Assert.Equal(name, interruption.Snapshot().Data.GetProperty("toolNames")[0].GetString())
+            let interruption = Assert.Single(rig.AbortDiagnostics.Where(entry -> entry.Item1 == "tool phase interrupted")).Item2
+            Assert.Equal("tree", interruption.GetProperty("toolCallIds")[0].GetString())
+            Assert.Equal(name, interruption.GetProperty("toolNames")[0].GetString())
         } finally {
             for member in members { member.Dispose() }
             using let cleanup = CancellationTokenSource(TestWatchdog.Timeout)
@@ -3093,6 +3108,7 @@ public class TurnLoopDriverTests {
         internal let Driver TurnLoopDriver
         internal let Flags SessionFeatureFlags?
         internal let Queue SessionQueue
+        internal let AbortDiagnostics ConcurrentQueue[(string, JsonElement)] = ConcurrentQueue[(string, JsonElement)]()
 
         internal init(promptInputs Func[TurnRunWork, FeatureFlagSnapshot?, PromptCapture?, PromptCapture]? = nil,
                       stamp Func[EventEmission, JsonElement]? = nil, authorizedImageFiles Func[string, IWorkspaceFiles?]? = nil,
@@ -3102,7 +3118,7 @@ public class TurnLoopDriverTests {
                         CancellationToken, Task[TurnToolEffect]]? = nil, steering bool = false) {
             let key = RegistryKey.Issue("turns")
             Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true, stamp: stamp,
-                redaction: redaction)
+                redaction: redaction, abortDiagnostic: (message, fields) -> AbortDiagnostics.Enqueue((message, fields)))
             Queue = SessionQueue(Events, RecursiveReadWriteLock.CreateSessionLock(Clock))
             Flags = if flagOverrides == nil { nil } else { SessionFeatureFlags(ImmutableDictionary[string, bool].Empty, flagOverrides) }
             Driver = TurnLoopDriver(Events, Cancellation, Clock, promptInputs, flags: Flags,

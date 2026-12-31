@@ -97,6 +97,9 @@ internal class SessionEventCore : IDisposable {
     private let listeners List[Action[RecordedSessionEvent]] = List[Action[RecordedSessionEvent]]()
     private let trackCompletion Action[RecordedSessionEvent]?
     private let reportFault Action[Exception]?
+    private let abortDiagnostic Action[string, JsonElement]?
+    private let abortToolNames Func[IReadOnlySet[string]?]?
+    private var deferredAbort (EventEmission, EventEmission)?
     private let isCurrent Func[bool]
     private let admit Func[AdmissionLease?]?
     private let admitFromBridge Func[AdmissionLease?]?
@@ -131,7 +134,8 @@ internal class SessionEventCore : IDisposable {
                   followUp Func[RecordedSessionEvent, CancellationToken, Task]? = nil,
                   applyProjection Action[RecordedSessionEvent]? = nil, externalizer Externalizer? = nil,
                   admitFromBridge Func[AdmissionLease?]? = nil, delivery SessionEventDelivery? = nil, streaming bool = true,
-                  activity SessionActivity? = nil) {
+                  activity SessionActivity? = nil, abortDiagnostic Action[string, JsonElement]? = nil,
+                  abortToolNames Func[IReadOnlySet[string]?]? = nil) {
         this.key = key
         this.writeLock = writeLock
         this.isCurrent = isCurrent
@@ -141,6 +145,8 @@ internal class SessionEventCore : IDisposable {
         this.streaming = streaming
         this.trackCompletion = trackCompletion
         this.reportFault = reportFault
+        this.abortDiagnostic = abortDiagnostic
+        this.abortToolNames = abortToolNames
         this.clock = clock
         this.redaction = redaction
         this.selection = selection
@@ -240,6 +246,7 @@ internal class SessionEventCore : IDisposable {
                 ObjectDisposedException.ThrowIf(closed, this)
                 lock core.stateLock {
                     let state = core.workingConversation!!
+                    if state.AbortPending { return }
                     let history = state.ChatMessages.ToBuilder()
                     let replacements = Dictionary[ToolCall, ToolCall](ReferenceEqualityComparer.Instance)
                     var occurrence = 0
@@ -450,10 +457,12 @@ internal class SessionEventCore : IDisposable {
                 else { core.EmitAdmittedAsync(previous, token, start) }
         }
 
+        internal var AbortToolSurface SessionToolSurface?
+
         internal func EmitRunEndAsync(originatingMessageId string?, finish Func[string], turnEnd EventEmission?,
                                      error EventEmission?) Task[RecordedSessionEvent?] {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
-            return core.CommitRunEndAsync(originatingMessageId, finish, turnEnd, error)
+            return core.CommitRunEndAsync(originatingMessageId, finish, turnEnd, error, AbortToolSurface)
         }
 
         internal prop Redaction RedactionFilter? -> core.redaction
@@ -534,6 +543,9 @@ internal class SessionEventCore : IDisposable {
         internal func ReportSuppressedRunFailure() ->
             core.Report(InvalidOperationException("A run error was suppressed because the run was cancelled."))
 
+        internal func ReportToolPhaseInterruption(fields JsonElement) ->
+            core.abortDiagnostic?.Invoke("tool phase interrupted", fields)
+
         public func Dispose() {
             if Interlocked.Exchange(ref disposed, 1) == 0 { admission?.Dispose() }
         }
@@ -558,23 +570,36 @@ internal class SessionEventCore : IDisposable {
         }
     }
 
-    internal async func CommitAbortAsync(reason string, claim Func[bool], cancel Action[RecordedSessionEvent],
-                                         token CancellationToken) Task {
+    internal async func CommitAbortAsync(reason string, claim Func[bool], cancel Action,
+                                         token CancellationToken, canDrainTools Func[bool]? = nil) Task {
         RejectListenerReentry()
         using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
         let abort = AbortEventBuilder(reason)
         let notice = SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Cancellation),
             InterfaceStrings.Format(StringKeys.S03_006))
+        let report = EventEmission(abort.EventType, abort.BuildRawData(), false)
+        let notification = EventEmission(notice.EventType, notice.BuildRawData(), true)
         using let owner = LockOwnerScope.Enter()
         var reservation PublicationTicket? = nil
         try {
             var batch []RecordedSessionEvent
             {
                 using let write = await writeLock.AcquireWriteAsync("abort session", token).ConfigureAwait(false)
-                let (record, records) = RecordUnderWrite(EventEmission(abort.EventType, abort.BuildRawData(), false),
-                    EventEmission(notice.EventType, notice.BuildRawData(), true), token, ref reservation, tryApply: claim)
+                let state = ReadConversation()
+                if state.TurnOutput != nil && state.AbortStarts != nil &&
+                    state.PendingToolCalls.Values.Any(matches -> matches.UnansweredCount != 0) &&
+                    canDrainTools?.Invoke() == true {
+                    token.ThrowIfCancellationRequested()
+                    if claim() && deferredAbort == nil {
+                        // Cancel immediately; accepted real completions must precede the authoritative abort row.
+                        deferredAbort = (report, notification)
+                        cancel()
+                    }
+                    return
+                }
+                let (record, records) = RecordUnderWrite(report, notification, token, ref reservation, tryApply: claim)
                 if record == nil { return }
-                cancel(record)
+                cancel()
                 batch = records
             }
             reservation!!.Release(batch)
@@ -582,7 +607,7 @@ internal class SessionEventCore : IDisposable {
     }
 
     private async func CommitRunEndAsync(origin string?, finish Func[string], turnEnd EventEmission?,
-                                        error EventEmission?) Task[RecordedSessionEvent?] {
+                                        error EventEmission?, offered SessionToolSurface?) Task[RecordedSessionEvent?] {
         RejectListenerReentry()
         using let owner = LockOwnerScope.Enter()
         var reservation PublicationTicket? = nil
@@ -596,6 +621,23 @@ internal class SessionEventCore : IDisposable {
                     if origin != nil { BeforeEventCommitForTest?.Invoke("session.run_ended") }
                     let outcome = finish()
                     let batch = List[Prepared]()
+                    let projections = List[ConversationProjection]()
+                    var state = ReadConversation()
+                    let rootEnd = turnEnd?.AgentId == nil && (origin != nil || turnEnd != nil)
+                    if outcome == "aborted" && rootEnd {
+                        if let deferred = deferredAbort {
+                            BeforeEventCommitForTest?.Invoke("abort")
+                            batch.Add(Prepare(deferred.Item1))
+                            batch.Add(Prepare(deferred.Item2))
+                            for event in batch {
+                                state = Project(state, event)
+                                projections.Add(state)
+                            }
+                        }
+                        for emission in ConversationAbortRepair.Completions(state, abortToolNames?.Invoke(), offered) {
+                            batch.Add(Prepare(emission))
+                        }
+                    }
                     if turnEnd != nil { batch.Add(Prepare(turnEnd)) }
                     if error != nil && outcome != "aborted" { batch.Add(Prepare(error)) }
                     if origin != nil {
@@ -606,10 +648,8 @@ internal class SessionEventCore : IDisposable {
                     }
                     if batch.Count == 0 { return nil }
                     if ordinal > int64.MaxValue - int64(batch.Count) { throw OverflowException("Session event sequence exhausted.") }
-                    let projections = List[ConversationProjection](batch.Count)
-                    var state = ReadConversation()
-                    for event in batch {
-                        state = Project(state, event)
+                    for i in projections.Count ... batch.Count {
+                        state = Project(state, batch[i])
                         projections.Add(state)
                     }
                     let ticket = sequencer.Reserve()
@@ -624,6 +664,7 @@ internal class SessionEventCore : IDisposable {
                         }
                         Volatile.Write(ref ordinal, ordinal + int64(batch.Count))
                     }
+                    if outcome == "aborted" && rootEnd { deferredAbort = nil }
                     for i in 0 ... batch.Count { NotifyRecorded(batch[i], records[i]) }
                 }
             }
@@ -965,8 +1006,11 @@ internal class SessionEventCore : IDisposable {
         let envelope = prepared.Envelope
         envelopes.AdmitLive(envelope)
         let assets = if Externalizer.CarriesAssets(envelope.Type) { projected.BinaryAssets } else { nil }
+        let prior = workingConversation ?? conversation
+        let dropped = if envelope.AgentId == nil && envelope.Type == "abort" { projected.AbortDropped }
+            else if prior.AbortPending { Math.Max(0, projected.AbortDropped - prior.AbortDropped) } else { 0 }
         let record = RecordedSessionEvent(key, recordOrdinal, envelope, ticket, prepared.Controls, assets,
-            input.ResumeReplyConnection, input.ExternalToolReply)
+            input.ResumeReplyConnection, input.ExternalToolReply, dropped)
         latestLiveTimestamp = record.Timestamp
         if recordOrdinal == 1L && record.Type == "session.start" {
             detachedForListing = ProjectionField.Text(envelope.Data, "detachedFromSpawningParentSessionId") != nil
@@ -1021,6 +1065,19 @@ internal class SessionEventCore : IDisposable {
             lastSteeringMessageId = EventEmissionFields.Text(input.Data, "messageId")
         }
         completion.Observe(record, input.Data)
+        if record.AgentId == nil && record.Type == "abort" &&
+            ProjectionField.Text(input.Data, "reason") is ("user_initiated" or "user_abort") {
+            completion.AbortBackground(record)
+        }
+        if record.AbortDropped != 0 {
+            try {
+                abortDiagnostic?.Invoke("abort repair dropped tool results",
+                    EventEmissionFields.Payload(Dictionary[string, JsonElement]{
+                        ["dropped"] = JsonElement.Parse(record.AbortDropped.ToString(CultureInfo.InvariantCulture),
+                            JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+                    }))
+            } catch (error Exception) { Report(error) }
+        }
         Notify(trackCompletion, record)
         for listener in listeners { Notify(listener, record) }
         broadcast.Offer(record)
@@ -1253,7 +1310,6 @@ internal class SessionEventCore : IDisposable {
     internal func WatchMessage(messageId string) Task[MessageCompletion] -> completion.Watch(messageId)
     internal func RemoveMessageWatch(messageId string) -> completion.Remove(messageId)
     internal func MessageAtClose(messageId string) MessageCompletion -> completion.AtClose(messageId)
-    internal func AbortBackgroundMessages(record RecordedSessionEvent) -> completion.AbortBackground(record)
     internal prop HasBackgroundMessages bool -> completion.HasBackground
 
     internal func ModifiedAt() DateTimeOffset {

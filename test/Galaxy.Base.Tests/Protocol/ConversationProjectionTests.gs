@@ -31,6 +31,110 @@ import System.Threading.Tasks
 import Xunit
 
 public class ConversationProjectionTests {
+    @Fact
+    public async func AbortRebuildsMissingStartsAndKeepsTheNextAnthropicRequestValid() Task {
+        let key = RegistryKey.Issue("abort-gap")
+        let clock = ManualTimeProvider()
+        let available = HashSet[string](StringComparer.Ordinal){"read", "old_tool"}
+        let diagnostics = List[(string, JsonElement)]()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true,
+            abortToolNames: () -> available,
+            abortDiagnostic: (message, fields) -> diagnostics.Add((message, fields)))
+        let _ = await Emit(core, key, "user.message", "{\"content\":\"first\"}")
+        let _ = await Emit(core, key, "assistant.turn_start", "{\"turnId\":\"0\"}")
+        let _ = await Emit(core, key, "assistant.message",
+            "{\"messageId\":\"done\",\"content\":\"finished\",\"apiCallId\":\"earlier\",\"reasoningText\":\"keep\"}")
+        let _ = await Emit(core, key, "assistant.turn_end", "{\"turnId\":\"0\"}")
+        let _ = await Emit(core, key, "user.message", "{\"content\":\"next\"}")
+        let _ = await Emit(core, key, "assistant.turn_start", "{\"turnId\":\"0\"}")
+        let _ = await Emit(core, key, "assistant.message",
+            "{\"messageId\":\"chunk\",\"content\":\"partial\",\"apiCallId\":\"current\",\"reasoningText\":\"strip\"}")
+        let started = await Emit(core, key, "tool.execution_start",
+            "{\"toolCallId\":\"call_1\",\"toolName\":\"read\",\"arguments\":{\"path\":\"file.txt\"}}")
+        let _ = await Emit(core, key, "tool.execution_start",
+            "{\"toolCallId\":\"custom_2\",\"toolName\":\"old_tool\",\"arguments\":\"raw data\"}")
+        let _ = await Emit(core, key, "tool.execution_start",
+            "{\"toolCallId\":\"early\",\"toolName\":\"read\",\"arguments\":{}}")
+        let _ = await Emit(core, key, "tool.execution_complete",
+            "{\"toolCallId\":\"early\",\"success\":true,\"result\":{\"content\":\"completed\"}}")
+        let _ = await Emit(core, key, "tool.execution_complete",
+            "{\"toolCallId\":\"early\",\"success\":true,\"result\":{\"content\":\"duplicate\"}}")
+        let _ = await Emit(core, key, "tool.execution_start",
+            "{\"toolCallId\":\"internal\",\"toolName\":\"private\",\"programToolCallId\":\"parent\"}")
+        let _ = await Emit(core, key, "tool.execution_start",
+            "{\"toolCallId\":\"child\",\"toolName\":\"read\"}", "agent")
+        let _ = await Emit(core, key, "tool.execution_complete", "{\"toolCallId\":\"orphan\",\"success\":true}")
+        await core.CommitAbortAsync("user_abort", () -> true, () -> {}, CancellationToken.None)
+
+        let interruption = "The execution of this tool, or a previous tool was interrupted."
+        let afterAbort = core.ReadPersistedConversation()
+        Assert.Equal[string]([]string{interruption, interruption, "completed"},
+            afterAbort.ChatMessages.Where(message -> message.Role == MessageRole.Tool)
+                .Select(message -> Assert.IsType[TextContent](message.Content).Value))
+        Assert.Equal(Bytes(afterAbort), Bytes(ReplayLiveLog(core)))
+        let diagnostic = Assert.Single(diagnostics)
+        Assert.Equal("abort repair dropped tool results", diagnostic.Item1)
+        Assert.Equal(2, diagnostic.Item2.GetProperty("dropped").GetInt32())
+        Assert.DoesNotContain(afterAbort.ChatMessages, message -> message.ReplayPlaceholder)
+        let occurrence = ToolCompletionMatching.Occurrence(started.Id, 0)
+        let _ = await Emit(core, key, "tool.execution_complete",
+            "{\"toolCallId\":\"call_1\",\"toolCallOccurrence\":\"$occurrence\",\"success\":true,\"result\":{\"content\":\"late\"}}")
+        let _ = await Emit(core, key, "tool.execution_complete", "{\"toolCallId\":\"late_orphan\",\"success\":true}")
+        Assert.Equal(Bytes(afterAbort), Bytes(core.ReadPersistedConversation()))
+        Assert.Equal(Bytes(afterAbort), Bytes(ReplayLiveLog(core)))
+        Assert.Equal[int32]([]int32{2, 1, 1}, diagnostics.Select(entry -> entry.Item2.GetProperty("dropped").GetInt32()))
+
+        Assert.True(available.Remove("old_tool"))
+        using let writer = core.AdmitRun()!!
+        let _ = await writer.EmitRunEndAsync(nil, () -> "aborted",
+            EventEmission("assistant.turn_end", JsonElement.Parse("{\"turnId\":\"0\"}", JsonDocumentOptions{MaxDepth: 8})), nil)
+        let repaired = core.ReadPersistedConversation()
+        Assert.Equal(Bytes(repaired), Bytes(ReplayLiveLog(core)))
+        Assert.Equal("keep", repaired.ChatMessages[1].ReasoningText)
+        Assert.DoesNotContain(repaired.ChatMessages, message -> message.ApiCallId == "current")
+        let calls = repaired.ChatMessages[3].ToolCalls!!
+        Assert.Equal(3, calls.Count)
+        Assert.Equal("raw data", Assert.IsType[CustomInput](calls[1].Input).Input)
+        Assert.Equal[string]([]string{interruption, "Tool 'old_tool' does not exist.", "completed"},
+            repaired.ChatMessages.Where(message -> message.Role == MessageRole.Tool)
+                .Select(message -> Assert.IsType[TextContent](message.Content).Value))
+
+        let canonical = JsonElement.Parse("{\"messages\":" + Encoding.UTF8.GetString(ModelBytes(repaired)) + "}",
+            JsonDocumentOptions{MaxDepth: 32})
+        let caps = ModelPolicyCatalog.BuiltIn.Resolve("fixture", ProviderType.Anthropic, CatalogVendor.Anthropic).Capabilities
+        let options = ProviderWireOptions(4096.0, nil, caps, AnthropicGeneration: true, AnthropicCacheControl: false)
+        let turns = AnthropicRequest.Convert(canonical, options).GetProperty("messages")
+        let golden = File.ReadAllBytes(Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Base.Tests",
+            "Goldens", "abort-repaired-anthropic.golden.json"))
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(golden, JsonDocumentOptions{MaxDepth: 32}), turns), turns.GetRawText())
+    }
+
+    @Fact
+    public async func AcceptedResultsDrainBeforeTheAbortRow() Task {
+        let key = RegistryKey.Issue("abort-drain")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let _ = await Emit(core, key, "user.message", "{\"content\":\"start\"}")
+        let _ = await Emit(core, key, "assistant.turn_start", "{\"turnId\":\"0\"}")
+        let _ = await Emit(core, key, "assistant.message", "{\"messageId\":\"calls\",\"content\":\"\",\"turnId\":\"0\"," +
+            "\"toolRequests\":[{\"toolCallId\":\"done\",\"name\":\"read\",\"arguments\":{}}]}")
+        let _ = await Emit(core, key, "tool.execution_start", "{\"toolCallId\":\"done\",\"toolName\":\"read\",\"turnId\":\"0\"}")
+        var cancelled = false
+        await core.CommitAbortAsync("user_abort", () -> true, () -> { cancelled = true }, CancellationToken.None, () -> true)
+        Assert.True(cancelled)
+        let result = await Emit(core, key, "tool.execution_complete",
+            "{\"toolCallId\":\"done\",\"turnId\":\"0\",\"success\":true,\"result\":{\"content\":\"accepted\"}}")
+        using let writer = core.AdmitRun()!!
+        let _ = await writer.EmitRunEndAsync(nil, () -> "aborted",
+            EventEmission("assistant.turn_end", JsonElement.Parse("{\"turnId\":\"0\"}")), nil)
+        let report = Assert.Single(core.Read(nil, 100), record -> record.Type == "abort")
+        Assert.True(result.Ordinal < report.Ordinal)
+        let history = core.ReadPersistedConversation()
+        let body = Assert.Single(history.ChatMessages.Where(message -> message.Role == MessageRole.Tool))
+        Assert.Equal("accepted", Assert.IsType[TextContent](body.Content).Value)
+        Assert.Equal(Bytes(history), Bytes(ReplayLiveLog(core)))
+    }
+
     @Theory
     @InlineData("{\"type\":\"blob\",\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC\"}",
         "[{\"type\":\"text\",\"text\":\"read\"},{\"type\":\"text\",\"text\":\"Attached image\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQKLgAAAH8AVl9dcI/AAAAAElFTkSuQmCC\"}}]")

@@ -113,11 +113,10 @@ internal shared class TurnToolFeedback {
         }
     }
 
-    internal async func RecordInterruptionAsync(calls IReadOnlyList[TurnToolCall], elapsed int64,
-                                                context TurnAttemptContext, writer SessionEventCore.RunWriter) Task {
-        let payload = InterruptionPayload(calls, elapsed, context.TurnId)
-        let _ = await writer.EmitAsync(EventEmission("agent.interrupted", payload,
-            true, context.Origin?.AgentId)).ConfigureAwait(false)
+    internal func RecordInterruptionAsync(calls IReadOnlyList[TurnToolCall], elapsed int64,
+                                          context TurnAttemptContext, writer SessionEventCore.RunWriter) Task {
+        writer.ReportToolPhaseInterruption(InterruptionPayload(calls, elapsed, context.TurnId))
+        return Task.CompletedTask
     }
 
     private func InterruptionPayload(calls IReadOnlyList[TurnToolCall], elapsed int64, turn string) JsonElement {

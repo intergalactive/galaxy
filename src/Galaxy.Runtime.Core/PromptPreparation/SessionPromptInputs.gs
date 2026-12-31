@@ -196,6 +196,7 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             inputs["editingStyle"] = JsonValue.Create(facts.EditingStyle)
             inputs["searchName"] = JsonValue.Create(facts.SearchName)
             inputs["customTools"] = JsonValue.Create(facts.CustomTools)
+            if facts.EditBatchingAblation { inputs["editBatchingAblation"] = JsonValue.Create(true) }
             document["toolInputs"] = inputs
             buildTools = () -> {
                 let (surface, _) = capturedTools.Build(facts, tools, root, diagnostics: false)

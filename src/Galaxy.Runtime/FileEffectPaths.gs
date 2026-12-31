@@ -33,7 +33,8 @@ internal sealed class LocalFileEffectPaths(workingDirectory Func[string], target
         let input = MakeAbsolute(if windows { expanded.Replace('/', '\\') } else { expanded }, cwd)
         CheckLocal(input, windows)
         let initial = targetForPath(input)
-        let full = await ResolveDestinationAsync(initial.Files, input, needsExistence, io, token).ConfigureAwait(false)
+        let full = await ResolveDestinationAsync(initial.Files, input, needsExistence, toolName == "create", io, token)
+            .ConfigureAwait(false)
         CheckLocal(full, windows)
         if needsExistence {
             let physicalCwd = await io.RunAsync(cancellation -> ProviderPathAsync(initial.Files, cwd, cancellation),
@@ -76,14 +77,14 @@ internal sealed class LocalFileEffectPaths(workingDirectory Func[string], target
         return Path.Join(cwd, path)
     }
 
-    private async func ResolveDestinationAsync(files IWorkspaceFiles, path string, needsExistence bool, io FileEffectIo,
-                                               token CancellationToken) Task[string] {
+    private async func ResolveDestinationAsync(files IWorkspaceFiles, path string, needsExistence bool, creating bool,
+                                               io FileEffectIo, token CancellationToken) Task[string] {
         let result = await io.RunAsync(cancellation -> ExistingPathAsync(files, path, cancellation), token)
             .ConfigureAwait(false)
         if result != nil { return result }
         if needsExistence { throw FileEffectFailure(StringKeys.S08_170) }
         let parent = Path.GetDirectoryName(path) ?? throw FileEffectFailure(StringKeys.S08_174)
-        let actualParent = await io.RunAsync(cancellation -> ProviderPathAsync(files, parent, cancellation), token)
+        let actualParent = await io.RunAsync(cancellation -> ParentPathAsync(files, parent, creating, cancellation), token)
             .ConfigureAwait(false)
         return Path.Join(actualParent, Path.GetFileName(path))
     }
@@ -92,6 +93,19 @@ internal sealed class LocalFileEffectPaths(workingDirectory Func[string], target
         try { return await ProviderPathAsync(files, path, token).ConfigureAwait(false) }
         catch (FileNotFoundException) { return nil }
         catch (DirectoryNotFoundException) { return nil }
+    }
+
+    private async func ParentPathAsync(files IWorkspaceFiles, parent string, creating bool,
+                                       token CancellationToken) Task[string] {
+        if !creating { return await ProviderPathAsync(files, parent, token).ConfigureAwait(false) }
+        let actual = await ExistingPathAsync(files, parent, token).ConfigureAwait(false)
+        if actual != nil {
+            let parentFiles = if actual == parent { files } else { targetForPath(actual).Files }
+            let stat = await parentFiles.StatAsync(actual, token).ConfigureAwait(false)
+            if stat != nil && stat.Kind == WorkspaceEntryKind.Directory { return actual }
+        }
+        throw FileToolFailure(InterfaceStrings.Format(StringKeys.S08_041,
+            []StringSlot{StringSlot("dir", parent)}))
     }
 
     private async func ProviderPathAsync(files IWorkspaceFiles, path string, token CancellationToken) Task[string] {

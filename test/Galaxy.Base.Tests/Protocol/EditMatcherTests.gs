@@ -149,13 +149,13 @@ public class EditMatcherTests {
         let explicit = catalog.Resolve("gpt-oss-20b", "openai", CatalogVendor.Unknown, localOrigin: true,
             toolConfigOverrides: ImmutableDictionary[string, JsonElement].Empty.Add("maxFuzzyLevel", JsonElement.Parse("3"))).Policy
         Assert.NotEqual("local", overlaid.Profile)
-        Assert.Equal(EditMatchOptions(1, true), EditMatchOptions.Resolve(default(JsonElement), local, flags))
+        Assert.Equal(EditMatchOptions(1, true, true), EditMatchOptions.Resolve(default(JsonElement), local, flags))
         Assert.Equal(EditMatchOptions(1, true), EditMatchOptions.Resolve(default(JsonElement), overlaid, nil))
-        Assert.Equal(EditMatchOptions(10, false), EditMatchOptions.Resolve(default(JsonElement), hosted, flags))
-        Assert.Equal(EditMatchOptions(10, true), EditMatchOptions.Resolve(default(JsonElement), nil, flags))
-        Assert.Equal(EditMatchOptions(3, true), EditMatchOptions.Resolve(default(JsonElement), explicit, flags))
+        Assert.Equal(EditMatchOptions(10, false, true), EditMatchOptions.Resolve(default(JsonElement), hosted, flags))
+        Assert.Equal(EditMatchOptions(10, true, true), EditMatchOptions.Resolve(default(JsonElement), nil, flags))
+        Assert.Equal(EditMatchOptions(3, true, true), EditMatchOptions.Resolve(default(JsonElement), explicit, flags))
         let session = JsonElement.Parse("{\"edit\":{\"maxFuzzyLevel\":0,\"missFeedback\":false}}")
-        Assert.Equal(EditMatchOptions(0, false), EditMatchOptions.Resolve(session, overlaid, flags))
+        Assert.Equal(EditMatchOptions(0, false, true), EditMatchOptions.Resolve(session, overlaid, flags))
     }
 
     @Fact

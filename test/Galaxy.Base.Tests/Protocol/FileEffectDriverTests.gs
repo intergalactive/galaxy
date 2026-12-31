@@ -185,7 +185,8 @@ public class FileEffectDriverTests {
             if p == path { throw FileNotFoundException() }
             return p
         }, stat: (p string, _ CancellationToken) -> ValueTask.FromResult[WorkspaceStat?](
-            if p == marker { WorkspaceStat(WorkspaceEntryKind.File, nil, DateTimeOffset.UnixEpoch) } else { nil }),
+            if p == marker { WorkspaceStat(WorkspaceEntryKind.File, nil, DateTimeOffset.UnixEpoch) }
+            else if p == sub { WorkspaceStat(WorkspaceEntryKind.Directory, nil, DateTimeOffset.UnixEpoch) } else { nil }),
             read: (_ string) -> throw FileNotFoundException(), readNoFollow: (p string) -> {
                 if p == attr { return MemoryStream(Encoding.UTF8.GetBytes("*.txt eol=lf\n")) }
                 if p == childAttr { return MemoryStream(Encoding.UTF8.GetBytes("*.txt eol=crlf\n/no-match.txt eol=lf\n")) }
@@ -203,7 +204,7 @@ public class FileEffectDriverTests {
             CancellationToken.None).WaitAsync(TestWatchdog.Timeout)
         Assert.Equal(ToolResultType.Success, result.ToolResult.ResultType)
         Assert.Equal("one\r\ntwo\r\n", Encoding.UTF8.GetString(output.ToArray()))
-        Assert.Equal([]string{"realpath:$path", "realpath:$sub", "read:$path", "stat:$childMarker", "stat:$marker",
+        Assert.Equal([]string{"realpath:$path", "realpath:$sub", "stat:$sub", "read:$path", "stat:$childMarker", "stat:$marker",
             "read-no-follow:$attr", "read-no-follow:$childAttr", "write:$path:False"}, fake.Calls)
     }
 
@@ -329,7 +330,11 @@ public class FileEffectDriverTests {
             return right
         })
         using let output = MemoryStream()
-        let final = RecordingExecutionTarget(read: (_ string) -> throw FileNotFoundException(),
+        let final = RecordingExecutionTarget(
+            stat: (path string, _ CancellationToken) -> {
+                Assert.Equal(right, path)
+                return ValueTask.FromResult[WorkspaceStat?](WorkspaceStat(WorkspaceEntryKind.Directory, nil, DateTimeOffset.UnixEpoch))
+            }, read: (_ string) -> throw FileNotFoundException(),
             readNoFollow: (path string) -> {
                 Assert.Equal(attrs, path)
                 return MemoryStream(Encoding.UTF8.GetBytes("*.txt eol=crlf\n"))
@@ -344,7 +349,7 @@ public class FileEffectDriverTests {
         Assert.Contains("+++ b/new.txt\n", result.ToolResult.SessionLog)
         Assert.Equal("hello\r\n", Encoding.UTF8.GetString(output.ToArray()))
         Assert.Equal([]string{"realpath:$lexical", "realpath:$alias"}, initial.Calls)
-        Assert.Equal([]string{"read:$physical", "read-no-follow:$attrs", "write:$physical:False"}, final.Calls)
+        Assert.Equal([]string{"stat:$right", "read:$physical", "read-no-follow:$attrs", "write:$physical:False"}, final.Calls)
     }
 
     @Fact
@@ -775,10 +780,11 @@ public class FileEffectDriverTests {
             ToolResultShaping.Shape(call, ToolBackendResult(durationMs,
                 ToolResult(text, ToolResultType.Success, SessionLog: diff), if edit != nil { []ToolFileEdit{edit} } else { nil }))
 
-        public func Failure(call EffectCall, durationMs long, text string, timedOut bool) ToolExecutionEnvelope ->
+        public func Failure(call EffectCall, durationMs long, text string, timedOut bool,
+                            error string?) ToolExecutionEnvelope ->
             ToolExecutionEnvelope(durationMs, call,
                 ToolResult(text, if timedOut { ToolResultType.Timeout } else { ToolResultType.Failure },
-                    SessionLog: text, Error: text))
+                    SessionLog: text, Error: error ?? text))
     }
 
     private func ApprovingInvoker() SessionToolInvoker ->

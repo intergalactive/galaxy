@@ -37,7 +37,7 @@ internal class RejectedRpcEnvelope {
     internal prop IdToken JsonRpcIdToken -> JsonRpcIdToken(idType, RawId)
     internal prop HasFailure bool -> failed || Limit != nil
     internal prop HasRequestShape bool -> shape.HasRequestShape
-    internal prop HasReplyShape bool -> idSeen && shape.HasReplyShape(member)
+    internal prop HasReplyShape bool -> idSeen && shape.HasReplyShape(member, scalar.HasTruthyPrefix)
     internal prop Kind EnvelopeKind ->
         failed || root == JsonTokenType.None ? EnvelopeKind.Malformed :
         root != JsonTokenType.StartObject ? EnvelopeKind.Invalid : shape.Kind
@@ -292,6 +292,10 @@ internal class RejectedJsonScalar {
     internal var IsActive bool
     internal var IsComplete bool
     internal var WasReduced bool
+
+    // An unfinished string has no closing quote in its capture. For numbers,
+    // nonZero tracks only significand digits, not the exponent.
+    internal prop HasTruthyPrefix bool -> IsActive && !IsComplete && (quoted ? WasReduced || length > 1 : nonZero)
 
     internal prop Value ReadOnlySpan[uint8] {
         get {

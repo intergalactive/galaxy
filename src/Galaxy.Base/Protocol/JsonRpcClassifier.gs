@@ -400,8 +400,9 @@ internal class RpcEnvelopeShape {
     private var valid bool = true
     internal var ValidError bool
     internal prop HasRequestShape bool -> method == JsonTokenType.String && id != JsonTokenType.None
-    internal func HasReplyShape(member RpcMember) bool ->
-        method == JsonTokenType.None && (hasResult || truthyError || member == RpcMember.Result)
+    internal func HasReplyShape(member RpcMember, truthyScalarPrefix bool) bool ->
+        method == JsonTokenType.None && (hasResult || truthyError || member == RpcMember.Result ||
+            (member == RpcMember.Error && truthyScalarPrefix))
 
     internal func Record(member RpcMember, token JsonTokenType, value ReadOnlySpan[uint8]) {
         switch member {

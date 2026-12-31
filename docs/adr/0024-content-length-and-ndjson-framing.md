@@ -97,8 +97,11 @@ The portable packages do not depend on the runtime or its scheduler.
 
 A late classification can use tentative memory up to one frame in addition
 to the retained request budget. Early discard avoids that cost for favorable
-field orders without changing what the reader accepts. Work downstream of
-the reader owns any handed-off replies and notifications. A slow notification
+field orders without changing what the reader accepts. When an ID is known
+not to match a pending callback, a nonempty `error` string or nonzero `error`
+number can trigger discard before the token ends. The reader still validates
+the rest of the frame and reports protocol errors. Work downstream of the
+reader owns any handed-off replies and notifications. A slow notification
 handler can grow its serial queue; neither that queue nor an outstanding
 callback reply consumes the request budget or prevents dispatch of cancellation.
 Refusals can accumulate in the outbound queue behind a stalled writer, but

@@ -17,6 +17,26 @@ import System.Threading.Tasks
 import Xunit
 
 public class AtomicFileWriterTests {
+    @OsFact(TestOs.Linux, "Requires Linux O_PATH and fchmodat2.")
+    public func StartupTempDirectoryRepairsModeWithoutProcfs() {
+        using let dir = TestTempDirectory("startup-no-procfs")
+        let parentPath = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let childPath = Path.Combine(parentPath, "temp")
+        let _ = Directory.CreateDirectory(childPath, PrivateDirectoryMode)
+        File.SetUnixFileMode(childPath, UnixFileMode.None)
+        try {
+            using let parent = UnixFilePermissions.OpenLinuxPathDirectory(parentPath)
+            using let child = UnixFilePermissions.OpenLinuxPathDirectoryAt(parent, "temp")
+            StartupTempDirectory.RestoreLinuxOwnerMode(child, (_, error) -> {
+                Skip.If(error is 38 or 22 or 1, "fchmodat2 with AT_EMPTY_PATH is unavailable on this host.")
+                Assert.Fail("Procfs is unavailable in this test; fchmodat2 failed (errno $error).")
+            })
+            Assert.Equal(PrivateDirectoryMode, UnixFilePermissions.Read(child).PermissionBits)
+        } finally {
+            File.SetUnixFileMode(childPath, PrivateDirectoryMode)
+        }
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

@@ -102,14 +102,45 @@ internal sealed class StartupTempDirectory : IDisposable {
                 }
             } else {
                 using let pinned = UnixFilePermissions.OpenLinuxPathDirectoryAt(directory, name)
-                RequirePrivateUnixDirectory(UnixFilePermissions.Read(pinned))
-                // fchmod rejects O_PATH; this procfs link refers to the pinned inode.
-                File.SetUnixFileMode("/proc/self/fd/${pinned.DangerousGetHandle()}", OwnerMode)
+                let status = UnixFilePermissions.Read(pinned)
+                RequirePrivateUnixDirectory(status)
+                RestoreLinuxOwnerMode(pinned)
+                let reopened = OpenUnixChildForRead(directory, name)
+                try {
+                    if !status.SameIdentity(UnixFilePermissions.Read(reopened)) {
+                        throw IOException("The temporary directory changed during owner permission repair.")
+                    }
+                    return reopened
+                } catch (Exception) {
+                    reopened.Dispose()
+                    rethrow
+                }
             }
+            return OpenUnixChildForRead(directory, name)
+        }
+
+        private func OpenUnixChildForRead(directory SafeFileHandle, name string) SafeFileHandle {
             guard let child = UnixFilePermissions.TryOpenDirectoryAt(directory, name) else {
                 throw IOException("Cannot open the new temporary directory.")
             }
             return child
+        }
+
+        internal func RestoreLinuxOwnerMode(pinned SafeFileHandle, procfsRepair Action[SafeFileHandle, int32]? = nil) {
+            // x64 and arm64 use syscall 452 for fchmodat2. AT_EMPTY_PATH allows an O_PATH fd.
+            if LinuxChangeMode(nint(452), pinned, "", uint32(OwnerMode), 0x1000) == 0 { return }
+            let error = Marshal.GetLastPInvokeError()
+            // Older kernels return ENOSYS or EINVAL; a syscall filter may also deny the call.
+            if procfsRepair != nil {
+                procfsRepair(pinned, error)
+                return
+            }
+            try {
+                // This procfs link still refers to the pinned inode, not the original name.
+                File.SetUnixFileMode("/proc/self/fd/${pinned.DangerousGetHandle()}", OwnerMode)
+            } catch (cause Exception) when (cause is IOException or UnauthorizedAccessException) {
+                throw IOException("Cannot restore the temporary directory's owner permissions: fchmodat2 failed (errno $error) and the procfs fallback failed.", cause)
+            }
         }
 
         private func RequirePrivateUnixDirectory(status UnixFileStatus) {
@@ -125,6 +156,9 @@ internal sealed class StartupTempDirectory : IDisposable {
 
         @DllImport("libc", EntryPoint: "mkdirat", CharSet: CharSet.Ansi, ExactSpelling: true)
         private func LinuxMakeDirectory(directory SafeFileHandle, name string, mode uint32) int32;
+
+        @DllImport("libc", EntryPoint: "syscall", CharSet: CharSet.Ansi, ExactSpelling: true, SetLastError: true)
+        private func LinuxChangeMode(number nint, directory SafeFileHandle, path string, mode uint32, flags int32) nint;
 
         @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "mkdirat", CharSet: CharSet.Ansi, ExactSpelling: true)
         private func DarwinMakeDirectory(directory SafeFileHandle, name string, mode uint16) int32;

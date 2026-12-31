@@ -760,43 +760,65 @@ internal shared class WindowsAtomicFile {
     }
 
     internal func CaptureBaseline(path string, maxBytes int32?) AtomicFileBaseline? {
-        using let resolved = OpenFile(path, false)
-        if resolved == nil { return nil }
-        let expected = Identity(resolved, path)
-        using let handle = OpenVerifiedRead(path, expected)
+        using let handle = OpenReadFile(path)
+        if handle == nil { return nil }
+        CheckReadAttributes(handle, path)
+        let identity = Identity(handle, path)
         using let stream = FileStream(handle, FileAccess.Read)
-        return AtomicFileBaseline(AtomicFileRead.ReadBytes(stream, maxBytes), expected)
+        return AtomicFileBaseline(AtomicFileRead.ReadBytes(stream, maxBytes), identity)
     }
 
-    internal func OpenVerifiedRead(path string, expected (int64, int64, int64)) SafeFileHandle {
-        let handle = OpenFile(path, false, readData: true)
-        if handle == nil { throw AtomicFileWriter.DestinationChanged(path) }
+    private func OpenReadFile(path string) SafeFileHandle? {
+        let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {
-            if Identity(handle, path) != expected { throw AtomicFileWriter.DestinationChanged(path) }
-            return handle
-        } catch (Exception) {
+            // GENERIC_READ, share read/write/delete, and anonymous SECURITY_SQOS_PRESENT.
+            let handle = CreateFile(name, 0x80000000u, 7, IntPtr.Zero, 3,
+                                    OpenReparsePoint | 0x00100000u, IntPtr.Zero)
+            if !handle.IsInvalid { return handle }
+            let error = Marshal.GetLastPInvokeError()
             handle.Dispose()
-            rethrow
+            if error == 2 || error == 3 { return nil }
+            let failure = Win32Failure("Cannot open the file for reading", path, error)
+            if error == 5 { throw UnauthorizedAccessException(failure.Message, failure) }
+            throw failure
+        } finally {
+            Marshal.FreeHGlobal(name)
         }
     }
 
-    private func OpenFile(path string, readDacl bool, readData bool = false) SafeFileHandle? {
+    private func CheckReadAttributes(handle SafeFileHandle, path string) {
+        let buffer = Marshal.AllocHGlobal(8)
+        try {
+            if GetFileInfo(handle, 9, buffer, 8) == 0 { // FileAttributeTagInfo
+                throw Win32Failure("Cannot inspect the file for reading", path, Marshal.GetLastPInvokeError())
+            }
+            let attributes = FileAttributes(Marshal.ReadInt32(buffer))
+            if (attributes & FileAttributes.Directory) != FileAttributes.None {
+                throw IOException("Cannot read a directory as a file: '$path'.")
+            }
+            if (attributes & FileAttributes.ReparsePoint) != FileAttributes.None &&
+                (Marshal.ReadInt32(buffer, 4) & 0x20000000) != 0 { // IsReparseTagNameSurrogate
+                throw IOException("Cannot read through a name-surrogate reparse point: '$path'.")
+            }
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+    }
+
+    private func OpenFile(path string, readDacl bool) SafeFileHandle? {
         let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {
-            let access = 0x80u | (if readDacl { 0x20000u } else { 0u }) |
-                (if readData { 0x80000000u } else { 0u }) // GENERIC_READ
-            // Data opens use anonymous SECURITY_SQOS_PRESENT and must not request backup semantics.
-            let flags = OpenReparsePoint | (if readData { 0x00100000u } else { DirectoryFlags })
-            let handle = CreateFile(name, access, 7, IntPtr.Zero, 3, flags, IntPtr.Zero)
+            let access = 0x80u | (if readDacl { 0x20000u } else { 0u })
+            let handle = CreateFile(name, access, 7, IntPtr.Zero, 3,
+                                    OpenReparsePoint | DirectoryFlags, IntPtr.Zero)
             if handle.IsInvalid {
                 let error = Marshal.GetLastPInvokeError()
                 handle.Dispose()
                 if error == 2 || error == 3 { return nil }
-                throw Win32Failure("Cannot open the atomic file entry", path, error)
+                throw Win32Failure("Cannot inspect the atomic write entry", path, error)
             }
             try {
-                let invalid = int32(FileAttributes.ReparsePoint | FileAttributes.Directory)
-                if (Attributes(handle, path) & invalid) != 0 { throw AtomicFileWriter.DestinationChanged(path) }
+                if (Attributes(handle, path) & 0x410) != 0 { throw AtomicFileWriter.DestinationChanged(path) }
                 return handle
             } catch (Exception) {
                 handle.Dispose()

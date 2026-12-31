@@ -46,7 +46,8 @@
       "requestId": "__id_8__",
       "sessionId": "__id__",
       "toolCallId": "__id_3__",
-      "toolName": "lookup"
+      "toolName": "lookup",
+      "workingDirectory": "__cwd__"
     },
     "id": "__id_9__",
     "parentId": "__id_7__",

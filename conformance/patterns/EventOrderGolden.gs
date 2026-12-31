@@ -314,6 +314,13 @@ public shared class EventOrderGolden {
                 continue
             }
             switch field.Name {
+                case "workingDirectory": {
+                    if tag == "external_tool.requested" && field.Value.ValueKind == JsonValueKind.String {
+                        writer.WriteString(field.Name, "__cwd__")
+                    } else {
+                        field.WriteTo(writer)
+                    }
+                }
                 case "toolRequests": {
                     if tag == "assistant.message" && field.Value.ValueKind == JsonValueKind.Array {
                         writer.WritePropertyName("toolRequests")

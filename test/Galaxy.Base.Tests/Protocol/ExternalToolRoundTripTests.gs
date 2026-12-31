@@ -488,6 +488,8 @@ public class ExternalToolRoundTripTests {
         }, record -> WithoutOccurrence(JsonSerializer.SerializeToElement(record.Snapshot(),
             SessionEventsJsonContext.Default.SessionEventEnvelope)))
         let timeline = actual.Where(item -> types.Contains(item.GetProperty("type").GetString()!!)).ToArray()
+        let requested = Assert.Single(timeline.Where(item -> item.GetProperty("type").ValueEquals("external_tool.requested")))
+        Assert.Equal(rig.Route.WorkingDirectory.Cwd!!, requested.GetProperty("data").GetProperty("workingDirectory").GetString())
         let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Base.Tests", "Goldens",
             "external-tool-round-trip.events.golden.json")
         if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(path, timeline) }

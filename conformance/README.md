@@ -23,6 +23,12 @@ in that entry rather than declaring its key twice.
 - Run `dotnet run --project conformance/runner -- validate` to check all
   fragments. See [ADR-0133](../docs/adr/0133-conformance-manifest-fragments.md).
 
+## SDK driver operations
+
+| Operation | Arguments and result |
+| --- | --- |
+| `defineTool` | Accepts tool declaration fields and optional `handler` callback behavior. Returns the wire declaration with `hasHandler` derived from handler presence, default description `""`, and default parameters `{"type":"object"}`. Does not invoke the handler. |
+
 ## Runtime tier
 
 After building the solution, pass the .NET driver and the runtime executable

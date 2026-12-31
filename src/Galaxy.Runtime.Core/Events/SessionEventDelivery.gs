@@ -11,11 +11,23 @@ import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
 
+// Accessed under SessionGate; the owner's FIFO writer already has the reply when this opens.
+internal sealed class ExternalToolReplyGate(ConnectionId uint32, delivery SessionEventDelivery) {
+    private var pendingDelivery SessionEventDelivery? = delivery
+    internal var Queued bool? = nil
+
+    internal func ResolveLocked(queued bool) {
+        Queued = queued
+        pendingDelivery?.RoutingChangedLocked()
+        pendingDelivery = nil
+    }
+}
+
 internal class SessionEventDelivery(session SessionScope) {
     private data class Entry(Record RecordedSessionEvent?, Start int64, Barrier TaskCompletionSource? = nil,
                              PayloadBytes int64 = 0, EvaluationOnly bool = false)
     private class Pending(ordinal int64, start int64, body []uint8, id string, type string, ephemeral bool,
-                          configuration bool) {
+                          configuration bool, reply ExternalToolReplyGate?) {
         internal prop Ordinal int64 -> ordinal
         internal prop Start int64 -> start
         internal prop Body []uint8 -> body
@@ -23,6 +35,7 @@ internal class SessionEventDelivery(session SessionScope) {
         internal prop Type string -> type
         internal prop Ephemeral bool -> ephemeral
         internal prop Configuration bool -> configuration
+        internal prop Reply ExternalToolReplyGate? -> reply
         internal var References int32
         internal var FanningOut bool = true
     }
@@ -444,7 +457,7 @@ internal class SessionEventDelivery(session SessionScope) {
             EventEmissionFields.Text(publicEnvelope.Data, "infoType") == SessionInfoType.Configuration
         return Fanout(publicEnvelope, ownerRecipient, broadcast, recipients,
             Pending(record.Ordinal, start, Encode(session.PublicId, publicEnvelope), record.Id, record.Type,
-                record.Ephemeral, configuration))
+                record.Ephemeral, configuration, record.ExternalToolReply))
     }
 
     private func OfferRecipientLocked(recipient SessionEventRecipient, delivery Pending, ref rawReservation int64?) bool {
@@ -487,6 +500,12 @@ internal class SessionEventDelivery(session SessionScope) {
     private func HandoffLocked(target SessionAttachment, delivery Pending) bool {
         BeforeHandoffForTest?.Invoke(target)
         if stopped { return false }
+        if let reply = delivery.Reply {
+            if target.Connection.ConnectionId == reply.ConnectionId {
+                if reply.Queued == nil { return false }
+                if reply.Queued == false { return true }
+            }
+        }
         let clock = if Bounded { session.Engine.Clock } else { nil }
         var start = delivery.Start
         if clock != nil {

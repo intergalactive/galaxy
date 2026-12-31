@@ -96,7 +96,7 @@ internal shared class ExternalToolDispatch {
                                         token CancellationToken) Task[TurnToolEffect] {
         let (opened, extensionOwner) = OpenRequest(route, claim, call, token)
         guard let plan = opened?.Plan else { return Refused() }
-        let published = await PublishRequestAsync(route, plan, token).ConfigureAwait(false)
+        let published = await PublishRequestAsync(route, plan, token, claim.Reply).ConfigureAwait(false)
         route.PendingRequests.ExternalToolRequestedForTest?.Invoke(plan.RequestId)
         let response = opened!!.Response
         if !await AnsweredBeforeStopAsync(response, token).ConfigureAwait(false) &&
@@ -129,9 +129,10 @@ internal shared class ExternalToolDispatch {
         }
     }
 
-    private async func PublishRequestAsync(route LiveSession, plan PendingRequestPlan, token CancellationToken) Task[bool] {
+    private async func PublishRequestAsync(route LiveSession, plan PendingRequestPlan, token CancellationToken,
+                                          reply ExternalToolReplyGate?) Task[bool] {
         try {
-            let _ = await route.PublishPendingRequestAsync(ExternalToolPendingRequest.Kind.Name, plan, token).ConfigureAwait(false)
+            let _ = await route.PublishPendingRequestAsync(ExternalToolPendingRequest.Kind.Name, plan, token, reply).ConfigureAwait(false)
             return true
         } catch (Exception) {
             // An earlier answer or cancellation already settled the request; a failed publication cancelled it.

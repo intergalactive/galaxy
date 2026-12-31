@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Base.Tools
 import Galaxy.Contracts
@@ -99,6 +100,10 @@ internal shared class ExternalToolRpc {
                                 token CancellationToken) Task[JsonElement] {
         let definitions = ExternalToolDefinitions.Read(args, required: true)
         let route = session.Route!!
+        let dispatch = if connection.IsDirect { nil } else { RuntimeContext.Dispatch.Current }
+        let delivery = if dispatch?.ToolSetSlot != nil {
+            ExternalToolReplyGate(connection.ConnectionId, session.EventDelivery)
+        } else { nil }
         var model string?
         var changed bool
         lock connection.Engine.SessionGate {
@@ -113,7 +118,8 @@ internal shared class ExternalToolRpc {
                 let offered = route.Tools.OfferedBuiltinsLocked(route, bound)
                 ExternalToolDefinitions.ValidateClashes(definitions.Tools, offered.Tools)
             }
-            changed = route.Tools.ReplaceExternalLocked(route, connection, definitions.Tools)
+            changed = route.Tools.ReplaceExternalLocked(route, connection, definitions.Tools, delivery)
+            if delivery != nil { dispatch!!.ExternalToolReply = delivery }
             connection.TrackDirectExternalToolsLocked(session, !definitions.Tools.IsEmpty)
             if changed {
                 let update = ExternalToolUpdate(route.Tools.ExternalRevision, model)
@@ -121,14 +127,20 @@ internal shared class ExternalToolRpc {
                 route.Events.MarkExternalToolUpdate(update)
             }
         }
-        if changed {
-            let builder = SessionToolsUpdatedEventBuilder(model ?? "")
-            let updated = route.Events.TryEmitAsync(route.Key.Id,
-                EventEmission(builder.EventType, builder.BuildRawData(), true), CancellationToken.None)
-            let _ = await updated.ConfigureAwait(false)
-        }
-        for warning in definitions.Warnings {
-            await SessionToolState.ReportWarningAsync(route, warning).ConfigureAwait(false)
+        try {
+            if changed {
+                let builder = SessionToolsUpdatedEventBuilder(model ?? "")
+                let updated = route.Events.TryEmitAsync(route.Key.Id,
+                    EventEmission(builder.EventType, builder.BuildRawData(), true), CancellationToken.None)
+                let _ = await updated.ConfigureAwait(false)
+            }
+            for warning in definitions.Warnings {
+                await SessionToolState.ReportWarningAsync(route, warning).ConfigureAwait(false)
+            }
+        } catch (failure Exception) {
+            // A notice failure must not report rejection after the registration has committed.
+            connection.Engine.Process.Logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.ExternalToolRpc",
+                "Could not publish tool registration notices: ${failure.GetType().Name}", engine: connection.Engine)
         }
         return JsonElement.Parse("{}")
     }

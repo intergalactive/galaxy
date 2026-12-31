@@ -438,6 +438,7 @@ public class GalaxySession {
     }
 
     private func CancelInvocations() {
+        tools.DiscardHeld()
         try { invocationStop.Cancel() }
         catch (error AggregateException) { eventLog?.LogCallbackError("invocation cancellation", "", error) }
     }

@@ -56,7 +56,7 @@
             "client.createSession", "client.resumeSession", "client.deleteSession", "client.listSessions",
             "client.onRuntimeRecovery", "client.onLifecycle",
             "session.send", "session.sendAndWait", "session.abort", "session.disconnect",
-            "session.setTools", "session.setModel", "session.getEvents", "session.previewRequest", "session.on",
+            "defineTool", "session.setTools", "session.setModel", "session.getEvents", "session.previewRequest", "session.on",
             "rpc", "cancel", "await", "observe",
             "wire.open", "wire.send", "wire.read", "wire.blocked", "wire.release",
             "runtime.open", "runtime.event", "runtime.exit",
@@ -145,6 +145,10 @@
         {
           "if": { "properties": { "op": { "enum": ["client.createSession", "client.resumeSession"] } } },
           "then": { "required": ["args"], "properties": { "args": { "required": ["as"], "properties": { "as": { "$ref": "#/$defs/name" } } } } }
+        },
+        {
+          "if": { "properties": { "op": { "const": "defineTool" } } },
+          "then": { "required": ["args"], "properties": { "args": { "$ref": "#/$defs/options", "required": ["name"] } } }
         },
         {
           "if": { "properties": { "op": { "pattern": "^session\\." } } },

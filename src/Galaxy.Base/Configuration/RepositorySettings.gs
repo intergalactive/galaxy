@@ -70,11 +70,12 @@ internal shared class RepositorySettingsResolver {
                         }
                         let fields = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
                         for field in value.EnumerateObject() {
+                            let name = PersistenceJson.DecodeName(field)
                             let allowed = if entry.Key == "permissions" {
-                                field.Name is "disableBypassPermissionsMode" or "disableAssistedPermissionsMode"
-                            } else { field.Name is "rules" or "formatters" }
-                            if allowed { fields.Add(field.Name, field.Value) }
-                            else { Unsupported(problems, path, entry.Key + "." + field.Name) }
+                                name is "disableBypassPermissionsMode" or "disableAssistedPermissionsMode"
+                            } else { name is "rules" or "formatters" }
+                            if allowed { fields.Add(name, field.Value) }
+                            else { Unsupported(problems, path, entry.Key + "." + name) }
                         }
                         if fields.Count == 0 { continue }
                         value = SettingsInput.EncodeObject(fields)

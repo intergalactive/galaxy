@@ -30,9 +30,8 @@ public sealed class SettingsSnapshot : IConfigSection {
 
     internal func ReadModelFamily() string? {
         guard let service = Get("service") else { return nil }
-        return if service.ValueKind == JsonValueKind.Object &&
-            service.TryGetProperty("agent", out let agent) && agent.ValueKind == JsonValueKind.Object &&
-            agent.TryGetProperty("modelFamily", out let key) && key.ValueKind == JsonValueKind.String {
+        return if PersistenceJson.TryGetMember(service, "agent", out let agent) &&
+            PersistenceJson.TryGetMember(agent, "modelFamily", out let key) && key.ValueKind == JsonValueKind.String {
             PersistenceJson.DecodeString(key)
         } else { nil }
     }
@@ -130,7 +129,6 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
         try {
             return SettingsSnapshot(ProjectObject(values, metadata.Root, problems, ""), problems)
         } catch (InvalidOperationException) {
-            // JsonElement cannot decode a property name containing an isolated surrogate.
             problems.Clear()
             Report(problems, ConfigurationProblemCodes.MalformedFile, nil)
             return SettingsSnapshot(ProjectObject(OrderedDictionary[string, JsonElement](), metadata.Root, problems, ""), problems)
@@ -184,7 +182,8 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
                     writer.WriteStartArray()
                     for item in raw.EnumerateArray() {
                         if item.ValueKind == JsonValueKind.Object {
-                            WriteObject(writer, ProjectObject(PersistenceJson.CopyObject(item), node, problems, location))
+                            SettingsInput.WriteRaw(writer,
+                                SettingsInput.EncodeObject(ProjectObject(PersistenceJson.CopyObject(item), node, problems, location)))
                         } else {
                             SettingsInput.WriteRaw(writer, Opaque(item))
                         }
@@ -198,13 +197,12 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
                     return ProjectMap(raw, entry, problems, location)
                 }
                 if node.Description == nil && node.Children.Count == 0 { return Opaque(raw) }
-                return SettingsInput.Encode(writer ->
-                    WriteObject(writer, ProjectObject(PersistenceJson.CopyObject(raw), node, problems, location)))
+                return SettingsInput.EncodeObject(ProjectObject(PersistenceJson.CopyObject(raw), node, problems, location))
             }
             if node.BooleanAlias && IsSettingsBoolean(raw) {
                 let alias = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
                 alias.Add("enabled", raw)
-                return SettingsInput.Encode(writer -> WriteObject(writer, ProjectObject(alias, node, problems, location)))
+                return SettingsInput.EncodeObject(ProjectObject(alias, node, problems, location))
             }
             if node.Description == nil { return Opaque(raw) }
         }
@@ -258,7 +256,7 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
                 else { ProjectValue(member.Value, entry, problems, Join(location, member.Key)) }
             if value != nil { result.Add(member.Key, value.Value) }
         }
-        return SettingsInput.Encode(writer -> WriteObject(writer, result))
+        return SettingsInput.EncodeObject(result)
     }
 
     private func Opaque(value JsonElement) JsonElement -> if repository { SettingsInput.PrepareRepository(value) } else { value }
@@ -274,19 +272,10 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
             let value = Fallback(child)
             if value != nil { defaults.Add(child.Name, value.Value) }
         }
-        return if defaults.Count == 0 { nil } else { SettingsInput.Encode(writer -> WriteObject(writer, defaults)) }
+        return if defaults.Count == 0 { nil } else { SettingsInput.EncodeObject(defaults) }
     }
 
     private func Report(problems List[ConfigurationProblem], code string, key string?) {
         problems.Add(ConfigurationProblem(code, source, path, key))
-    }
-
-    private func WriteObject(writer Utf8JsonWriter, values OrderedDictionary[string, JsonElement]) {
-        writer.WriteStartObject()
-        for member in values {
-            writer.WritePropertyName(member.Key)
-            SettingsInput.WriteRaw(writer, member.Value)
-        }
-        writer.WriteEndObject()
     }
 }

@@ -27,9 +27,9 @@ internal data class LargeOutputConfig(Enabled bool? = nil, MaxSizeBytes int64? =
         internal func Read(value JsonElement?) LargeOutputConfig {
             guard let config = value else { return Unset }
             if config.ValueKind != JsonValueKind.Object { return Unset }
-            let enabled bool? = if config.TryGetProperty("enabled", out let flag) && (flag.ValueKind == JsonValueKind.True ||
+            let enabled bool? = if PersistenceJson.TryGetMember(config, "enabled", out let flag) && (flag.ValueKind == JsonValueKind.True ||
                 flag.ValueKind == JsonValueKind.False) { flag.GetBoolean() } else { nil }
-            let size int64? = if config.TryGetProperty("maxSizeBytes", out let bytes) &&
+            let size int64? = if PersistenceJson.TryGetMember(config, "maxSizeBytes", out let bytes) &&
                 bytes.ValueKind == JsonValueKind.Number && bytes.TryGetInt64(out let parsed) && parsed > 0L { parsed } else { nil }
             let directory = ReadString(config, "outputDir")
             let separator = ReadString(config, "pathSeparator")
@@ -38,10 +38,13 @@ internal data class LargeOutputConfig(Enabled bool? = nil, MaxSizeBytes int64? =
                 if separator is "/" or "\\" { separator } else { nil })
         }
 
-        private func ReadString(config JsonElement, field string) string? ->
-            if config.TryGetProperty(field, out let value) && value.ValueKind == JsonValueKind.String {
-                SessionCreate.Text(config, field)
-            } else { nil }
+        private func ReadString(config JsonElement, field string) string? {
+            if !PersistenceJson.TryGetMember(config, field, out let value) || value.ValueKind != JsonValueKind.String {
+                return nil
+            }
+            try { return value.GetString() }
+            catch (InvalidOperationException) { throw SessionCreate.Invalid("$field must be a valid string.") }
+        }
 
         // Warm resume: an omitted option keeps the current overrides; a supplied object replaces them, so {} restores
         // the inherited defaults.
@@ -58,10 +61,11 @@ internal data class LargeOutputConfig(Enabled bool? = nil, MaxSizeBytes int64? =
 
         internal func FromSettings(settings SettingsSnapshot) LargeOutputConfig {
             guard let tools = settings.Get("tools") else { return Unset }
-            if tools.ValueKind != JsonValueKind.Object || !tools.TryGetProperty("largeOutput", out let config) { return Unset }
+            if !PersistenceJson.TryGetMember(tools, "largeOutput", out let config) { return Unset }
             let configured = settings.ConfiguredTools
-            let threshold = if configured.ValueKind == JsonValueKind.Object &&
-                configured.TryGetProperty("largeOutput", out let supplied) { Read(supplied).MaxSizeBytes } else { nil }
+            let threshold = if PersistenceJson.TryGetMember(configured, "largeOutput", out let supplied) {
+                Read(supplied).MaxSizeBytes
+            } else { nil }
             return Read(config) with { MaxSizeBytes = threshold, PathSeparator = nil }
         }
     }

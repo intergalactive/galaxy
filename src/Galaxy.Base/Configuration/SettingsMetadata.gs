@@ -18,10 +18,13 @@ internal sealed class SettingLeaf(path string, kind SettingKind, description str
     private const NoNulPattern string = "^(?![\\s\\S]*\\u0000)"
     private const WindowsDrivePattern string = "[A-Za-z]:[\\\\/]"
     private const UncSharePattern string = "[^\\\\/]+[\\\\/][^\\\\/]+"
-    private const WindowsNamespacePattern string = "(?:[\\\\/]{2}[?.][\\\\/]|\\\\\\?\\?\\\\)"
-    private const WindowsPathPattern string = "(?:" + WindowsNamespacePattern +
+    private const VerbatimPrefixPattern string = "\\\\(?:\\\\\\?|\\?\\?)\\\\"
+    private const DevicePrefixPattern string = "[\\\\/]{2}[?.][\\\\/]"
+    private const WindowsPathPattern string = "(?:" + VerbatimPrefixPattern +
+        "(?:[A-Za-z]:\\\\|[Uu][Nn][Cc]\\\\[^\\\\/]+\\\\[^\\\\/]+)|" +
+        "(?!" + VerbatimPrefixPattern + ")" + DevicePrefixPattern +
         "(?:" + WindowsDrivePattern + "|[Uu][Nn][Cc][\\\\/]" + UncSharePattern + ")|" +
-        WindowsDrivePattern + "|(?!" + WindowsNamespacePattern + ")[\\\\/]{2}" + UncSharePattern + ")"
+        WindowsDrivePattern + "|(?!" + DevicePrefixPattern + ")[\\\\/]{2}" + UncSharePattern + ")"
     internal const AbsolutePathPattern string = NoNulPattern + "(?:/|" + WindowsPathPattern + ")"
 
     internal let Path string = path

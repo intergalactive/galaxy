@@ -760,20 +760,24 @@ internal shared class WindowsAtomicFile {
     }
 
     internal func CaptureBaseline(path string, maxBytes int32?) AtomicFileBaseline? {
-        using let handle = OpenReadFile(path)
+        using let handle = OpenReadFile(path, noFollow: true)
         if handle == nil { return nil }
-        CheckReadAttributes(handle, path)
+        let needsFilterOpen = RequiresFilterOpen(handle, path)
         let identity = Identity(handle, path)
-        using let stream = FileStream(handle, FileAccess.Read)
+        using let reopened = if needsFilterOpen { OpenReadFile(path, noFollow: false) } else { nil }
+        if needsFilterOpen && (reopened == nil || Identity(reopened, path) != identity) {
+            throw AtomicFileWriter.DestinationChanged(path)
+        }
+        using let stream = FileStream(reopened ?? handle, FileAccess.Read)
         return AtomicFileBaseline(AtomicFileRead.ReadBytes(stream, maxBytes), identity)
     }
 
-    private func OpenReadFile(path string) SafeFileHandle? {
+    private func OpenReadFile(path string, noFollow bool) SafeFileHandle? {
         let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {
             // GENERIC_READ, share read/write/delete, and anonymous SECURITY_SQOS_PRESENT.
-            let handle = CreateFile(name, 0x80000000u, 7, IntPtr.Zero, 3,
-                                    OpenReparsePoint | 0x00100000u, IntPtr.Zero)
+            let flags = (if noFollow { OpenReparsePoint } else { 0u }) | 0x00100000u
+            let handle = CreateFile(name, 0x80000000u, 7, IntPtr.Zero, 3, flags, IntPtr.Zero)
             if !handle.IsInvalid { return handle }
             let error = Marshal.GetLastPInvokeError()
             handle.Dispose()
@@ -786,7 +790,7 @@ internal shared class WindowsAtomicFile {
         }
     }
 
-    private func CheckReadAttributes(handle SafeFileHandle, path string) {
+    private func RequiresFilterOpen(handle SafeFileHandle, path string) bool {
         let buffer = Marshal.AllocHGlobal(8)
         try {
             if GetFileInfo(handle, 9, buffer, 8) == 0 { // FileAttributeTagInfo
@@ -796,10 +800,11 @@ internal shared class WindowsAtomicFile {
             if (attributes & FileAttributes.Directory) != FileAttributes.None {
                 throw IOException("Cannot read a directory as a file: '$path'.")
             }
-            if (attributes & FileAttributes.ReparsePoint) != FileAttributes.None &&
-                (Marshal.ReadInt32(buffer, 4) & 0x20000000) != 0 { // IsReparseTagNameSurrogate
-                throw IOException("Cannot read through a name-surrogate reparse point: '$path'.")
+            if (attributes & FileAttributes.ReparsePoint) == FileAttributes.None { return false }
+            if (Marshal.ReadInt32(buffer, 4) & 0x20000000) != 0 { // IsReparseTagNameSurrogate
+                throw FileReadNameSurrogateException(path)
             }
+            return true
         } finally {
             Marshal.FreeHGlobal(buffer)
         }

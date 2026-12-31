@@ -98,13 +98,17 @@ than reopening the path after commit.
 
 ## Update — Windows fresh reads (2026-12-31)
 
-Windows opens the resolved file once with `FILE_FLAG_OPEN_REPARSE_POINT`.
-Before reading any bytes it checks the open handle's attributes and tag,
-rejecting directories and name-surrogate reparse points (such as symbolic
-links and junctions). Other tags, including Cloud Files and Data Deduplication,
-are not rejected solely for being reparse points. The volume and file ID and
-the bytes come from the same handle. An initially missing file returns no
-baseline; an atomic replacement after the open does not invalidate the read.
+Windows first opens the resolved file with `FILE_FLAG_OPEN_REPARSE_POINT`
+and checks its attributes and tag before reading any bytes. It rejects
+directories and name-surrogate reparse points (such as symbolic links and
+junctions). Commit-time baseline checks report a name surrogate as a changed
+destination. For ordinary files, identity and bytes come from the one
+handle, so an atomic replacement after the open does not invalidate the read.
+For other reparse tags, Windows reopens the file without that flag to let
+the owning filter handle the read. It reads from the second handle only
+if its volume and file ID match the first; a mismatch or disappearance is
+reported as a changed destination. An initially missing file returns no
+baseline.
 Callers such as the replay reader still resolve intentional symlinks before
 opening the resolved file. This hardens the read within the existing
 [ADR-0032 threat model](0032-shared-atomic-file-writer.md#threat-model);

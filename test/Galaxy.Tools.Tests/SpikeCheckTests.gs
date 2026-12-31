@@ -87,6 +87,48 @@ public class SpikeCheckTests {
     }
 
     @Fact
+    public async func CheckoutWorkingDirectoryPreservesHistoricalVerdictsWithExternalRunnerRecord() Task {
+        using let elsewhere = TestTempDirectory("spikecheck-external-runners")
+        let root = RepoPaths.FindRepoRoot()
+        let otherCi = elsewhere.ChildPath("ci")
+        let _ = Directory.CreateDirectory(otherCi)
+        let otherRunners = Path.Combine(otherCi, "runners.md")
+        File.Copy(Path.Combine(root, "ci", "runners.md"), otherRunners)
+        let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        opts.WorkingDirectory = root
+        opts.Arguments.AddRange([]string{
+            typeof(SpikeCheckRunner).Assembly.Location, "--runners-file", otherRunners, "--spikes-dir", "spikes"
+        })
+        let result = await ChildProcessRunner.RunAsync(opts)
+        Assert.True(result.ExitCode == 0, result.StderrUtf8)
+        Assert.Contains("verdicts=11", result.StdoutUtf8)
+    }
+
+    @Theory
+    @InlineData("--runners-file")
+    @InlineData("--spikes-dir")
+    @InlineData("--repo-root")
+    @InlineData("--check-result")
+    @InlineData("--check-workflow")
+    public async func CliRejectsEmptyPathArguments(option string) Task {
+        let root = RepoPaths.FindRepoRoot()
+        let args = Dictionary[string, string](StringComparer.Ordinal)
+        args["--runners-file"] = Path.Combine(root, "ci", "runners.md")
+        args["--spikes-dir"] = Path.Combine(root, "spikes")
+        args[option] = ""
+        let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        opts.Arguments.Add(typeof(SpikeCheckRunner).Assembly.Location)
+        for pair in args {
+            opts.Arguments.Add(pair.Key)
+            opts.Arguments.Add(pair.Value)
+        }
+        let result = await ChildProcessRunner.RunAsync(opts)
+        Assert.Equal(2, result.ExitCode)
+        Assert.Contains("Empty value for '$option'.", result.StderrUtf8, StringComparison.Ordinal)
+        Assert.DoesNotContain("Unhandled exception", result.StderrUtf8, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func ValidVerdictWithGsharpGap_PassesValidation() {
         let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
         Assert.True(runners.IsValid)

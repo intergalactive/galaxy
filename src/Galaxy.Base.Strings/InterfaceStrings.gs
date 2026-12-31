@@ -91,6 +91,10 @@ public shared class StringKeys {
     public let S08_178 string = "S08-178"
     public let S08_179 string = "S08-179"
     public let S08_180 string = "S08-180"
+    public let S08_181 string = "S08-181"
+    public let S08_182 string = "S08-182"
+    public let S08_183 string = "S08-183"
+    public let S08_184 string = "S08-184"
     public let S11_006 string = "S11-006"
     public let S11_027 string = "S11-027"
     public let S11_028 string = "S11-028"
@@ -412,6 +416,40 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S08_030, "shellId: <id> is no longer available.", "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S08_031, "shellId: <id> not found or was never created. Please supply a valid shell ID.", "",
             []SlotBinding{SlotBinding("id", "id")}),
+        StringEntry("S08-032", "Path <path> does not exist. Please provide a valid path.", "",
+            []SlotBinding{SlotBinding("path", "path")}),
+        StringEntry("S08-033", "Directory listing too large to display (<size>, <n> entries). {contract}",
+            "Narrow the listing with the glob tool by filtering for a file pattern or subdirectory, or use the shell tool to look at some entries in <JSON-quoted path>.",
+            []SlotBinding{SlotBinding("size", "size"), SlotBinding("n", "n"), SlotBinding("JSON-quoted path", "JSON-quoted path")}),
+        StringEntry("S08-034", "Directory listing is too large to view (at least <x.y>MB, at least <n> entries). Maximum listing size is <m>MB. {contract}",
+            "Narrow the listing with the glob tool by filtering for a file pattern or subdirectory, or use the shell tool to see some entries.",
+            []SlotBinding{SlotBinding("x.y", "x.y"), SlotBinding("n", "n"), SlotBinding("m", "m")}),
+        StringEntry.Literal("S08-035", "Viewed image file successfully."),
+        StringEntry("S08-036", []string{
+            "File is too large to view (<x.y>MB). Maximum file size is <m>MB. ",
+            "Use shell tool with head/tail commands or specify a line range with view_range parameter to view specific sections.",
+            "File exceeds maximum size for view tool. Use shell tool with head/tail commands to view specific sections."
+        }, "", []SlotBinding{SlotBinding("x.y", "x.y"), SlotBinding("m", "m")}),
+        StringEntry("S08-037", "File too large to read at once (<size>). Consider using the <grep tool> tool to search within the file, or view with view_range to read specific sections.", "",
+            []SlotBinding{SlotBinding("size", "size"), SlotBinding("grep tool", "grep tool")}),
+        StringEntry.Literal("S08-038", "[Output truncated. Use other tools to examine the file's contents. File may be a single long line.]"),
+        StringEntry("S08-039", []string{
+            "Invalid view_range: start line (<n>) is beyond the end of the file. The file has <m> line<s>.",
+            "Invalid view_range: start line (<n>) must be greater than or equal to 1.",
+            "Invalid view_range: end line (<n>) must be greater than or equal to 1, or -1 to read to the end of the file.",
+            "Invalid view_range: end line (<e>) must be greater than or equal to start line (<s>)."
+        }, "", []SlotBinding{SlotBinding("n", "n"), SlotBinding("m", "m"), SlotBinding("s", "s"), SlotBinding("e", "e")}),
+        StringEntry("S08-040", "{contract}",
+            "The content cannot be read in one go even with forceReadLargeFiles: it is estimated at <t> tokens, but only <b> context tokens remain after counting the system prompt and tool definitions, so compaction would remove the content before you could use it. Do not repeat this read. Search within the file using the <grep tool> tool, or read it in smaller parts by specifying a narrower view_range.",
+            []SlotBinding{SlotBinding("t", "t"), SlotBinding("b", "b"), SlotBinding("grep tool", "grep tool")}),
+        StringEntry("S08-118", "<path> is a PDF of <size>, over the 100 MB limit.", "",
+            []SlotBinding{SlotBinding("path", "path"), SlotBinding("size", "size")}),
+        StringEntry("S08-119", "<path> is an encrypted PDF that needs a password; it cannot be read.", "",
+            []SlotBinding{SlotBinding("path", "path")}),
+        StringEntry("S08-120", "PDF <path> (<n> page(s)) is attached as a document.", "",
+            []SlotBinding{SlotBinding("path", "path"), SlotBinding("n", "n")}),
+        StringEntry("S08-121", "Continue with view_range starting at page <i>.", "", []SlotBinding{SlotBinding("i", "i")}),
+        StringEntry.Literal("S08-122", "No page has a text layer; this PDF may be scanned images."),
         StringEntry(StringKeys.S08_041,
             "Parent directory <dir> does not exist. You need to create it before creating the file.", "",
             []SlotBinding{SlotBinding("dir", "dir")}),
@@ -452,6 +490,10 @@ public shared class InterfaceStrings {
             []SlotBinding{SlotBinding("size", "size")}),
         StringEntry.Literal(StringKeys.S08_179, "External tool request refused because the owning turn is stopping."),
         StringEntry.Literal(StringKeys.S08_180, "PowerShell 7.x is required. Install PowerShell 7.x and make pwsh available on PATH."),
+        StringEntry(StringKeys.S08_181, "Invalid shell option: <name>.", "", []SlotBinding{SlotBinding("name", "name value")}),
+        StringEntry.Literal(StringKeys.S08_182, "This shell already has a running execution."),
+        StringEntry(StringKeys.S08_183, "Shell working directory does not exist: <cwd>", "", []SlotBinding{SlotBinding("cwd", "cwd")}),
+        StringEntry.Literal(StringKeys.S08_184, "Could not locate an executable for bash."),
         StringEntry.Literal("S09-003", "Permission denied and could not request permission from user. The agent needed the user's approval and no one could answer."),
         StringEntry(StringKeys.S11_006, []string{
             "Agent started in background with agent_id: <id>. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified.",

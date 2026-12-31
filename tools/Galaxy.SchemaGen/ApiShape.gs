@@ -89,7 +89,7 @@ internal class ApiReferences {
                     }
                 }
             } else {
-                errors.Add("SG026 $location: expected a top-level definitions pointer in this document or another bundled schema (remote.schema.json must remain self-contained).")
+                errors.Add("SG026 $location: expected a top-level definitions pointer with valid UTF-8 percent escapes in this document or another bundled schema (remote.schema.json must remain self-contained).")
             }
         }
     }
@@ -123,7 +123,7 @@ internal class ApiReferences {
         if file != "" && (!SchemaBundle.IsBundleSchema(file) || !SchemaBundle.IsBundleSchema(resource.TrimEnd('#')) || resource == "$file#") {
             return nil
         }
-        let token = Uri.UnescapeDataString(fragment.Substring(prefix.Length))
+        guard let token = UriReference.DecodeFragment(fragment.Substring(prefix.Length)) else { return nil }
         let name = token.Replace("~1", "/").Replace("~0", "~")
         if SchemaRules.Escape(name) != token {
             return nil
@@ -168,7 +168,8 @@ internal class ApiReferences {
             return nil
         }
         let resource = position.Resource
-        let fragment = if text.Length == 0 { "" } else { Uri.UnescapeDataString(text.Substring(1)) }
+        let decoded = if text.Length == 0 { "" } else { UriReference.DecodeFragment(text.Substring(1)) }
+        guard let fragment = decoded else { return nil }
         if fragment.StartsWith('/') || fragment.Length == 0 {
             if positions.TryGetValue(resource + fragment, out let target) {
                 return target
@@ -228,7 +229,7 @@ internal class ApiReferences {
                 let text = reference.GetString()!!
                 if let target = Resolve(entry.Key, reference) {
                     let _ = targets.Add(target)
-                    if !IsLocalReference(text) || (text.StartsWith('#') && Uri.UnescapeDataString(text.Substring(1)).StartsWith('/')) {
+                    if !IsLocalReference(text) || (text.StartsWith('#') && UriReference.DecodeFragment(text.Substring(1))?.StartsWith('/') == true) {
                         let _ = positionalTargets.Add(target)
                     }
                     // A dynamic binding can change when a reusable fragment is reached from another resource.

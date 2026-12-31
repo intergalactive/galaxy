@@ -29,6 +29,8 @@ public shared class SessionEventRecordValidator {
             case "model.call_failure": true
             case "model.log": true
             case "pending_messages.modified": true
+            case "permission.completed": true
+            case "permission.requested": true
             case "session.background_tasks_changed": true
             case "session.binary_asset": true
             case "session.context_message": true
@@ -116,6 +118,8 @@ public shared class SessionEventRecordValidator {
             case "model.call_failure": Wrap(ValidateEvent_ModelCallFailure(data, "data"))
             case "model.log": Wrap(ValidateEvent_ModelLog(data, "data"))
             case "pending_messages.modified": Wrap(ValidateEvent_PendingMessagesModified(data, "data"))
+            case "permission.completed": Wrap(ValidateEvent_PermissionCompleted(data, "data"))
+            case "permission.requested": Wrap(ValidateEvent_PermissionRequested(data, "data"))
             case "session.background_tasks_changed": Wrap(ValidateEvent_SessionBackgroundTasksChanged(data, "data"))
             case "session.binary_asset": Wrap(ValidateEvent_SessionBinaryAsset(data, "data"))
             case "session.context_message": Wrap(ValidateEvent_SessionContextMessage(data, "data"))
@@ -383,6 +387,43 @@ public shared class SessionEventRecordValidator {
     private func ValidateEvent_PendingMessagesModified(value JsonElement, path string) string? {
         if let err = ValidateNode_2(value, path) { return err }
         if let err = ValidateNode_26(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateEvent_PermissionCompleted(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Object {
+            if !value.TryGetProperty("requestId", out let req_0) {
+                return "Missing required field '" + path + "." + "requestId" + "'."
+            }
+            if !(req_0.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "requestId" + "'." }
+            if !value.TryGetProperty("result", out let req_1) {
+                return "Missing required field '" + path + "." + "result" + "'."
+            }
+            if value.TryGetProperty("toolCallId", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
+                if !(opt_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "toolCallId" + "'." }
+            }
+        }
+        return nil
+    }
+
+    private func ValidateEvent_PermissionRequested(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Object {
+            if !value.TryGetProperty("requestId", out let req_0) {
+                return "Missing required field '" + path + "." + "requestId" + "'."
+            }
+            if !(req_0.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "requestId" + "'." }
+            if !value.TryGetProperty("permissionRequest", out let req_1) {
+                return "Missing required field '" + path + "." + "permissionRequest" + "'."
+            }
+            if value.TryGetProperty("toolCallId", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
+                if !(opt_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "toolCallId" + "'." }
+            }
+            if value.TryGetProperty("agentId", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
+                if !(opt_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "agentId" + "'." }
+            }
+        }
         return nil
     }
 

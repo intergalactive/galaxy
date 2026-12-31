@@ -381,7 +381,7 @@ internal shared class HistoryPreparation {
     internal func FilterNativeDocuments(messages ImmutableList[CanonicalMessage],
                                         supported IReadOnlySet[string]) ImmutableList[CanonicalMessage] ->
         messages.ConvertAll(message -> {
-            if message.Content is not PartsContent parts { return message }
+            if message.Role == MessageRole.Tool || message.Content is not PartsContent parts { return message }
             let kept = parts.Value.Where(part -> part is not FilePart file || SupportsDocument(file.FileData, supported)).ToArray()
             if kept.Length == parts.Value.Count { return message }
             return message with { Content = if kept.Length == 0 { TextContent("") } else { PartsContent(kept) } }

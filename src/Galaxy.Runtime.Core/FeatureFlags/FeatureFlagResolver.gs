@@ -68,7 +68,7 @@ internal shared class FeatureFlagResolver {
     private func ReadSettingsFlags(layer JsonElement) IReadOnlyDictionary[string, bool] {
         let entries = Dictionary[string, bool](StringComparer.Ordinal)
         for entry in layer.EnumerateObject() {
-            if IsBoolean(entry.Value) { entries[entry.Name] = entry.Value.GetBoolean() }
+            if IsBoolean(entry.Value) { entries[PersistenceJson.DecodeName(entry)] = entry.Value.GetBoolean() }
         }
         return entries
     }
@@ -77,7 +77,7 @@ internal shared class FeatureFlagResolver {
         value.ValueKind is JsonValueKind.True or JsonValueKind.False
 
     private func Nested(value JsonElement?, key string) JsonElement ->
-        if value?.ValueKind == JsonValueKind.Object && value.Value.TryGetProperty(key, out let field) { field } else { default(JsonElement) }
+        if value != nil && PersistenceJson.TryGetMember(value.Value, key, out let field) { field } else { default(JsonElement) }
 
     internal func ResolveProviderGates(settings IReadOnlyDictionary[string, bool]?) ProviderGates {
         let values = Defaults(false)

@@ -15,6 +15,33 @@ import System.Threading
 import Xunit
 
 public class SettingsLayerTests {
+    @Theory
+    @InlineData("service", "ag", false)
+    @InlineData("sandbox", "user", true)
+    @InlineData("telemetry", "head", false)
+    @InlineData("github", "merge", true)
+    @InlineData("memory", "en", false)
+    @InlineData("tools", "large", false)
+    public func ResolvedSettingsKeepUnknownSurrogateNames(group string, prefix string, managed bool) {
+        using let dir = TestTempDirectory()
+        let escapedName = prefix + "\\ud800\\ud800"
+        let json = "{\"" + group + "\":{\"" + escapedName + "\":1}}"
+        let launch = LaunchConfiguration(configSources: []string{dir.Path})
+        if !managed { File.WriteAllText(dir.ChildPath("settings.json"), json) }
+        let user = SettingsResolution.ReadUsers(launch.ConfigSources, FeatureFlagResolver.NormalizeSettingsFlags)
+        let resolved = SettingsResolution(user, if managed { JsonElement.Parse(json) } else { nil },
+            launch, FeatureFlagResolver.NormalizeSettingsFlags).Resolve()
+
+        let problem = Assert.Single(resolved.Problems)
+        Assert.Equal(ConfigurationProblemCodes.UnknownKey, problem.Code)
+        Assert.Equal(group + "." + prefix + char(0xD800).ToString() + char(0xD800).ToString(), problem.Key)
+        Assert.Contains("\"" + escapedName + "\":1", resolved.Get(group)!!.GetRawText(), StringComparison.Ordinal)
+        Assert.Null(resolved.ModelFamily)
+        let _ = FeatureFlagResolver.CombineSettings(resolved, nil)
+        let _ = TurnLoopConfig.Resolve(resolved, nil, nil)
+        let _ = LargeOutputConfig.FromSettings(resolved)
+    }
+
     @Fact
     public func LargeToolOutputMergesNamedSettingsAndKeepsSiblingDefaults() {
         let projection = SettingsProjection("", SettingsRegistry.Product, "user")
@@ -248,7 +275,8 @@ public class SettingsLayerTests {
         let first = Directory.CreateDirectory(dir.ChildPath("first")).FullName
         let second = Directory.CreateDirectory(dir.ChildPath("second")).FullName
         let third = Directory.CreateDirectory(dir.ChildPath("third")).FullName
-        File.WriteAllText(Path.Combine(first, "settings.json"), "{\"enabledFeatureFlags\":{\"TOOL_SEARCH\":false," + deferral + "}}")
+        File.WriteAllText(Path.Combine(first, "settings.json"),
+            "{\"enabledFeatureFlags\":{\"\\ud800\":true,\"TOOL_SEARCH\":false," + deferral + "}}")
         File.WriteAllText(Path.Combine(second, "settings.json"), "{\"enabledFeatureFlags\":{\"tool_search\":true,\"BUILTIN_TOOL_DEFERRAL\":false}}")
         File.WriteAllText(Path.Combine(third, "settings.json"), "{\"enabledFeatureFlags\":{\"TOOL_SEARCH\":false}}")
         using let engine = Process(nil, nil).OpenEngine(LaunchConfiguration(configSources: []string{first, second, third}))
@@ -407,7 +435,8 @@ public class SettingsLayerTests {
     @Fact
     public func VerifierNamedUnionPreservesIsolatedSurrogateNames() {
         using let dir = TestTempDirectory()
-        File.WriteAllText(dir.ChildPath("settings.json"), VerifierSettings("[{\"name\":\"\\uD800\",\"origin\":\"user\"}]"))
+        File.WriteAllText(dir.ChildPath("settings.json"),
+            VerifierSettings("[{\"name\":\"\\uD800\",\"origin\":\"user\"},{\"na\\ud800\\ud800\":1}]"))
         let repo = RecordingReader()
         repo.Set(".galaxy/settings.json", VerifierSettings("[{\"name\":\"\\ud800\",\"origin\":\"duplicate\"},{\"name\":\"\\ud801\",\"origin\":\"repo\"}]"))
         using let engine = Process(repo, nil).OpenEngine(LaunchConfiguration(configSources: []string{dir.Path}))

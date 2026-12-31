@@ -651,6 +651,23 @@ public partial class PendingMessagesModifiedData {
     }
 }
 
+public partial class PermissionCompletedData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasRequestId {
+            return "Missing required field '" + path + "." + "requestId" + "'."
+        }
+        if RequestId == nil {
+            return "Missing required field '" + path + "." + "requestId" + "'."
+        }
+        if !_hasResult {
+            return "Missing required field '" + path + "." + "result" + "'."
+        }
+        return nil
+    }
+}
+
 public partial class PermissionRecoveryAttempt {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -710,6 +727,23 @@ public partial class PermissionRecoveryRunState {
         }
         if !_hasTerminalOutcomeClaimed {
             return "Missing required field '" + path + "." + "terminalOutcomeClaimed" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class PermissionRequestedData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasRequestId {
+            return "Missing required field '" + path + "." + "requestId" + "'."
+        }
+        if RequestId == nil {
+            return "Missing required field '" + path + "." + "requestId" + "'."
+        }
+        if !_hasPermissionRequest {
+            return "Missing required field '" + path + "." + "permissionRequest" + "'."
         }
         return nil
     }
@@ -6624,6 +6658,145 @@ public partial class PendingMessagesModifiedEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
         let wireEnvelope = envelope.CopyWithPayload("pending_messages.modified", raw, "envelope")
         return PendingMessagesModifiedEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class PermissionCompletedEventBuilder : SessionEventBuilder {
+    private var hasRequestId bool = false
+    private var hasResult bool = false
+    private let data PermissionCompletedData = PermissionCompletedData()
+
+    public init() : base("permission.completed", false) { }
+
+    public init($requestId string, $result JsonElement) : base("permission.completed", false) {
+        let _ = WithRequestId($requestId)
+        let _ = WithResult($result)
+    }
+
+    public func WithRequestId(value string) PermissionCompletedEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.RequestId = value
+        hasRequestId = true
+        return this
+    }
+
+    public func WithResult(value JsonElement) PermissionCompletedEventBuilder {
+        data.Result = value.Clone()
+        hasResult = true
+        return this
+    }
+
+    public func WithToolCallId(value string?) PermissionCompletedEventBuilder {
+        data.ToolCallId = value
+        return this
+    }
+
+    public func BuildData() PermissionCompletedData {
+        if !hasRequestId {
+            throw InvalidOperationException("Missing required field '" + "requestId" + "' on event '" + "permission.completed" + "'.")
+        }
+        if !hasResult {
+            throw InvalidOperationException("Missing required field '" + "result" + "' on event '" + "permission.completed" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "permission.completed" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.PermissionCompletedData)
+        let validation = SessionEventRecordValidator.ValidatePayload("permission.completed", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "permission.completed" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.PermissionCompletedData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.PermissionCompletedData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) PermissionCompletedEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "permission.completed" {
+            throw ArgumentException("Expected envelope type '" + "permission.completed" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.PermissionCompletedData)
+        let wireEnvelope = envelope.CopyWithPayload("permission.completed", raw, "envelope")
+        return PermissionCompletedEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class PermissionRequestedEventBuilder : SessionEventBuilder {
+    private var hasRequestId bool = false
+    private var hasPermissionRequest bool = false
+    private let data PermissionRequestedData = PermissionRequestedData()
+
+    public init() : base("permission.requested", false) { }
+
+    public init($requestId string, $permissionRequest JsonElement) : base("permission.requested", false) {
+        let _ = WithRequestId($requestId)
+        let _ = WithPermissionRequest($permissionRequest)
+    }
+
+    public func WithRequestId(value string) PermissionRequestedEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.RequestId = value
+        hasRequestId = true
+        return this
+    }
+
+    public func WithPermissionRequest(value JsonElement) PermissionRequestedEventBuilder {
+        data.PermissionRequest = value.Clone()
+        hasPermissionRequest = true
+        return this
+    }
+
+    public func WithToolCallId(value string?) PermissionRequestedEventBuilder {
+        data.ToolCallId = value
+        return this
+    }
+
+    public func WithAgentId(value string?) PermissionRequestedEventBuilder {
+        data.AgentId = value
+        return this
+    }
+
+    public func BuildData() PermissionRequestedData {
+        if !hasRequestId {
+            throw InvalidOperationException("Missing required field '" + "requestId" + "' on event '" + "permission.requested" + "'.")
+        }
+        if !hasPermissionRequest {
+            throw InvalidOperationException("Missing required field '" + "permissionRequest" + "' on event '" + "permission.requested" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "permission.requested" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.PermissionRequestedData)
+        let validation = SessionEventRecordValidator.ValidatePayload("permission.requested", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "permission.requested" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.PermissionRequestedData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.PermissionRequestedData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) PermissionRequestedEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "permission.requested" {
+            throw ArgumentException("Expected envelope type '" + "permission.requested" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.PermissionRequestedData)
+        let wireEnvelope = envelope.CopyWithPayload("permission.requested", raw, "envelope")
+        return PermissionRequestedEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Events
 
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Shared
@@ -27,13 +28,18 @@ internal class ToolResultProjection {
                 return TextContent(text)
             }
 
-            let images = ImmutableList.CreateBuilder[ContentPart]()
+            let parts = ImmutableList.CreateBuilder[ContentPart]()
             let lines = List[string]()
             if text != "" { lines.Add(text) }
             for entry in binaries.EnumerateArray() {
                 let mime = ProjectionField.Text(entry, "mimeType")?.ToLowerInvariant() ?? ""
-                if mime == "application/pdf" {
-                    lines.Add(ModelVisibleTags.Omitted("application/pdf", "the model cannot read documents in tool results"))
+                if mime == ViewPdf.MimeType {
+                    if ProjectionField.Text(entry, "omittedReason") == nil &&
+                       ProjectionField.Text(entry, "data") is string fileData &&
+                       Base64.IsValid(fileData, out let size) && size > 0 && size <= ViewPdf.MaxNativeBytes {
+                        let filename = ProjectionField.Text(entry, "description") ?? "document.pdf"
+                        parts.Add(FilePart(filename, "data:$mime;base64,$fileData"))
+                    } else { lines.Add(DocumentOmission()) }
                     continue
                 }
                 if !mime.StartsWith("image/", StringComparison.Ordinal) { continue }
@@ -50,7 +56,7 @@ internal class ToolResultProjection {
                 }
                 let bytes = ProjectionField.Text(entry, "data")
                 if bytes == nil && reason == nil && ProjectionField.Text(entry, "url") is string url {
-                    images.Add(ImagePart(url, nil, Description: description, Screenshot: screenshot))
+                    parts.Add(ImagePart(url, nil, Description: description, Screenshot: screenshot))
                     continue
                 }
                 var length = 0
@@ -64,12 +70,31 @@ internal class ToolResultProjection {
                 } else if reason == "asset_unavailable" || !valid {
                     lines.Add(ModelVisibleTags.Omitted(mime, "${Size(size)} binary asset unavailable"))
                 } else {
-                    images.Add(ImagePart("data:$mime;base64,$bytes", nil, Description: description, Screenshot: screenshot))
+                    parts.Add(ImagePart("data:$mime;base64,$bytes", nil, Description: description, Screenshot: screenshot))
                 }
             }
-            if lines.Count != 0 { images.Insert(0, TextPart(string.Join("\n", lines))) }
-            return PartsContent(images.ToImmutable())
+            if lines.Count != 0 { parts.Insert(0, TextPart(string.Join("\n", lines))) }
+            return PartsContent(parts.ToImmutable())
         }
+
+        // The journal keeps valid PDFs; project them for the current route when building a request.
+        internal func ForRoute(message CanonicalMessage, documentTypes IReadOnlySet[string]) CanonicalMessage {
+            if message.Role != MessageRole.Tool || documentTypes.Contains(ViewPdf.MimeType) ||
+               message.Content is not PartsContent parts { return message }
+            let content = ImmutableList.CreateBuilder[ContentPart]()
+            var omitted = false
+            for entry in parts.Value {
+                if entry is FilePart file &&
+                   file.FileData.StartsWith("data:" + ViewPdf.MimeType + ";", StringComparison.OrdinalIgnoreCase) {
+                    omitted = true
+                    content.Add(TextPart(DocumentOmission()))
+                } else { content.Add(entry) }
+            }
+            return if omitted { message with { Content = PartsContent(content.ToImmutable()) } } else { message }
+        }
+
+        private func DocumentOmission() string ->
+            ModelVisibleTags.Omitted(ViewPdf.MimeType, "the model cannot read documents in tool results")
 
         private func RenderReferences(value JsonElement) PartsContent? {
             if value.ValueKind != JsonValueKind.Array || value.GetArrayLength() == 0 { return nil }

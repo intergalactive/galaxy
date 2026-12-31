@@ -304,6 +304,56 @@ public class PersistenceTests {
     }
 
     @Fact
+    public async func GlobalStatePreservesTopLevelAndNestedUnpairedSurrogateNames() Task {
+        using let dir = TestTempDirectory()
+        let path = dir.ChildPath("config.json")
+        let store = JsonFileStore(path, TimeProvider.System, true)
+        let token = CancellationToken.None
+        let name = char(0xD800).ToString()
+        File.WriteAllText(path, "{\"\\uD800\":1,\"\\ud800\":2,\"future\":[{\"☃\\uDC00\":3,\"\\ufffd\":4}]," +
+            "\"defaultMarketplace\":{\"registered_at\":\"now\",\"\\ud801\":5}}")
+
+        let read = await store.ReadAsync(token)
+        Assert.Equal(2, read.Get(name)!!.GetInt32())
+        Assert.Contains(read.Problems, problem -> problem.Key == name)
+        Assert.All(read.Problems, problem -> Assert.Equal(ConfigurationProblemCodes.UnknownKey, problem.Code))
+        let _ = await store.WriteKeyAsync("sandboxOnboardingShown", JsonElement.Parse("true"), token)
+        Assert.Equal("{\n  \"\\ud800\": 2,\n  \"future\": [\n    {\n      \"☃\\udc00\": 3,\n" +
+            "      \"�\": 4\n    }\n  ],\n  \"defaultMarketplace\": {\n    \"registeredAt\": \"now\",\n" +
+            "    \"\\ud801\": 5\n  },\n  \"sandboxOnboardingShown\": true\n}\n", File.ReadAllText(path))
+    }
+
+    @Fact
+    public async func UserSettingsPreserveOpaqueNamesAndAnInvalidHeadersProviderOnUnrelatedWrite() Task {
+        using let dir = TestTempDirectory()
+        let path = dir.ChildPath("settings.json")
+        let settings = SettingsFile(path, TimeProvider.System)
+        let token = CancellationToken.None
+        let name = char(0xD800).ToString()
+        File.WriteAllText(path, "{\"future\":{\"\\ud800\":1},\"telemetry\":{\"\\ud800\":2,\"\\ufffd\":3," +
+            "\"headersProvider\":{\"\\ud800\":4}}}")
+
+        let before = await settings.ReadAsync(token)
+        let invalid = Assert.Single(before.Problems, problem -> problem.Code == ConfigurationProblemCodes.InvalidValue)
+        Assert.Equal("telemetry.headersProvider", invalid.Key)
+        Assert.False(before.Get("telemetry")!!.TryGetProperty("headersProvider", out let beforeProvider))
+
+        let committed = await settings.WriteKeyAsync("logLevel", JsonElement.Parse("\"debug\""), token)
+        Assert.Equal("debug", committed.Get("logLevel")!!.GetString())
+        Assert.Contains(committed.Problems, problem -> problem.Code == ConfigurationProblemCodes.UnknownKey &&
+            problem.Key == "telemetry." + name)
+        let invalidAfter = Assert.Single(committed.Problems, problem -> problem.Code == ConfigurationProblemCodes.InvalidValue)
+        Assert.Equal(invalid.Key, invalidAfter.Key)
+        let projected = committed.Get("telemetry")!!
+        Assert.False(projected.TryGetProperty("headersProvider", out let afterProvider))
+        Assert.Equal(3, projected.GetProperty("�").GetInt32())
+        Assert.Contains("\"\\ud800\":2", projected.GetRawText(), StringComparison.Ordinal)
+        Assert.Equal("{\n  \"future\": {\n    \"\\ud800\": 1\n  },\n  \"telemetry\": {\n" +
+            "    \"\\ud800\": 2,\n    \"�\": 3,\n    \"headersProvider\": {\n      \"\\ud800\": 4\n    }\n" +
+            "  },\n  \"logLevel\": \"debug\"\n}\n", File.ReadAllText(path))
+    }
+
+    @Fact
     public async func RevisionsRejectStaleReplaceAndSameValueRewriteButAllowUnrelatedEdits() Task {
         using let watchdog = CancellationTokenSource(TestLiveness.Watchdog)
         let token = watchdog.Token

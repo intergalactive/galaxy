@@ -448,9 +448,9 @@ internal shared class ReplayJson {
         if string.IsNullOrWhiteSpace(workingDirectory) {
             return ""
         }
-        var normalized = workingDirectory.Trim()
+        var normalized = workingDirectory
         if IsWindowsDirectory(normalized, windowsPathFlavor) {
-            normalized = normalized.Replace('\\', '/')
+            normalized = normalized.Trim().Replace('\\', '/')
         }
         if normalized.Length == 2 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':' {
             return ""
@@ -505,7 +505,7 @@ internal shared class ReplayJson {
             if normalized == "/" {
                 return ReplayPlaceholders.Workdir
             }
-            if normalized.StartsWith('/') {
+            if normalized.StartsWith('/') && !normalized.StartsWith("//", StringComparison.Ordinal) {
                 return ReplayPlaceholders.Workdir + normalized
             }
             return normalized

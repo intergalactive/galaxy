@@ -1,5 +1,6 @@
 package Galaxy.Base.Tools
 
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import System
 import System.Buffers
@@ -47,7 +48,25 @@ internal shared class BuiltinToolPlan {
     private let grep BuiltinToolDefinition = SearchToolDescriptors.Grep("grep", false)
     private let rg BuiltinToolDefinition = grep with { Name = "rg" }
     private let glob BuiltinToolDefinition = SearchToolDescriptors.Glob
-    private let view BuiltinToolDefinition = BuiltinToolDefinition("view", "Read files or list directories.")
+    internal let ViewDescription string = String.Join("\n", []string{
+        "Shows files, images, and directories.",
+        "* Images return base64 and MIME type.",
+        "* Text returns file contents.",
+        "* Lists non-hidden entries one level deep.",
+        "* PDFs return documents or page-by-page text; `view_range` selects pages.",
+        "* MUST use absolute `path`. Use `view_range` above 20 KB to avoid truncation."})
+    internal let ViewInstructions string =
+        "Issue independent reads of whole files or ranges as separate `view` calls in the same response, so they run concurrently. " +
+        "Use `view_range` on the first read of a likely large file to avoid truncation."
+    private let view BuiltinToolDefinition = BuiltinToolDefinition("view", ViewDescription,
+        InputSchema: JsonElement.Parse("{\"type\":\"object\",\"properties\":{" +
+            "\"path\":{\"type\":\"string\",\"description\":\"Absolute path of an existing file or directory.\"}," +
+            "\"view_range\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"},\"minItems\":2,\"maxItems\":2," +
+            "\"description\":\"A 1-based inclusive range of lines or PDF pages; [start, -1] reads through EOF. " +
+            "Use for files over 20 KB, which otherwise truncate.\"}," +
+            "\"forceReadLargeFiles\":{\"type\":\"boolean\",\"default\":false," +
+            "\"description\":\"Defaults to false. Use only when the whole content is worth its context cost.\"}}," +
+            "\"required\":[\"path\"]}", JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth}), Instructions: ViewInstructions)
     internal let CreateDescription string = String.Join("\n", []string{
         "Creates a new file.",
         "* Writes the given content at the given path.",

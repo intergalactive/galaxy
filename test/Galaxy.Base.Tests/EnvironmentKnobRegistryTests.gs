@@ -69,6 +69,7 @@ public class EnvironmentKnobRegistryTests {
             ("PATH", EnvironmentKnobQualifier.None, "unset", nil),
             ("HOME", EnvironmentKnobQualifier.None, "unset", nil),
             ("USERPROFILE", EnvironmentKnobQualifier.None, "unset", nil),
+            ("SystemRoot", EnvironmentKnobQualifier.None, "unset", nil),
             ("GH_HOST", EnvironmentKnobQualifier.None, "unset", nil)
         }
         Assert.Equal(expected.Length, EnvironmentKnobRegistry.Entries.Length)

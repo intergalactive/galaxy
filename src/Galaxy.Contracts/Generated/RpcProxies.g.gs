@@ -212,6 +212,18 @@ public class SessionRpcProxy {
         return ContractWire.RequestAsync(transport, "session.model.list", payload, RpcJsonContext.Default.SessionModelListResult, token)
     }
 
+    public func PermissionsHandlePendingPermissionRequestAsync(parameters SessionPermissionsHandlePendingPermissionRequestParams, token CancellationToken) Task[SessionPermissionsHandlePendingPermissionRequestResult] {
+        let bound = SessionPermissionsHandlePendingPermissionRequestParams{SessionId: sessionId, RequestId: parameters.RequestId, Result: parameters.Result}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionPermissionsHandlePendingPermissionRequestParams)
+        return ContractWire.RequestAsync(transport, "session.permissions.handlePendingPermissionRequest", payload, RpcJsonContext.Default.SessionPermissionsHandlePendingPermissionRequestResult, token)
+    }
+
+    public func PermissionsPendingRequestsAsync(parameters SessionPermissionsPendingRequestsParams, token CancellationToken) Task[SessionPermissionsPendingRequestsResult] {
+        let bound = SessionPermissionsPendingRequestsParams{SessionId: sessionId}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionPermissionsPendingRequestsParams)
+        return ContractWire.RequestAsync(transport, "session.permissions.pendingRequests", payload, RpcJsonContext.Default.SessionPermissionsPendingRequestsResult, token)
+    }
+
     public func SendAsync(parameters SessionSendParams, token CancellationToken) Task[SessionSendResult] {
         let bound = SessionSendParams{SessionId: sessionId, Prompt: parameters.Prompt, DisplayPrompt: parameters.DisplayPrompt, Attachments: parameters.Attachments, Mode: parameters.Mode, Prepend: parameters.Prepend, RequiredTool: parameters.RequiredTool, Source: parameters.Source, AgentMode: parameters.AgentMode, RequestHeaders: parameters.RequestHeaders, ResponseFormat: parameters.ResponseFormat, ReasoningEffort: parameters.ReasoningEffort, Traceparent: parameters.Traceparent, Tracestate: parameters.Tracestate, ClientTurnId: parameters.ClientTurnId, Wait: parameters.Wait, Actor: parameters.Actor}
         let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionSendParams)

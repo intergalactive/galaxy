@@ -123,6 +123,11 @@ Owner decision intergalactive/galaxy#685 settles the timed-out write case:
     directory on its open handle. It pins that anchor once for the store's
     lifetime. Descents, directory creation, blob opens and publication are
     relative to held directory handles, never reconstructed path names.
+  - On Unix, the store resolves the session directory's parent with
+    `realpath` before pinning the anchor (intergalactive/galaxy#806).
+    This accepts symlinked ancestors such as macOS `/var` while still
+    opening every resolved component and the session directory itself
+    without following links.
   - Linux and macOS use `openat`/`mkdirat`-style operations. Directories
     are owner-only (`0700`); blobs are staged privately (`0600`) and
     renamed into place.

@@ -4,7 +4,7 @@ import System
 
 internal shared class ReplayPathTokens {
     internal const nameCharacters string = "\\p{L}\\p{N}\\p{M}\\p{Cs}_"
-    internal const componentStart string = "[" + nameCharacters + ".~@(\\[]"
+    internal const componentStart string = "[" + nameCharacters + ".~@(\\[-]"
     internal const leftBoundary string = "(?<![" + nameCharacters + "./\\\\:<-])"
 
     internal func IsSeparator(c char, windows bool) bool -> c == '/' || (windows && c == '\\')

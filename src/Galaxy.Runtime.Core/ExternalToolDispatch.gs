@@ -22,12 +22,17 @@ import System.Threading.Tasks
 
 internal shared class ExternalToolDispatch {
     internal async func InvokeTurnToolAsync(route LiveSession, surface SessionToolSurface?, input TurnToolCall,
-                                          writer SessionEventCore.RunWriter, agentId string?, token CancellationToken)
+                                          writer SessionEventCore.RunWriter, agentId string?, token CancellationToken,
+                                          context TurnAttemptContext? = nil)
         Task[TurnToolEffect] {
         token.ThrowIfCancellationRequested()
         let name = input.Name ?? ""
         if surface == nil {
             return TurnToolEffect(OfferedToolRoutes.Unavailable(name, []string{}), TurnToolResult.Failure, Dispatched: false)
+        }
+        if context != nil && name == "view" &&
+           surface.Tools.Any(tool -> tool.Name == name && tool.Source == SessionToolSource.Builtin) {
+            return await route.InvokeViewAsync(context, input, token).ConfigureAwait(false)
         }
         let kind = ShellOptions.PlatformShell
         let family = BuiltinToolPlan.ShellName(kind == ShellKind.PowerShell)

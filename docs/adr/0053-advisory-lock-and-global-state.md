@@ -37,6 +37,11 @@ launch roots or loading settings layers. Publication uses the existing
   writes change the revision. An observed external byte change invalidates all
   guards on that file. No revision metadata is written.
 - Values follow JavaScript JSON semantics: IEEE 754 doubles use `JSON.stringify` formatting, so integers above `2^53` can lose precision and non-finite numbers become `null`, matching the reference implementation.
+- JSON strings and member names preserve escaped isolated UTF-16 code units.
+  Settings lookup compares member names as UTF-16 code units, so an unknown
+  member cannot prevent looking up a known name with the same prefix.
+  Settings validation still rejects unknown members of closed objects; an
+  unrelated write preserves those members on disk without making them effective.
 - The writer receives the original path, the resolved target under lease,
   and the state read from that target: absence, or an identity and bytes
   captured from the same open file. It refuses to follow a retargeted path and
@@ -76,7 +81,8 @@ are still refused.
 ## Open items
 
 - Same-value revision tracking across processes, Windows 8.3 aliases, and
-  lone-surrogate property names are tracked in [#148](https://github.com/intergalactive/galaxy/issues/148).
+  binding Windows fresh reads to the inspected entry without following a
+  substituted reparse point are tracked in [#148](https://github.com/intergalactive/galaxy/issues/148).
 - Socket ownership and temporary-directory fallback belong with the listener.
 
 ## Alternatives considered

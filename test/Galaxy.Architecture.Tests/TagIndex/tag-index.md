@@ -105,4 +105,6 @@ Section column with those rules, including the leading `[[PLAN]]` marker. A row 
 | `[image omitted]` | Agent-backend conversation checkpoint | an image in the history | §11.3 |
 | `<command` (prefix) | Shell run, read, and stop results | running, matched, started, promoted, busy, or stopped | 08 §9.2.3 (provisional; intergalactive/galaxy#829) |
 | `<shellId:` (prefix) | Shell run and read results | completed or exited with error | 08 §9.2.3 (provisional; intergalactive/galaxy#829) |
+| `[Output truncated.` (prefix) | View tool result | Text or PDF output truncated | P03.121 |
+| `[page` (prefix) | View tool result | PDF text page header | P03.121 |
 | `<no active shell sessions>`, `<no current command>` | Shell list results | no shell sessions or no current command | 08 §9.2.3 (provisional; intergalactive/galaxy#829) |

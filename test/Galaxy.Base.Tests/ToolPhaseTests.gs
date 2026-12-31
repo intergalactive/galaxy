@@ -472,13 +472,16 @@ public class ToolPhaseTests {
         await PublishAsync(backend, []string{"second", "first"}, true)
         stop.Cancel()
         Assert.True(backend.OperationToken("late").IsCancellationRequested)
-        backend.Finish("late")
-        if !concrete {
-            Assert.Equal("anchor", await calls.NextAsync())
-            Assert.Equal("second", await calls.NextAsync())
-            Assert.Equal("first", await calls.NextAsync())
+        try {
+            if !concrete {
+                Assert.Equal("anchor", await calls.NextAsync())
+                Assert.Equal("second", await calls.NextAsync())
+                Assert.Equal("first", await calls.NextAsync())
+            }
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(TestLiveness.Watchdog))
+        } finally {
+            backend.Finish("late")
         }
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending.WaitAsync(TestLiveness.Watchdog))
         Assert.False(calls.HasConsumed())
         Assert.False(calls.Finalized)
         if concrete {

@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.PromptPreparation
 
 import Galaxy.Base
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Base.Tools
 import Galaxy.Runtime.Core.Events
@@ -144,8 +145,6 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         let trailer = JsonObject()
         trailer["sessionId"] = JsonValue.Create(session.Key.Id)
         if let name = session.Identity.CreatingClientName { trailer["clientName"] = JsonValue.Create(name) }
-        let settings = JsonObject()
-        for field in owner.Settings.Values { settings[field.Key] = Node(field.Value) }
         let flags = JsonObject()
         for flag in (flagSnapshot ?? owner.FeatureFlags.Snapshot()).Values { flags[flag.Key] = JsonValue.Create(flag.Value) }
         let models = JsonArray()
@@ -175,7 +174,6 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["selectedModel"] = Model(selected)
         document["effectiveModel"] = Model(effective)
         document["models"] = models
-        document["settings"] = settings
         document["modelFamily"] = JsonValue.Create(owner.Settings.ModelFamily)
         document["featureFlags"] = flags
         document["capabilities"] = Strings(features.Capabilities.Distinct(StringComparer.Ordinal).OrderBy(name -> name, StringComparer.Ordinal))
@@ -212,7 +210,17 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         document["environment"] = EnvironmentInputs(windows, readKnob)
         let buffer = ArrayBufferWriter[uint8]()
         using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth})
-        document.WriteTo(writer)
+        writer.WriteStartObject()
+        for field in document {
+            writer.WritePropertyName(field.Key)
+            let value JsonNode? = field.Value
+            if value != nil { value.WriteTo(writer) } else { writer.WriteNullValue() }
+        }
+        writer.WritePropertyName("settings")
+        // JsonNode.WriteTo cannot round-trip escaped isolated code units in opaque settings.
+        let settings = OrderedDictionary[string, JsonElement](owner.Settings.Values, StringComparer.Ordinal)
+        writer.WriteRawValue(PersistenceJson.Encode(settings, preserveNumbers: true), skipInputValidation: true)
+        writer.WriteEndObject()
         writer.Flush()
         let userModel = if runStart != nil { runStart.UserModel } else if let key = effective?.Provider {
             let route = ProviderPlanning.Route(owner.Providers.Resolve(key).Configuration.Binding)

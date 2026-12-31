@@ -5,7 +5,9 @@ import Galaxy.Base.Strings
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
+import System.Buffers
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Text
 import System.Text.Json
 import Xunit
@@ -213,6 +215,31 @@ public class AnthropicRequestTests {
             "{\"type\":\"text\",\"text\":\"kept\"}," +
             "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"eA==\"}}," +
             pdf + ",{\"type\":\"tool_reference\",\"tool_name\":\"found\"}]}]}]", body.GetProperty("messages"))
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func CompletionPdfProjectsToDocumentOnlyOnSupportedRoutes(supported bool) {
+        let data = JsonElement.Parse("{\"success\":true,\"result\":{\"content\":\"Attached PDF\"," +
+            "\"binaryResultsForLlm\":[{\"type\":\"resource\",\"mimeType\":\"application/pdf\"," +
+            "\"description\":\"a.pdf\",\"data\":\"eQ==\"}]}}")
+        let route = ProviderPlanning.Route(ProviderPlanning.Bind(if supported { "anthropic" } else { "openai" },
+            nil, nil, _ -> {}))
+        let canonical = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: "id")
+        let history = HistoryPreparation.FilterNativeDocuments(ImmutableList.Create(canonical), ImmutableHashSet[string].Empty)
+        let projected = ToolResultProjection.ForRoute(Assert.Single(history), route.ToolResultDocumentTypes)
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        CanonicalMessageJson.Write(writer, projected, modelVisible: true)
+        writer.Flush()
+        let body = Convert(Encoding.UTF8.GetString(buffer.WrittenSpan), pdfAllowed: supported)
+        let result = body.GetProperty("messages")[0].GetProperty("content")[0]
+        Assert.Equal("tool_result", result.GetProperty("type").GetString())
+        let expected = if supported {
+            "{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"eQ==\"},\"title\":\"a.pdf\"}"
+        } else { "{\"type\":\"text\",\"text\":\"[application/pdf omitted: the model cannot read documents in tool results]\"}" }
+        AssertJson("[{\"type\":\"text\",\"text\":\"Attached PDF\"},$expected]", result.GetProperty("content"))
     }
 
     @Theory

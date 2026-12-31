@@ -10,6 +10,7 @@ import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.IO
 import System.Linq
 import System.Text.Json
 import System.Threading
@@ -453,6 +454,27 @@ internal sealed class LiveSession : IDisposable {
     }
 
     private func LargeOutputFor(context TurnAttemptContext) ITurnToolOutputProcessor? {
+        let (policy, _) = OutputPolicy(context)
+        return LargeOutputProcessor(LargeOutput, policy,
+            LargeOutputProcessor.SourceName(Scope.Engine.Knobs.ReadExact(LargeOutputProcessor.SourceNameKnob)))
+    }
+
+    internal func InvokeViewAsync(context TurnAttemptContext, call TurnToolCall, token CancellationToken) Task[TurnToolEffect] {
+        let (policy, promptLimit) = OutputPolicy(context)
+        let processor = LargeOutputProcessor(LargeOutput, policy)
+        let prompt = context.PreparedPrompt
+        let overhead = processor.EstimateTokens(prompt?.SystemMessage ?? "") +
+            processor.EstimateTokens(prompt?.Tools?.GetRawText() ?? "")
+        let view = ViewTool(WorkingDirectory.Cwd, Path.GetTempPath(),
+            (path string) -> WorkingDirectory.FilesForPath(Scope.Engine.Execution, path),
+            (request ViewReadPermission, cancellation CancellationToken) ->
+                ViewPermission.AskAsync(this, request, context.Origin?.AgentId, cancellation),
+            policy, context.ModelTurn?.AcceptsPdfToolResults ?? false, Math.Max(0L, promptLimit - overhead),
+            processor.EstimateTokens)
+        return view.InvokeAsync(call, token)
+    }
+
+    private func OutputPolicy(context TurnAttemptContext) (LargeOutputPolicy, int64) {
         let session = Scope
         var profile string? = nil
         var promptLimit = 128000L
@@ -470,8 +492,7 @@ internal sealed class LiveSession : IDisposable {
         }
         let policy = LargeOutputPolicy.Resolve(LargeOutput.Session, LargeOutputConfig.FromSettings(session.Settings),
             session.Engine.Knobs.ReadExact(LargeOutputPolicy.ThresholdKnob), profile, promptLimit, grep)
-        return LargeOutputProcessor(LargeOutput, policy,
-            LargeOutputProcessor.SourceName(session.Engine.Knobs.ReadExact(LargeOutputProcessor.SourceNameKnob)))
+        return (policy, promptLimit)
     }
 
     // Routing counters are protected by the registry map lock, not the state lock.
@@ -547,8 +568,8 @@ internal sealed class LiveSession : IDisposable {
                 capturePromptAsync: PromptInputs.CaptureAsync,
                 toolPhase: toolPhase,
                 invokeTool: (context TurnAttemptContext, call TurnToolCall, writer SessionEventCore.RunWriter,
-                    token CancellationToken) -> ExternalToolDispatch.InvokeTurnToolAsync(this,
-                    context.PreparedPrompt?.Surface, call, writer, context.Origin?.AgentId, token),
+                    token CancellationToken) -> ExternalToolDispatch.InvokeTurnToolAsync(this, context.PreparedPrompt?.Surface, call, writer,
+                     context.Origin?.AgentId, token, context),
                 steering: queue, largeOutput: LargeOutputFor),
             queue, drainer, admission, activity)
         session.PendingRequests.Activity = activity

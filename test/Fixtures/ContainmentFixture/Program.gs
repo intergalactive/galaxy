@@ -63,6 +63,16 @@ async func Main(args []string) Task[int32] {
             return 0
         }
         if mode == "environment" { RecordHelperEnvironment("supervisor-env") }
+        if OperatingSystem.IsWindows() && File.Exists(Path.Combine(AppContext.BaseDirectory, "probe-handle")) {
+            let path = Path.Combine(AppContext.BaseDirectory, "supervisor-sentinel")
+            using let handle = File.OpenHandle(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read)
+            if FixtureNative.SetHandleInformation(handle.DangerousGetHandle(), 1U, 1U) == 0 {
+                throw IOException("Could not make the supervisor fixture handle inheritable.")
+            }
+            File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, "supervisor-handle"),
+                []string{handle.DangerousGetHandle().ToString(), path})
+            return await ProcessContainment.RunSupervisorAsync(args[1])
+        }
         if mode == "socket-lifetime" {
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "supervisor-socket-directory"), Path.GetDirectoryName(args[1])!!)
         }
@@ -153,6 +163,10 @@ async func Main(args []string) Task[int32] {
         return 42
     }
     if args[0] == "mark-launch" {
+        if OperatingSystem.IsWindows() && args.Length == 3 {
+            let fields = File.ReadAllLines(args[2])
+            if FixtureNative.HandleNamesFile(nint(int64.Parse(fields[0])), fields[1]) { return 7 }
+        }
         File.WriteAllText(args[1], "launched")
         return 0
     }
@@ -395,7 +409,7 @@ func RecordHelperEnvironment(name string) {
     }
     File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, name), names)
     let handlePath = Path.Combine(AppContext.BaseDirectory, "probe-handle")
-    if OperatingSystem.IsWindows() && name == "probe-env" && File.Exists(handlePath) {
+    if OperatingSystem.IsWindows() && File.Exists(handlePath) {
         let fields = File.ReadAllLines(handlePath)
         if FixtureNative.HandleNamesFile(nint(int64.Parse(fields[0])), fields[1]) {
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "unexpected-handle"), "")
@@ -471,6 +485,8 @@ internal shared class FixtureNative {
     private func MacUmask(mode uint16) uint16;
     @DllImport("kernel32.dll", EntryPoint: "GetHandleInformation")
     internal func GetHandleInformation(handle nint, out flags uint32) int32;
+    @DllImport("kernel32.dll", EntryPoint: "SetHandleInformation", ExactSpelling: true)
+    internal func SetHandleInformation(handle nint, mask uint32, flags uint32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setsid")
     internal func MacSetSid() int32;
     @DllImport("libc", EntryPoint: "mkfifo", SetLastError: true)

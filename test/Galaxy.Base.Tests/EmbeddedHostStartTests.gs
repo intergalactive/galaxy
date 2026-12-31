@@ -13,6 +13,7 @@ import Galaxy.ProcessSupport
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
+import Galaxy.Runtime.Host
 import Galaxy.Testing.Common
 import Microsoft.Win32.SafeHandles
 import System
@@ -35,6 +36,80 @@ import Xunit
 @Collection("Process environment")
 public class EmbeddedHostStartTests {
     private let limit TimeSpan = TestLiveness.Watchdog
+
+    @Theory
+    @InlineData(true, false, 0, "stdio", true)
+    @InlineData(true, false, 0, "stdio-no-connect", true)
+    @InlineData(true, false, 0, "tcp", true)
+    @InlineData(true, false, 0, "unready", false)
+    @InlineData(true, true, 0, "stdio", false)
+    @InlineData(true, false, 2, "tcp", false)
+    @InlineData(false, false, 0, "stdio", false)
+    public async func HostPrewarmIsOptionalLocalAndJoinedAtShutdown(windows bool, optOut bool, options int32,
+                                                                  ready string, expected bool) Task {
+        using let temp = TestTempDirectory("shell-prewarm")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let path = temp.ChildPath(if OperatingSystem.IsWindows() { "pwsh.exe" } else { "pwsh" })
+        File.WriteAllText(path, "")
+        if !OperatingSystem.IsWindows() { File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserExecute) }
+        let args = if optOut { []string{"--data-dir=$data", "--no-eager-powershell-resolution"} }
+            else { []string{"--data-dir=$data"} }
+        let (_, diagnostic, launch) = WrapperArguments.ParseWithConfiguration(args)
+        Assert.Null(diagnostic)
+        let cleanup = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let probe = ShellTestProcess(nil, cleanup: cleanup.Task)
+        let target = RecordingExecutionTarget(spawn: (_ ExecutionSpawn) -> probe, kind: "local")
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(executionTarget: target))
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]{
+            ["PATH"] = Path.GetDirectoryName(path), ["OTHER"] = "excluded"}), TimeProvider.System)
+        using let stderr = StringWriter()
+        let id = EmbeddedHostStart.StartParsed(process, launch!!, Dictionary[string, string](), uint32(options), stderr,
+            knobs, TimeProvider.System, windows, standalone: true, connectionToken: nil, executionLaunchers: nil)
+        Assert.NotEqual(0U, id)
+        try {
+            let runtime = StandaloneRuntime(process, TimeProvider.System, stderr)
+            if ready is "stdio" or "stdio-no-connect" { await OpenPrewarmStdioAsync(runtime, id, ready == "stdio") }
+            if ready == "tcp" { runtime.NotifyTcpReady(id) }
+            if expected {
+                await probe.Waiting.Task.WaitAsync(limit)
+                Assert.Equal(ExecutionTargetDescriptor.Local, Assert.Single(target.Descriptors))
+                let request = Assert.Single(target.Requests)
+                Assert.Equal(path, request.Argv[0])
+                Assert.Equal(AppContext.BaseDirectory, request.Cwd)
+                Assert.Contains(request.Environment, entry -> entry.Key == "PATH" && entry.Value == temp.Path)
+                Assert.All(request.Environment, entry -> Assert.True(entry.Key is "PATH" or "SystemRoot"))
+            }
+            let shutdown = process.HostShutdownAsync(id)
+            if expected {
+                await probe.Disposing.Task.WaitAsync(limit)
+                Assert.False(shutdown.IsCompleted)
+            }
+            cleanup.SetResult()
+            Assert.True(await shutdown.WaitAsync(limit))
+            Assert.Equal(if expected { 1 } else { 0 }, target.Requests.Count)
+        } finally {
+            let _ = cleanup.TrySetResult()
+            let _ = await process.HostShutdownAsync(id).WaitAsync(limit)
+        }
+    }
+
+    private async func OpenPrewarmStdioAsync(runtime StandaloneRuntime, server uint32, connect bool) Task {
+        let replying = TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = runtime.ConnectionOpenTracked(server, FramingKind.ContentLength, frame -> {
+            let _ = replying.TrySetResult(Encoding.UTF8.GetString(frame.Span))
+        }, (_ int64) -> {}, () -> {}, () -> {})
+        Assert.NotEqual(0U, connection)
+        try {
+            if connect {
+                let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"connect\",\"params\":{}}"
+                let request = Encoding.ASCII.GetBytes("Content-Length: ${body.Length}\r\n\r\n$body")
+                Assert.True(await runtime.ConnectionWriteAsync(connection, request).WaitAsync(limit))
+                Assert.Contains("\"result\"", await replying.Task.WaitAsync(limit), StringComparison.Ordinal)
+            }
+        } finally {
+            Assert.True(await runtime.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(limit))
+        }
+    }
 
     @Fact
     public async func InheritedDisplayUpdatesDoesNotReachFlagResolution() Task {
@@ -513,9 +588,12 @@ public class EmbeddedHostStartTests {
             using let timeout = CancellationTokenSource(TimeSpan.FromSeconds(15))
             let marker = temp.ChildPath("ran")
             let target = process.FindServer(server)!!.Execution.Bind(ExecutionPlacement.Host)
-            let child = await target.SpawnAsync(ExecutionSpawn(FixtureArguments("mark-launch", marker), data,
-                                                               FixtureEnvironment()), timeout.Token)
-            Assert.Equal(0, await child.WaitForExitAsync(timeout.Token))
+            let argv = FixtureArguments("mark-launch", marker).Concat(
+                []string{Path.Combine(directory, "supervisor-handle")})
+            let request = ExecutionSpawn.ForShell(argv, data, FixtureEnvironment())
+            let child = await target.SpawnAsync(request, timeout.Token)
+            try { Assert.Equal(0, await child.WaitForExitAsync(timeout.Token)) }
+            finally { await child.DisposeAsync() }
             Assert.True(File.Exists(marker))
             for name in []string{"probe-env", "supervisor-env"} {
                 let keys = File.ReadAllLines(Path.Combine(directory, name))

@@ -172,7 +172,10 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                 OnBinaryRemoval = onBinaryRemoval, SizeShape = sizeShape, ResizeImage = resizeImage,
                 InspectRemovableBinaries = inspectRemovableBinaries }
         }
-        return HistoryPreparation.BuildRequest(request, messages, options, prompt?.Tools ?? default(JsonElement))
+        let documents = Route.ToolResultDocumentTypes
+        let projected = if documents.Contains(ViewPdf.MimeType) { messages }
+            else { messages?.ConvertAll(message -> ToolResultProjection.ForRoute(message, documents)) }
+        return HistoryPreparation.BuildRequest(request, projected, options, prompt?.Tools ?? default(JsonElement))
     }
 
     private prop SystemMessages SystemMessageKind ->

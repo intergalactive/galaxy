@@ -70,7 +70,7 @@ internal class ChatRequestOptions {
                 tools.GetArrayLength() != 0
         }
 
-        private func IsOSeries(model string) bool {
+        internal func IsOSeries(model string) bool {
             if model.Length < 2 || model[0] != 'o' { return false }
             var i = 1
             while i < model.Length && model[i] >= '0' && model[i] <= '9' { i++ }
@@ -90,11 +90,9 @@ internal class ChatRequestOptions {
                 facts.ThinkingBudget
             } else { nil }
             let computed = Dictionary[string, string](StringComparer.Ordinal)
-            // A temperature already on the request body is an explicit one; the session setting takes precedence.
-            let configured = if let value = facts.Temperature { value.ToString("R", CultureInfo.InvariantCulture) }
-                             else if wire.TryGetProperty("temperature", out let given) && given.ValueKind == JsonValueKind.Number {
+            let configured = if wire.TryGetProperty("temperature", out let given) && given.ValueKind == JsonValueKind.Number {
                                  given.GetRawText()
-                             } else { nil }
+                             } else { facts.Temperature?.ToString("R", CultureInfo.InvariantCulture) }
             var temperature string? = nil
             var kwargs string? = nil
             let dropKwargs = facts.DropTemplateKwargs

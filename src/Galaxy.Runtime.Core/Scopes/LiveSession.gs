@@ -525,7 +525,13 @@ internal sealed class LiveSession : IDisposable {
             } else {
                 nil
             }), admitFromBridge: () -> engine.TryAdmitRawHostEvent(session), delivery: session.EventDelivery,
-            streaming: streaming, activity: activity)
+            streaming: streaming, activity: activity,
+            abortDiagnostic: (message, fields) -> logging.Write(RuntimeLogLevel.Info, "Galaxy.Runtime.Core.Agent",
+                message, fields, clock: engine.Clock),
+            abortToolNames: () -> {
+                guard let surface = Tools.Configuration.Surface else { return nil }
+                return surface.Tools.Select(tool -> tool.Name).ToHashSet(StringComparer.Ordinal)
+            })
         Identity = SessionIdentityState(key, session.NativeId, startedAt, metadata, Conversation, creatingClientName)
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)

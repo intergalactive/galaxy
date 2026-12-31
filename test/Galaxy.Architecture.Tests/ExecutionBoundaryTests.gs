@@ -339,7 +339,8 @@ public class ExecutionBoundaryTests {
                 call.DeclaringType == "System.IO.File" && call.MethodName is ("Exists" or "GetUnixFileMode")
             case "Galaxy.Base.Replay.RecordingReader": method == "Read" &&
                 ((call.DeclaringType == "Galaxy.Base.IO.AtomicFileRead" && call.MethodName == "Capture") ||
-                 (call.DeclaringType == "Galaxy.Base.IO.AtomicFileWriter" && call.MethodName == "ResolveUnixReadTarget"))
+                 (call.DeclaringType == "Galaxy.Base.IO.AtomicFileWriter" &&
+                  call.MethodName is ("ResolveUnixReadTarget" or "ResolveWindowsTarget")))
             case "Galaxy.Base.Configuration.SettingsResolution":
                 method == "ReadUsers" &&
                 ((call.DeclaringType == "Galaxy.Base.IO.AtomicFileRead" && call.MethodName == "Capture") ||

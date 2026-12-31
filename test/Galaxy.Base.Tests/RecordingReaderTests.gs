@@ -87,6 +87,16 @@ public class RecordingReaderTests {
         Assert.Empty(recording.Conversations)
     }
 
+    @WindowsAtomicFact
+    public func LoadsRecordingThroughWindowsSymlink() {
+        using let temp = TestTempDirectory("recording-reader")
+        let name = "target.galaxy-replay.yaml"
+        let link = temp.ChildPath("link.galaxy-replay.yaml")
+        File.WriteAllText(temp.ChildPath(name), "format: 1\nruntimeVersion: linked\n")
+        WindowsAtomicTestPaths.CreateSymlinkOrSkip(link, name)
+        Assert.Equal("linked", RecordingReader.Read(link)!!.Recording.RuntimeVersion)
+    }
+
     @Theory
     @InlineData("user", "null", true, "", ", sourceImageCount: 2")
     @InlineData("user", "{resultIndex: 0}", true, "", ", sourceImageCount: 2")

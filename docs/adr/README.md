@@ -28,6 +28,7 @@ the directory listing stays accurate without a hand-maintained table
 
 For file viewing and PDF result routing, see [ADR-0225](0225-view-tool.md).
 Search tools and binary layout: [ADR-0226](0226-ripgrep-search-tools.md).
+For tool-pair repair after abort, see [ADR-0227](0227-abort-conversation-repair.md).
 
 ## Template
 

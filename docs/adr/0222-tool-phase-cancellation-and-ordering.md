@@ -26,6 +26,8 @@ gives attached shell waits responsibility for confirmed process-tree cleanup.
   arrays identify each unanswered occurrence, including a call at a permission
   prompt. No completion is synthesized for these calls here. The turn driver
   owns the single main-run abort outcome; conversation repair is separate.
+  [ADR-0227](0227-abort-conversation-repair.md) moves this diagnostic to
+  structured runtime logging and specifies the separate repair.
 - The phase stops waiting for ordinary unfinished workers. File operations
   receive cancellation at their await points. Shell launches and external
   requests still settle owned cleanup before the phase reports interruption:

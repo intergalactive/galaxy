@@ -14,11 +14,12 @@ import System.Threading.Tasks
 internal class RecordedSessionEvent(key RegistryKey, ordinal int64, envelope SessionEventEnvelope,
                                     ticket PublicationTicket?, controls UserMessageControls? = nil,
                                     assets IReadOnlyDictionary[string, JsonElement]? = nil, resumeReplyConnection uint32? = nil,
-                                    externalToolReply ExternalToolReplyGate? = nil) {
+                                    externalToolReply ExternalToolReplyGate? = nil, abortDropped int32 = 0) {
     internal let Key RegistryKey = key
     internal let Ordinal int64 = ordinal
     internal let ResumeReplyConnection uint32? = resumeReplyConnection
     internal let ExternalToolReply ExternalToolReplyGate? = externalToolReply
+    internal let AbortDropped int32 = abortDropped
     internal prop Id string -> envelope.Id
     internal prop ParentId string? -> envelope.ParentId
     internal prop Type string -> envelope.Type

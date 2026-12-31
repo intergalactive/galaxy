@@ -55,11 +55,10 @@ internal shared class SessionAbortRpc {
                 if !hadWork || drainer.HasUserAbort { return false }
                 request = drainer.BeginUserAbort()
                 return true
-            }, record -> {
+            }, () -> {
                 drain = store.ClaimAbort()
                 ObserveCallbacks(turn.Cancellation.AbortUserWorkAsync(reason, turn.Queue.HasReservedItem))
-                events.AbortBackgroundMessages(record)
-            }, token).ConfigureAwait(false)
+            }, token, canDrainTools: () -> turn.Cancellation.HasActiveRun).ConfigureAwait(false)
             if let owned = request {
                 try {
                     await FinishAbortAsync(route, drain!!, hooks, queueChanged).ConfigureAwait(false)

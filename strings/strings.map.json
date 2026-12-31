@@ -1136,8 +1136,8 @@
   "S08-181": {
     "sliceId": "P03.107",
     "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.Protocol.ShellManagerTests",
-    "testMethod": "InvalidShadowedFlagsAreRejected"
+    "testType": "Galaxy.Base.Tests.Protocol.ShellToolsTests",
+    "testMethod": "InvalidOptionEmitsCatalogText"
   },
   "S08-182": {
     "sliceId": "P03.107",

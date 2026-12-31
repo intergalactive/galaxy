@@ -12,8 +12,12 @@ internal sealed class AtomicFileBaseline(bytes ReadOnlyMemory[uint8], identity (
 
 internal sealed class FileReadLimitException : IOException {}
 
+internal sealed class FileReadNameSurrogateException(path string)
+    : IOException("Cannot read through a name-surrogate reparse point: '$path'.") {}
+
 internal sealed class AtomicFileExpectation(target string, baseline AtomicFileBaseline?) {
     internal let Baseline AtomicFileBaseline? = baseline
+    internal var StagedIdentity (int64, int64, int64) = (0L, 0L, 0L)
 
     internal func CheckTarget(actual string) {
         if !AdvisoryFileLock.PathComparer.Equals(target, actual) {
@@ -23,7 +27,12 @@ internal sealed class AtomicFileExpectation(target string, baseline AtomicFileBa
 
     internal func CheckBaseline(actual string) {
         let expected = Baseline
-        let current = AtomicFileRead.Capture(actual)
+        var current AtomicFileBaseline?
+        try {
+            current = AtomicFileRead.Capture(actual)
+        } catch (FileReadNameSurrogateException) {
+            throw AtomicFileWriter.DestinationChanged(actual)
+        }
         if expected == nil || current == nil {
             if expected != current { throw AtomicFileWriter.DestinationChanged(actual) }
         } else if expected.Identity != current.Identity || !expected.Bytes.Span.SequenceEqual(current.Bytes.Span) {
@@ -50,11 +59,7 @@ internal shared class AtomicFileRead {
 
     internal func Capture(path string, maxBytes int32? = nil) AtomicFileBaseline? {
         if !OperatingSystem.IsWindows() { return UnixAtomicFile.CaptureBaseline(path, maxBytes) }
-        let stream = Open(path)
-        if stream == nil { return nil }
-        using let input = stream
-        let identity = WindowsAtomicFile.Identity(input.SafeFileHandle, path)
-        return AtomicFileBaseline(ReadBytes(input, maxBytes), identity)
+        return WindowsAtomicFile.CaptureBaseline(path, maxBytes)
     }
 
     internal func ReadBytes(input FileStream, maxBytes int32? = nil) ReadOnlyMemory[uint8] {
@@ -72,13 +77,5 @@ internal shared class AtomicFileRead {
         using let bytes = MemoryStream()
         input.CopyTo(bytes)
         return ReadOnlyMemory[uint8](bytes.ToArray())
-    }
-
-    private func Open(path string) FileStream? {
-        try {
-            return FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)
-        } catch (FileNotFoundException) {
-            return nil
-        }
     }
 }

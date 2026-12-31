@@ -1611,6 +1611,68 @@ public class SessionKernelTests {
         Assert.Single(route.Events.Read(nil, 100), item -> item.Type == "tool.execution_complete")
     }
 
+    @Fact
+    public async func AbortUsesTheMcpToolDiscoveredAfterSessionCreation() Task {
+        let discovery = DiscoverableMcpTools()
+        let phase = ParkedMcpPhase()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine(),
+            tools: discovery, toolPhase: phase))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let session = await OpenAnthropicToolFixtureAsync(engine, connection, "\"mcp:server/scan\"")
+        let route = session.Route!!
+        Assert.DoesNotContain(route.Tools.Configuration.Surface!!.Tools, tool -> tool.Name == "alias_match")
+        discovery.Discover()
+        using let run = route.QueueAndTurn.Cancellation.BeginRun()
+        let work = TurnRunWork(ScriptedModelClient.Config(), LateMcpModel(), ContinuationState())
+        let pending = route.TurnDriver.RunAsync(work, run)
+        Assert.Same(phase.Started.Task, await Task.WhenAny(phase.Started.Task, pending).WaitAsync(watchdog))
+        Assert.Equal("alias_match", await phase.Started.Task.WaitAsync(watchdog))
+        let start = Assert.Single(route.Events.Read(nil, 100), record -> record.Type == "tool.execution_start")
+        Assert.Equal("alias_match", start.Snapshot().Data.GetProperty("toolName").GetString())
+        let result = await ExternalToolCall(connection, session, "session.abort", "{\"sessionId\":\"anthropic-fixture\"}")
+        Assert.True(result.GetProperty("success").GetBoolean())
+        let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(watchdog))
+        Assert.IsType[FailedRun.AbortedRun](failed.Failure)
+        let receipt = Assert.Single(route.Events.Read(nil, 100), record -> record.Type == "tool.execution_complete")
+        let expected = InterfaceStrings.Format(StringKeys.S18_019)
+        Assert.Equal(expected, receipt.Snapshot().Data.GetProperty("error").GetProperty("message").GetString())
+        let history = route.Events.ReadPersistedConversation().ChatMessages
+        let repaired = Assert.Single(history.Where(message -> message.Role == MessageRole.Tool))
+        Assert.Equal(expected, Assert.IsType[TextContent](repaired.Content).Value)
+    }
+
+    private sealed class ParkedMcpPhase : ITurnToolPhaseFactory {
+        internal let Started TaskCompletionSource[string?] = TaskCompletionSource[string?](TaskCreationOptions.RunContinuationsAsynchronously)
+        public prop FeatureId string -> "turn-tool-phase"
+        public func Create(clock TimeProvider) ITurnToolPhase -> Phase(this)
+
+        private sealed class Phase(owner ParkedMcpPhase) : ITurnToolPhase {
+            public func RunAsync(batch TurnToolBatch, token CancellationToken) Task[TurnToolOutcome] {
+                // Standalone can discover MCP definitions, but has no MCP execution backend.
+                let call = Assert.Single(batch.Calls)
+                Assert.Null(call.PrecomputedFailure)
+                owner.Started.SetResult(call.Name)
+                return TaskCompletionSource[TurnToolOutcome]().Task.WaitAsync(token)
+            }
+        }
+    }
+
+    private sealed class LateMcpModel : IModelClient {
+        public func AttemptAsync(context TurnAttemptContext, _ Func[StreamingChunk, ValueTask],
+                                 token CancellationToken) Task[ModelAttemptResult] {
+            let tool = Assert.Single(context.PreparedPrompt!!.Surface!!.Tools, tool -> tool.Name == "alias_match")
+            let call = ToolCall("mcp-call", FunctionInput(tool.Name, "{}"))
+            let calls = []ToolCall{call}
+            let choice = CompletionChoice(0, CanonicalMessage(MessageRole.Assistant, NullContent(), ToolCalls: calls), "tool_calls")
+            let completion = CanonicalCompletion("call", "fixture", 0L, []CompletionChoice{choice}, nil, ProviderReportedUsage())
+            let buffered = AnthropicStreamResult(default(JsonElement), completion,
+                []CheckedToolCall{CheckedToolCall(ToolArgumentStatus.Ready, call)}, calls, []CanonicalMessage{},
+                []AnthropicToolMetadata{AnthropicToolMetadata(tool.Name, nil, false)})
+            return Task.FromResult(ProviderModelClient.CompleteResponse(buffered, context, context.CallId!!))
+        }
+    }
+
     private async func OpenAnthropicToolFixtureAsync(engine EngineScope, connection ConnectionScope,
                                                     available string = "\"custom:*\"") Task[SessionScope] {
         let provider = "{\"type\":\"anthropic\",\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"test-only\"}"

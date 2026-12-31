@@ -113,6 +113,10 @@ public class SendRpcTests {
         EventOrderGolden.MatchesFile(path, timeline)
         let abort = Assert.Single(core.Read(nil, 100), record -> record.Type == "abort")
         Assert.Equal("user_abort", abort.Snapshot().Data.GetProperty("reason").GetString())
+        let failure = Assert.Single(core.TailEphemeral(), record -> record.Type == "model.call_failure")
+        let end = Assert.Single(core.Read(nil, 100), record -> record.Type == "assistant.turn_end")
+        Assert.True(abort.Ordinal < failure.Ordinal && failure.Ordinal < end.Ordinal)
+        Assert.DoesNotContain(core.ReadPersistedConversation().ChatMessages, message -> message.Role == "assistant")
         let notice = Assert.Single(core.TailEphemeral(), record -> record.Type == "session.info" &&
             record.Snapshot().Data.GetProperty("infoType").ValueEquals("cancellation"))
         Assert.Equal("cancellation", notice.Snapshot().Data.GetProperty("infoType").GetString())

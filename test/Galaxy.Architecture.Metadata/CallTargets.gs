@@ -98,13 +98,15 @@ public class CallInfo {
 }
 
 // Resolves TypeDefinition, TypeReference, TypeSpecification, and MethodSpecification handles
-// with concrete generic argument substitution and without assembly-name prefixes.
+// with concrete generic argument substitution and optional assembly-name prefixes.
 public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, GenericTypeContext] {
     private let assembly ManagedAssembly
     private let readonlyFields Lazy[FrozenDictionary[(string, string), bool]]
+    private let qualifiedNames SignatureNames?
 
-    public init(assembly ManagedAssembly) {
+    public init(assembly ManagedAssembly, qualifyTypes bool = false) {
         this.assembly = assembly
+        qualifiedNames = if qualifyTypes { SignatureNames(assembly) } else { nil }
         readonlyFields = Lazy[FrozenDictionary[(string, string), bool]](IndexFieldMutability)
     }
 
@@ -123,12 +125,14 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
         return FrozenDictionary.ToFrozenDictionary[(string, string), bool](fields)
     }
 
-    public func ResolveType(handle EntityHandle) ResolvedType {
+    public func ResolveType(handle EntityHandle) ResolvedType -> ResolveType(handle, GenericTypeContext.Empty)
+
+    public func ResolveType(handle EntityHandle, context GenericTypeContext) ResolvedType {
         let reader = assembly.Metadata
         return switch handle.Kind {
             case HandleKind.TypeDefinition: GetTypeFromDefinition(reader, TypeDefinitionHandle(handle), 0)
             case HandleKind.TypeReference: GetTypeFromReference(reader, TypeReferenceHandle(handle), 0)
-            case HandleKind.TypeSpecification: GetTypeFromSpecification(reader, GenericTypeContext.Empty, TypeSpecificationHandle(handle), 0)
+            case HandleKind.TypeSpecification: GetTypeFromSpecification(reader, context, TypeSpecificationHandle(handle), 0)
             default: ResolvedType("")
         }
     }
@@ -336,25 +340,33 @@ public class UninstantiatedTypeNames : ISignatureTypeProvider[ResolvedType, Gene
         let baseType = definition.BaseType
         let parent = if !baseType.IsNil {
             switch baseType.Kind {
-                case HandleKind.TypeReference: GetTypeFromReference(reader, TypeReferenceHandle(baseType), 0).Name
+                case HandleKind.TypeReference: UnqualifiedReferenceName(reader, TypeReferenceHandle(baseType))
                 case HandleKind.TypeDefinition: assembly.TypeName(reader.GetTypeDefinition(TypeDefinitionHandle(baseType)))
                 default: ""
             }
         } else { "" }
         let isReference = !baseType.IsNil && parent != "System.ValueType" && parent != "System.Enum"
-        return ResolvedType(assembly.TypeName(definition), isReference)
+        let name = assembly.TypeName(definition)
+        return ResolvedType(if qualifiedNames != nil { "[${assembly.Name}]$name" } else { name }, isReference)
     }
 
     public func GetTypeFromReference(reader MetadataReader, handle TypeReferenceHandle, rawTypeKind uint8) ResolvedType {
+        let name = if let names = qualifiedNames {
+            let resolved = names.GetTypeFromReference(reader, handle, rawTypeKind)
+            if resolved.StartsWith("[", StringComparison.Ordinal) { resolved } else { "[${assembly.Name}]$resolved" }
+        } else { UnqualifiedReferenceName(reader, handle) }
+        return ResolvedType(name, rawTypeKind == uint8(SignatureTypeKind.Class))
+    }
+
+    private func UnqualifiedReferenceName(reader MetadataReader, handle TypeReferenceHandle) string {
         let reference = reader.GetTypeReference(handle)
         let name = reader.GetString(reference.Name)
         let parent = reference.ResolutionScope
-        let isReference = rawTypeKind == uint8(SignatureTypeKind.Class)
         if parent.Kind == HandleKind.TypeReference {
-            return ResolvedType("${TypeName(parent)}+$name", isReference)
+            return "${UnqualifiedReferenceName(reader, TypeReferenceHandle(parent))}+$name"
         }
         let ns = reader.GetString(reference.Namespace)
-        return ResolvedType(if ns.Length == 0 { name } else { "$ns.$name" }, isReference)
+        return if ns.Length == 0 { name } else { "$ns.$name" }
     }
 
     public func GetTypeFromSpecification(

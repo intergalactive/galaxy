@@ -56,6 +56,22 @@ public class ShellToolsTests {
         Assert.Equal(if expected == 0 { invalid } else { nil }, error)
     }
 
+    @Theory
+    @InlineData("mode")
+    @InlineData("initial_wait")
+    public async func InvalidOptionEmitsCatalogText(option string) Task {
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let target = RecordingExecutionTarget()
+        let manager = ShellManagerTests.Manager(ShellManagerTests.Recorded(target), TimeProvider.System)
+        let tools = ShellTools(manager, () -> AppContext.BaseDirectory, TimeProvider.System, ShellKind.Bash)
+        try {
+            let result = await Call(tools, "bash", "{\"command\":\"true\",\"$option\":\"invalid\"}", watchdog.Token)
+            Assert.Equal(TurnToolResult.Failure, result.ResultType)
+            Assert.Equal("Invalid shell option: $option.", result.Text)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S08_181, []StringSlot{StringSlot("name value", option)}), result.Text)
+        } finally { await manager.CloseAsync().WaitAsync(watchdog.Token) }
+    }
+
     @Fact
     public async func RunValidatesAndGuardsBeforeRequestingShellPermission() Task {
         let target = RecordingExecutionTarget()

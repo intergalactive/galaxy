@@ -82,10 +82,14 @@ provider table would make ordering, ownership, or trimming less predictable.
 Adding a new hook requires an explicit contract, slot, exposure review, and
 registration in the composition root when available. The negative assembly
 graph and [seam probe](../../test/Fixtures/Architecture/SeamHost/Program.gs)
-stay outside the product solution. The architecture suite builds them in
-isolated outputs and compares actual registration output between JIT and
-fully trimmed NativeAOT (`PublishAot=true`, `TrimMode=full`), rejecting
-`IL2xxx` and `IL3xxx` diagnostics. Native build prerequisites are required.
+are test fixtures, not product dependencies. The Release architecture suite
+can reuse the JIT seam probe from the solution build after the
+[checkout and Runtime identity checks](0143-share-compatible-test-build-graphs.md#update-2026-12-31-verify-the-release-jit-fixture-before-reuse).
+Without verified reuse it builds the JIT probe in isolated outputs.
+The suite independently publishes the probe to isolated
+outputs for fully trimmed NativeAOT (`PublishAot=true`, `TrimMode=full`),
+compares actual registration output, and rejects `IL2xxx` and `IL3xxx`
+diagnostics. Native build prerequisites are required.
 
 Separately from registration parity, the same host's `--dispatch` probe
 compares R5's metadata-selected bodies with the bodies that write trace
@@ -112,8 +116,16 @@ reads metadata from the evaluated product project outputs and traces the
 catalog's registration calls. Each core seam interface, including one that
 inherits the hook marker indirectly, needs a registry slot. Each concrete
 implementation must be registered for every non-wire seam it implements, or
-have a provider-and-seam allowlist entry explaining why it is omitted. The
-catalog must not pass the registry or a slot to an untraced call.
+have a provider-and-seam allowlist entry explaining why it is omitted. For
+generic seams, a closed slot covers the seam declaration, but provider
+bindings match the exact closed contract, including type arguments inherited
+from a base type. If a provider implements a different closed form of that
+seam, the guard requires a slot for that form too. The guard checks generic
+providers using the closed types constructed by the catalog. If none are
+constructed, it checks the open definition so an omission is still reported.
+The guard follows arguments into straight-line static factories and preserves
+the provider's identity when a struct is boxed.
+The catalog must not pass the registry or a slot to an untraced call.
 Stale exceptions and duplicate registrations for a single-provider seam fail
 the guard. The existing native handler-completeness check still covers wire
 methods.

@@ -19,6 +19,7 @@
     <ProjectReference Include="..\Galaxy.Base.Strings\Galaxy.Base.Strings.gsproj" />
     <ProjectReference Include="..\Galaxy.Contracts\Galaxy.Contracts.gsproj" />
     <PackageReference Include="JsonSchema.Net" />
+    <PackageReference Include="PdfPig" />
   </ItemGroup>
   <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' != 'true'">
     <Compile Remove="Hosting/StandaloneRuntimeProbe.gs" />

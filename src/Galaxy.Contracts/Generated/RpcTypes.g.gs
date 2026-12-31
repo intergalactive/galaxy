@@ -4637,6 +4637,71 @@ public partial class SessionModelListResult {
     }
 }
 
+public partial class SessionPermissionsHandlePendingPermissionRequestParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("requestId")
+    @JsonPropertyOrder(1)
+    public prop RequestId string
+
+    @JsonPropertyName("result")
+    @JsonPropertyOrder(2)
+    public prop Result JsonElement
+
+    public init() {
+        SessionId = ""
+        RequestId = ""
+        Result = default(JsonElement)
+    }
+}
+
+public partial class SessionPermissionsHandlePendingPermissionRequestResult {
+    @JsonPropertyName("success")
+    @JsonPropertyOrder(0)
+    public prop Success bool
+
+    public init() {
+        Success = default(bool)
+    }
+}
+
+public partial class SessionPermissionsPendingRequestsParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
+public partial class SessionPermissionsPendingRequestsResultItemsItem {
+    @JsonPropertyName("requestId")
+    @JsonPropertyOrder(0)
+    public prop RequestId string
+
+    @JsonPropertyName("request")
+    @JsonPropertyOrder(1)
+    public prop Request JsonElement
+
+    public init() {
+        RequestId = ""
+        Request = default(JsonElement)
+    }
+}
+
+public partial class SessionPermissionsPendingRequestsResult {
+    @JsonPropertyName("items")
+    @JsonPropertyOrder(0)
+    public prop Items List[SessionPermissionsPendingRequestsResultItemsItem]?
+
+    public init() {
+        Items = nil
+    }
+}
+
 @JsonConverter(typeof(SessionResumeParamsShellInitProfileConverter))
 public partial class SessionResumeParamsShellInitProfile {
     public const None string = "none"
@@ -6001,6 +6066,11 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionModelListParams))
 @JsonSerializable(typeof(SessionModelListResult))
 @JsonSerializable(typeof(SessionOfflineConfiguration))
+@JsonSerializable(typeof(SessionPermissionsHandlePendingPermissionRequestParams))
+@JsonSerializable(typeof(SessionPermissionsHandlePendingPermissionRequestResult))
+@JsonSerializable(typeof(SessionPermissionsPendingRequestsParams))
+@JsonSerializable(typeof(SessionPermissionsPendingRequestsResult))
+@JsonSerializable(typeof(SessionPermissionsPendingRequestsResultItemsItem))
 @JsonSerializable(typeof(SessionProviderOptions))
 @JsonSerializable(typeof(SessionResumeParams))
 @JsonSerializable(typeof(SessionResumeParamsContextTier))

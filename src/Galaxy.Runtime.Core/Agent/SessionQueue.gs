@@ -88,7 +88,7 @@ internal sealed class FifoItem {
 
 internal data class FifoWork(Item FifoItem, TurnOptions SendTurnOptions? = nil, Submission SendSubmission? = nil,
                              Waiter SendDrainWait? = nil, BackgroundDeferred bool = false,
-                             SetupToken CancellationToken = default(CancellationToken))
+                             SetupToken CancellationToken = default(CancellationToken), Notification bool = false)
 internal data struct FifoStart(Work FifoWork? = nil, PauseBlocked bool = false)
 internal data class ImmediateEntry(Order int64, MessageId string, Options ValidatedSend,
     Class ImmediateClass, Delivery ImmediateDelivery?, Interrupt bool, WaitForNextTurn bool,
@@ -125,14 +125,16 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     internal prop LastFullClear FullQueueClear -> Volatile.Read(in fullClear)
 
     // The idle claim reads this while holding the event writer.
-    internal prop HasIdleBlockingWork bool -> fifo.Count != 0 || runningOrder != nil ||
+    internal prop HasIdleBlockingWork bool -> HasRunnableFifo || runningOrder != nil ||
         immediate.Any(entry -> entry.Class != ImmediateClass.Memory && !entry.WaitForNextTurn)
+
+    private prop HasRunnableFifo bool -> fifo.Any(work -> !work.Notification)
 
     // Abort sees parked immediate items too; the idle claim intentionally does not.
     internal prop HasAbortableWork bool -> runningOrder != nil || HasAbortablePending
     internal prop HasReservedItem bool -> runningOrder != nil
     // The in-flight steering display is abortable too: abort clears it before the run unwinds.
-    private prop HasAbortablePending bool -> fifo.Count != 0 || inFlight.Count != 0 ||
+    private prop HasAbortablePending bool -> HasRunnableFifo || inFlight.Count != 0 ||
         immediate.Any(entry -> entry.Class != ImmediateClass.Memory)
 
     internal func ClearForAbortLocked() bool {
@@ -151,8 +153,15 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
         } else { PendingMessageChange[bool](false) }, token)
 
     private func RemoveAbortablePendingLocked() {
-        for work in fifo { work.Waiter?.Clear() }
-        fifo.Clear()
+        var queued = fifo.First
+        while queued != nil {
+            let next = queued.Next
+            if !queued.Value.Notification {
+                queued.Value.Waiter?.Clear()
+                fifo.Remove(queued)
+            }
+            queued = next
+        }
         restoreAfter = nil
         inFlight.Clear()
         var node = immediate.First
@@ -215,7 +224,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             if !isCurrent(fence.RegistryGeneration) { throw SessionSendAdmission.QueueCleared() }
             CheckAdmissionFence(fence)
             let planned = plan(SendQueueStatus(runningOrder != nil, pauses.Contains(QueuePause.ManualCompaction),
-                fifo.Count != 0 || pauses.Count != 0))
+                HasRunnableFifo || pauses.Count != 0))
             let route = planned.Route
             let request = planned.Request
             let consumer = planned.SteeringConsumer
@@ -396,7 +405,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
 
     internal func PauseForRateLimitAsync(abortPause CancellationToken, token CancellationToken) Task[object?] ->
         events.ChangePendingMessagesAsync[object?](() -> {
-            if abortPause.IsCancellationRequested || fifo.Count == 0 || !pauses.Add(QueuePause.RateLimit) {
+            if abortPause.IsCancellationRequested || !HasRunnableFifo || !pauses.Add(QueuePause.RateLimit) {
                 return PendingMessageChange[object?](nil)
             }
             let owner = Object()
@@ -456,7 +465,8 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
                 if invalidateAdmissions { InvalidateAdmissions() }
                 return PendingMessageChange[Removal](Removal(0, lastOrder))
             }
-            let needsIdleCheck = HasIdleBlockingWork && runningOrder == nil && queued.Count == fifo.Count &&
+            let needsIdleCheck = HasIdleBlockingWork && runningOrder == nil &&
+                fifo.All(work -> work.Notification || matches(work.Item.Order)) &&
                 immediate.All(entry -> entry.Class == ImmediateClass.Memory || entry.WaitForNextTurn || matches(entry.Order))
             return PendingMessageChange[Removal](Removal(count, lastOrder, needsIdleCheck), () -> {
                 if invalidateAdmissions { InvalidateAdmissions() }
@@ -516,9 +526,10 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     // Late steering: user entries go to the FIFO front in lane order; system entries queue behind other work.
     internal func SalvageSteeringAsync(token CancellationToken = default(CancellationToken)) Task[int64?] ->
         events.ChangePendingMessagesAsync[int64?](() -> {
-            let salvaged = MatchingNodes(immediate, entry -> entry.Delivery == ImmediateDelivery.Steering &&
+            let candidates = MatchingNodes(immediate, entry -> entry.Delivery == ImmediateDelivery.Steering &&
                 entry.Class is (ImmediateClass.Visible or ImmediateClass.Hidden) && !entry.WaitForNextTurn)
-            if salvaged.Count == 0 && inFlight.Count == 0 { return PendingMessageChange[int64?](nil) }
+            if candidates.Count == 0 && inFlight.Count == 0 { return PendingMessageChange[int64?](nil) }
+            let salvaged = candidates.OrderByDescending(node -> node.Value.SendNow && !IsSystemSourced(node.Value)).ToArray()
             let first = (salvaged.FirstOrDefault(node -> !IsSystemSourced(node.Value)) ?? salvaged.FirstOrDefault())?.Value.Order
             return PendingMessageChange[int64?](first, () -> {
                 var anchor LinkedListNode[FifoWork]? = nil
@@ -535,9 +546,10 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
 
     private func SalvagedWork(entry ImmediateEntry) FifoWork {
         let request = entry.Options
+        let notification = IsSystemSourced(entry)
         let item = FifoItem.Message(entry.Order, entry.MessageId, request.ParamsJson, request.Message.DisplayText,
-            entry.Class == ImmediateClass.Visible, FifoDelivery.Queued, nil)
-        return FifoWork(item, request.Options, entry.Submission, entry.Waiter)
+            !notification, FifoDelivery.Queued, nil)
+        return FifoWork(item, request.Options, entry.Submission, entry.Waiter, Notification: notification)
     }
 
     private func IsUserSteering(entry ImmediateEntry) bool ->
@@ -546,6 +558,20 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
 
     private func IsSystemSourced(entry ImmediateEntry) bool ->
         entry.Class == ImmediateClass.Hidden || entry.Options.Message.Source == "system"
+
+    // Called at the idle commit with the queue write lock held.
+    internal func SettleParkedNotificationWaits(reservation Task[Exception?]?) {
+        var node = fifo.First
+        while node != nil {
+            let work = node.Value
+            if work.Notification && work.Waiter != nil {
+                work.Waiter.Finish(reservation)
+                events.RemoveMessageWatch((work.Item as FifoItem.Message)!!.MessageId)
+                node.Value = work with { Waiter = nil }
+            }
+            node = node.Next
+        }
+    }
 
     internal async func SnapshotAsync(token CancellationToken = default(CancellationToken)) Task[PendingQueueSnapshot] {
         using let owner = LockOwnerScope.Enter()
@@ -562,7 +588,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     internal async func HasQueuedFifoAsync(token CancellationToken) Task[bool] {
         using let owner = LockOwnerScope.Enter()
         using let held = await stateLock.AcquireReadAsync(token).ConfigureAwait(false)
-        return fifo.Count != 0
+        return HasRunnableFifo
     }
 
     private func NextOrder() int64 {

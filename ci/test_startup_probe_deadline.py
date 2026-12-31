@@ -6,9 +6,10 @@ import signal
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 WATCHDOG = Path(__file__).with_name("startup-probe-deadline.py")
-# Generous bound for real process work on a loaded runner; a healthy run finishes in well under a second.
+# Generous backstop for real process work on a loaded runner.
 REAL_WORK = 30
 
 
@@ -36,14 +37,14 @@ class StartupProbeDeadlineSmokeTest(unittest.TestCase):
             grandchild_pid = None
             pipe_closed = False
             try:
-                self.assertTrue(select.select([probe.stdout], [], [], 5)[0], "fixture did not start")
+                self.assertTrue(select.select([probe.stdout], [], [], REAL_WORK)[0], "fixture did not start")
                 grandchild_pid = int(probe.stdout.readline())
                 self.assertNotEqual(os.getpgid(probe.pid), os.getpgid(grandchild_pid))
 
                 watchdog["kill_unix_tree"](probe.pid)
-                probe.wait(timeout=5)
+                probe.wait(timeout=REAL_WORK)
                 # The grandchild inherits the writer; EOF proves it no longer keeps the pipe open.
-                self.assertTrue(select.select([probe.stdout], [], [], 5)[0], "grandchild survived cleanup")
+                self.assertTrue(select.select([probe.stdout], [], [], REAL_WORK)[0], "grandchild survived cleanup")
                 self.assertEqual(b"", probe.stdout.read(1))
                 pipe_closed = True
             finally:
@@ -94,6 +95,32 @@ class StartupProbeDeadlineSmokeTest(unittest.TestCase):
                     kill_group(probe.pid)
 
 
+def run_orphan_watchdog(probe, launcher):
+    watchdog = runpy.run_path(str(WATCHDOG))
+    command = [sys.executable, "-c", probe, launcher]
+    popen = subprocess.Popen
+
+    def start(args, **kwargs):
+        if args != command:
+            return popen(args, **kwargs)
+        process = popen(args, stderr=subprocess.PIPE, **kwargs)
+        wait = process.wait
+
+        def wait_until_ready(timeout=None):
+            process.wait = wait
+            # The outer communicate backstop bounds this read. Keep stdout inherited
+            # so the orphan still holds the outer pipe until cleanup kills it.
+            if process.stderr.readline() != b"launcher exited\n":
+                raise RuntimeError("the launcher did not signal that it exited")
+            return wait(timeout=timeout)
+
+        process.wait = wait_until_ready
+        return process
+
+    with patch.object(subprocess, "Popen", start):
+        return watchdog["run"](command, 0)
+
+
 @unittest.skipIf(sys.platform == "darwin", "macOS has no subreaper; the stop-then-kill loop covers live launchers only")
 class StartupProbeDeadlineOrphanTest(unittest.TestCase):
     def test_deadline_kills_runtime_whose_launcher_already_exited(self):
@@ -104,13 +131,13 @@ class StartupProbeDeadlineOrphanTest(unittest.TestCase):
         launcher = (
             "import subprocess, sys; "
             "runtime = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
-            f"stdin=subprocess.DEVNULL, {detach}); print(runtime.pid, flush=True)"
+            f"stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, {detach}); print(runtime.pid, flush=True)"
         )
-        probe = ("import subprocess, sys, time; subprocess.call([sys.executable, '-c', sys.argv[1]]); "
+        probe = ("import subprocess, sys, time; "
+                 "subprocess.run([sys.executable, '-c', sys.argv[1]], check=True); "
+                 "sys.stderr.buffer.write(b'launcher exited\\n'); sys.stderr.buffer.flush(); "
                  "time.sleep(60)")
-        harness = ("import runpy, sys; watchdog = runpy.run_path(sys.argv[1]); "
-                   "sys.exit(watchdog['run']([sys.executable, '-c', sys.argv[2], sys.argv[3]], 5))")
-        with subprocess.Popen([sys.executable, "-c", harness, str(WATCHDOG), probe, launcher],
+        with subprocess.Popen([sys.executable, __file__, "--orphan-watchdog", probe, launcher],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as watchdog:
             try:
                 # communicate() needs EOF, which proves no runtime still holds the inherited pipe.
@@ -122,10 +149,12 @@ class StartupProbeDeadlineOrphanTest(unittest.TestCase):
                         os.kill(int(pid), signal.SIGTERM if windows else signal.SIGKILL)
                     except OSError:
                         pass
-                self.fail("the orphaned runtime survived the deadline cleanup")
+                self.fail("the launcher did not start or the orphaned runtime survived deadline cleanup")
             self.assertEqual(124, watchdog.returncode)
             self.assertTrue(output.split(), "the launcher never reported its runtime")
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--orphan-watchdog"]:
+        sys.exit(run_orphan_watchdog(*sys.argv[2:]))
     unittest.main()

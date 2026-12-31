@@ -91,9 +91,9 @@ from its own start, including waits for the routing gate and prior work. Only
 success before the deadline counts. The drain never converts a timeout to
 success. Work that outlasts the drain remains engine-owned but cannot start
 another shutdown stage or change a caller's result. Host finalization can
-proceed without waiting. When fenced work ends, the attempt logs a process
-warning to any still-active destination (#138). If none remains, the record
-is dropped; continued delivery is tracked in #234.
+proceed without waiting. When fenced work ends, the attempt logs the
+`Shutdown work ended.` process warning (#138); see the late delivery update
+below.
 
 Same-engine shutdown awaited from an active request handler, callback,
 after-response hook, or host-event callback fails before latching or joining.
@@ -116,6 +116,27 @@ A caller can leave at its own cutoff without letting a retry overlap those
 callbacks. Routing-gate contention uses one shared waiter per engine;
 individual callers can leave that wait or a pending authorization without
 cancelling engine work.
+
+## Late fenced-work diagnostics (#234)
+
+Each launched host retains its own stderr diagnostic destination, whether or
+not it obtained the normal process stderr registration. A fenced-work warning
+still follows process log-level, redaction, and file logging rules. Once host
+finalization is claimed, its stderr copy uses the host's destination, not
+another host's registration.
+
+The shared writer dispatches held warnings only after the actual normal stderr
+drain for that host, even if host shutdown stopped waiting at its deadline
+([ADR-0051](0051-embedded-host-start.md)). Late warnings do not count toward
+that drain or delay completion of `host_shutdown`. Normal host retirement
+does not revoke the diagnostic destination.
+
+Late delivery is best effort. A bounded process-wide admission budget covers
+warnings held for retirement and those queued at a writer. Explicit process
+stderr stop revokes this admission and discards all late records that have not
+claimed a write. It does not join any late write already in progress or wait
+for fenced work. This does not change the normal stderr drain or startup
+diagnostic policies.
 
 ## Update — 2026-12-29 (#215)
 

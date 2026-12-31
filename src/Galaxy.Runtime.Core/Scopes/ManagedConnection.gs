@@ -84,7 +84,7 @@ internal class ManagedConnection {
             if callbackThread == System.Environment.CurrentManagedThreadId { return false }
         }
         if quiesced.Task.IsCompletedSuccessfully {
-            return budget == TimeSpan.Zero || SignalledWithin(start, budget)
+            return SignalledWithin(start, budget)
         }
         let maxTimer = TimeSpan.FromMilliseconds(uint32.MaxValue - 1U)
         for {

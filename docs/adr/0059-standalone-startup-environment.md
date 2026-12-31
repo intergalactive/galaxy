@@ -42,6 +42,10 @@ of their own environment.
   Verify the created directory through its handle: use mode `0700` on Unix
   or a protected owner/SYSTEM/Administrators DACL on Windows whose grants
   are inheritable.
+  If a restrictive umask prevents opening the child for reading on Linux,
+  restore owner access on its `O_PATH` descriptor with `fchmodat2` and
+  `AT_EMPTY_PATH`. If the syscall fails, use the procfs link to that same
+  descriptor. Verify that the reopened child still matches the pinned inode.
   On ordinary exit, remove only the empty original directory using the
   pinned parent on Unix. On Windows, obtain the current path from the
   metadata handle, open it with delete access without following a final

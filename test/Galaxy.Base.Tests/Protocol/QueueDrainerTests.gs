@@ -753,7 +753,7 @@ public class QueueDrainerTests {
             await fixture.Events.CommitAbortAsync("user_initiated", () -> {
                 let _ = fixture.Queue.ClearForAbortLocked()
                 return true
-            }, _ -> {}, CancellationToken.None)
+            }, () -> {}, CancellationToken.None)
             Assert.False(fixture.Queue.IsPaused)
         } finally { let _ = publish.TrySetResult() }
         Assert.True(await drain.WaitAsync(timeout))

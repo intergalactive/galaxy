@@ -6,12 +6,15 @@ import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.Linq
 import System.Text.Json
 
 internal data class AbortToolStart(Call ToolCall, Scope ReplayToolScope, Occurrence string)
 internal data class AbortResponse(ApiCallId string, Content string)
 
 internal shared class ConversationAbortRepair {
+    private let CompletionCode string = "abort_repair"
+
     internal func Start(state ConversationProjection, envelope SessionEventEnvelope) ConversationProjection {
         let data = envelope.Data
         if ProjectionField.Text(data, "programToolCallId") != nil ||
@@ -30,7 +33,7 @@ internal shared class ConversationAbortRepair {
         return state with { AbortStarts = (state.AbortStarts ?? ImmutableList[AbortToolStart].Empty).Add(start) }
     }
 
-    internal func Apply(state ConversationProjection) ConversationProjection {
+    internal func Recover(state ConversationProjection) ConversationProjection {
         var chat = state.ChatMessages
         if let response = state.TurnOutput?.AbortResponse {
             var start = chat.Count
@@ -86,29 +89,62 @@ internal shared class ConversationAbortRepair {
                     ToolCalls: recovered.ToImmutable())))
             }
         }
-        let repair = ModelConversation.RepairToolPairs(chat, replayPlaceholders: true)
-        return state with { ChatMessages = repair.Messages, PendingToolCalls = pending,
-            AbortStarts = nil, AbortPending = true, AbortDropped = state.AbortDropped + repair.Dropped }
+        return state with { ChatMessages = chat, PendingToolCalls = pending, AbortStarts = nil, AbortPending = true }
     }
 
-    internal func Completions(state ConversationProjection, available IReadOnlySet[string]?) IReadOnlyList[EventEmission] {
+    internal func Pair(state ConversationProjection) ConversationProjection {
         let pending = Dictionary[ToolCall, PendingToolCall](ReferenceEqualityComparer.Instance)
         for matches in state.PendingToolCalls.Values {
             for group in matches.Groups.Values {
                 for call in group.Calls { pending[call.Call] = call }
             }
         }
+        let history = state.ChatMessages.ConvertAll(message ->
+            if message.ReplayPlaceholder { message with { ReplayPlaceholder = false } } else { message })
+        let repair = ModelConversation.RepairToolPairs(history)
+        let repairs = ImmutableDictionary.CreateBuilder[string, PendingToolCall](StringComparer.Ordinal)
+        let paired = repair.Messages.ConvertAll(message -> {
+            if message.Durability != MessageDurability.RequestOnly || !message.Synthetic { return message }
+            if message.PairedCall != nil && pending.TryGetValue(message.PairedCall, out let call) &&
+                call.Occurrence != nil {
+                repairs[call.Occurrence] = call
+            }
+            return message with { Durability = MessageDurability.Durable }
+        })
+        return state with { ChatMessages = paired, PendingToolCalls = state.PendingToolCalls.Clear(),
+            AbortRepairs = repairs.ToImmutable(), AbortDropped = state.AbortDropped + repair.Dropped }
+    }
+
+    internal func Complete(state ConversationProjection, data JsonElement, id string) ConversationProjection? {
+        guard let occurrence = ProjectionField.Text(data, "toolCallOccurrence") else { return nil }
+        guard let pending = state.AbortRepairs?.GetValueOrDefault(occurrence) else { return nil }
+        if pending.Call.Id != id || ProjectionField.Flag(data, "success") != false ||
+            ProjectionField.Text(ProjectionField.Member(data, "error"), "code") != CompletionCode { return nil }
+        let messages = state.ChatMessages.ConvertAll(message ->
+            if message.Synthetic && object.ReferenceEquals(message.PairedCall, pending.Call) {
+                message with { Content = ToolResultProjection.Render(data), Synthetic = false }
+            } else { message })
+        return state with { ChatMessages = messages, AbortRepairs = state.AbortRepairs!!.Remove(occurrence) }
+    }
+
+    internal func Completions(state ConversationProjection, available IReadOnlySet[string]?,
+                              offered SessionToolSurface?) IReadOnlyList[EventEmission] {
         let events = List[EventEmission]()
+        guard let repairs = state.AbortRepairs else { return events }
+        let pending = Dictionary[ToolCall, PendingToolCall](ReferenceEqualityComparer.Instance)
+        for repair in repairs.Values { pending[repair.Call] = repair }
         for message in state.ChatMessages {
-            if !message.ReplayPlaceholder || message.PairedCall == nil ||
+            if !message.Synthetic || message.PairedCall == nil ||
                 !pending.TryGetValue(message.PairedCall, out let pendingCall) { continue }
             let call = pendingCall.Call
-            let text = if available?.Contains(call.Input.Name) == false {
+            // External registrations can be removed during a run. Built-ins and MCP names depend on the prompt snapshot.
+            let offeredByRun = offered?.Tools.Any(tool -> tool.Name == call.Input.Name && tool.Source != SessionToolSource.Custom)
+            let text = if offeredByRun != true && available?.Contains(call.Input.Name) == false {
                 InterfaceStrings.Format(StringKeys.S05_001, []StringSlot{StringSlot("tool name", call.Input.Name)})
             } else { InterfaceStrings.Format(StringKeys.S18_019) }
             let completion = ToolExecutionCompleteEventBuilder(call.Id, false).WithTurnId(pendingCall.TurnId)
                 .WithInteractionId(pendingCall.InteractionId).WithToolCallOccurrence(pendingCall.Occurrence)
-                .WithError(ToolExecutionErrorBuilder(text).WithCode("cancelled"))
+                .WithError(ToolExecutionErrorBuilder(text).WithCode(CompletionCode))
             if let caller = call.Caller {
                 completion.WithResponsesCaller(ToolExecutionCompleteDataResponsesCallerBuilder("program", caller.CallerId))
             }

@@ -49,7 +49,7 @@ public class ConversationProjectionTests {
         let _ = await Emit(core, key, "assistant.turn_start", "{\"turnId\":\"0\"}")
         let _ = await Emit(core, key, "assistant.message",
             "{\"messageId\":\"chunk\",\"content\":\"partial\",\"apiCallId\":\"current\",\"reasoningText\":\"strip\"}")
-        let _ = await Emit(core, key, "tool.execution_start",
+        let started = await Emit(core, key, "tool.execution_start",
             "{\"toolCallId\":\"call_1\",\"toolName\":\"read\",\"arguments\":{\"path\":\"file.txt\"}}")
         let _ = await Emit(core, key, "tool.execution_start",
             "{\"toolCallId\":\"custom_2\",\"toolName\":\"old_tool\",\"arguments\":\"raw data\"}")
@@ -64,7 +64,7 @@ public class ConversationProjectionTests {
         let _ = await Emit(core, key, "tool.execution_start",
             "{\"toolCallId\":\"child\",\"toolName\":\"read\"}", "agent")
         let _ = await Emit(core, key, "tool.execution_complete", "{\"toolCallId\":\"orphan\",\"success\":true}")
-        await core.CommitAbortAsync("user_abort", () -> true, _ -> {}, CancellationToken.None)
+        await core.CommitAbortAsync("user_abort", () -> true, () -> {}, CancellationToken.None)
 
         let interruption = "The execution of this tool, or a previous tool was interrupted."
         let afterAbort = core.ReadPersistedConversation()
@@ -75,6 +75,14 @@ public class ConversationProjectionTests {
         let diagnostic = Assert.Single(diagnostics)
         Assert.Equal("abort repair dropped tool results", diagnostic.Item1)
         Assert.Equal(2, diagnostic.Item2.GetProperty("dropped").GetInt32())
+        Assert.DoesNotContain(afterAbort.ChatMessages, message -> message.ReplayPlaceholder)
+        let occurrence = ToolCompletionMatching.Occurrence(started.Id, 0)
+        let _ = await Emit(core, key, "tool.execution_complete",
+            "{\"toolCallId\":\"call_1\",\"toolCallOccurrence\":\"$occurrence\",\"success\":true,\"result\":{\"content\":\"late\"}}")
+        let _ = await Emit(core, key, "tool.execution_complete", "{\"toolCallId\":\"late_orphan\",\"success\":true}")
+        Assert.Equal(Bytes(afterAbort), Bytes(core.ReadPersistedConversation()))
+        Assert.Equal(Bytes(afterAbort), Bytes(ReplayLiveLog(core)))
+        Assert.Equal[int32]([]int32{2, 1, 1}, diagnostics.Select(entry -> entry.Item2.GetProperty("dropped").GetInt32()))
 
         Assert.True(available.Remove("old_tool"))
         using let writer = core.AdmitRun()!!
@@ -99,6 +107,32 @@ public class ConversationProjectionTests {
         let golden = File.ReadAllBytes(Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Base.Tests",
             "Goldens", "abort-repaired-anthropic.golden.json"))
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(golden, JsonDocumentOptions{MaxDepth: 32}), turns), turns.GetRawText())
+    }
+
+    @Fact
+    public async func AcceptedResultsDrainBeforeTheAbortRow() Task {
+        let key = RegistryKey.Issue("abort-drain")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let _ = await Emit(core, key, "user.message", "{\"content\":\"start\"}")
+        let _ = await Emit(core, key, "assistant.turn_start", "{\"turnId\":\"0\"}")
+        let _ = await Emit(core, key, "assistant.message", "{\"messageId\":\"calls\",\"content\":\"\",\"turnId\":\"0\"," +
+            "\"toolRequests\":[{\"toolCallId\":\"done\",\"name\":\"read\",\"arguments\":{}}]}")
+        let _ = await Emit(core, key, "tool.execution_start", "{\"toolCallId\":\"done\",\"toolName\":\"read\",\"turnId\":\"0\"}")
+        var cancelled = false
+        await core.CommitAbortAsync("user_abort", () -> true, () -> { cancelled = true }, CancellationToken.None, () -> true)
+        Assert.True(cancelled)
+        let result = await Emit(core, key, "tool.execution_complete",
+            "{\"toolCallId\":\"done\",\"turnId\":\"0\",\"success\":true,\"result\":{\"content\":\"accepted\"}}")
+        using let writer = core.AdmitRun()!!
+        let _ = await writer.EmitRunEndAsync(nil, () -> "aborted",
+            EventEmission("assistant.turn_end", JsonElement.Parse("{\"turnId\":\"0\"}")), nil)
+        let report = Assert.Single(core.Read(nil, 100), record -> record.Type == "abort")
+        Assert.True(result.Ordinal < report.Ordinal)
+        let history = core.ReadPersistedConversation()
+        let body = Assert.Single(history.ChatMessages.Where(message -> message.Role == MessageRole.Tool))
+        Assert.Equal("accepted", Assert.IsType[TextContent](body.Content).Value)
+        Assert.Equal(Bytes(history), Bytes(ReplayLiveLog(core)))
     }
 
     @Theory

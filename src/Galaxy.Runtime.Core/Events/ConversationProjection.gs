@@ -51,7 +51,8 @@ internal data class ConversationProjection(
     AbortDeferredResults ImmutableList[JsonElement]? = nil,
     AbortUserAnchor CanonicalMessage? = nil,
     AbortPending bool = false,
-    AbortDropped int32 = 0
+    AbortDropped int32 = 0,
+    AbortRepairs ImmutableDictionary[string, PendingToolCall]? = nil
 ) {
     internal prop RequestRun object? { get; init; }
 
@@ -161,18 +162,18 @@ internal class ConversationReducer {
                         state.RunAgentModes.Add(origin, mode)
                     } else { state.RunAgentModes }
                     state with { TurnOutput = ConversationTurnOutput(correlation.TurnId, Object(), InteractionId: correlation.InteractionId),
-                        RunAgentModes = modes, AbortPending = false }
+                        RunAgentModes = modes, AbortPending = false, AbortRepairs = nil }
                 }
                 case "assistant.turn_end" when state.TurnOutput != nil &&
                     state.TurnOutput.TurnId == ReplayToolScope.Read(data).TurnId:
-                    state with { TurnOutput = nil, AbortPending = false }
+                    state with { TurnOutput = nil, AbortRepairs = nil }
                 case "assistant.message": Assistant(state, data, replay && !validated)
                 case "tool.execution_start": ConversationAbortRepair.Start(state, envelope)
                 case "tool.execution_complete": CompleteTool(state, data)
                 case "abort" when ProjectionField.Text(data, "reason") is ("user_initiated" or "user_abort"):
                     Abort(state)
                 case "session.run_settled" when state.AbortPending || state.AbortDropped != 0:
-                    state with { AbortPending = false, AbortDropped = 0 }
+                    state with { AbortPending = false, AbortDropped = 0, AbortRepairs = nil }
                 case "session.resume" when replay && ProjectionField.Flag(data, "sessionWasActive") != true &&
                     ProjectionField.Flag(data, "continuePendingWork") != true:
                     state with { ChatMessages = ModelConversation.RepairToolPairs(state.ChatMessages, replayPlaceholders: true).Messages }
@@ -236,6 +237,7 @@ internal class ConversationReducer {
             return state with {
                 ChatMessages = state.ChatMessages.Add(attributed),
                 AbortUserAnchor = attributed, AbortStarts = nil, AbortDeferredResults = nil, AbortDropped = 0,
+                AbortPending = false, AbortRepairs = nil,
                 LastUserInteractionId = ProjectionField.Text(data, "interactionId") ?? state.LastUserInteractionId,
                 UserBoundary = state.UserBoundary + (if ModelConversation.HasContent(message.Content) { 1 } else { 0 }),
                 OriginalUserMessages = if original { state.OriginalUserMessages.Add(entry) } else { state.OriginalUserMessages },
@@ -409,6 +411,9 @@ internal class ConversationReducer {
                     UserBoundary = state.UserBoundary + 1,
                     UserRequestedCommands = state.UserRequestedCommands.Remove(id) }
             }
+            if state.AbortPending {
+                return ConversationAbortRepair.Complete(state, data, id) ?? CountDiscardedCompletion(state)
+            }
             let callerData = ProjectionField.Member(data, "responses_caller")
             var caller ProgramCaller? = nil
             if callerData.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) {
@@ -446,11 +451,11 @@ internal class ConversationReducer {
         }
 
         private func Abort(state ConversationProjection) ConversationProjection {
-            var repaired = ConversationAbortRepair.Apply(state) with { AbortDeferredResults = nil }
+            var repaired = ConversationAbortRepair.Recover(state) with { AbortPending = false, AbortDeferredResults = nil }
             if let deferred = state.AbortDeferredResults {
                 for result in deferred { repaired = CompleteTool(repaired, result) }
             }
-            return repaired
+            return ConversationAbortRepair.Pair(repaired) with { AbortPending = true }
         }
 
         private func CountDiscardedCompletion(state ConversationProjection) ConversationProjection ->

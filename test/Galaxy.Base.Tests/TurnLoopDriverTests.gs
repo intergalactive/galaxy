@@ -87,9 +87,9 @@ public class TurnLoopDriverTests {
         }
         if abort {
             rig.Clock.Advance(TimeSpan.FromMilliseconds(112))
-            await rig.Events.CommitAbortAsync("user_abort", () -> true, _ -> {
+            await rig.Events.CommitAbortAsync("user_abort", () -> true, () -> {
                 let _ = rig.Cancellation.AbortUserWorkAsync("user_abort", true)
-            }, CancellationToken.None).WaitAsync(watchdog)
+            }, CancellationToken.None, () -> true).WaitAsync(watchdog)
             let failed = Assert.IsType[RunResult.Failed](await pending.WaitAsync(watchdog))
             Assert.IsType[FailedRun.AbortedRun](failed.Failure)
             Assert.Equal("user_abort", failed.Outcome.TerminalReason)

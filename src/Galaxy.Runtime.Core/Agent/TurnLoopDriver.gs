@@ -584,6 +584,7 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                     return FinishRetry(AttemptOutcome.NonRetryableError("internal", error.Message), current.Continuation, budget, waited)
                 }
             }
+            writer.AbortToolSurface = current.PreparedPrompt?.Surface
             let retryAllowed = budget.TryRetry(current.Config, ResponseClassification.EmptyDelaySeconds, processorRecovery: false) != nil
             let allowCredentialRefresh = current.Continuation.RetryBudgetRemaining &&
                 budget.TryRetry(current.Config, 0.0, processorRecovery: true) != nil

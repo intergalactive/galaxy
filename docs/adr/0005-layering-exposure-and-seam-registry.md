@@ -112,8 +112,12 @@ reads metadata from the evaluated product project outputs and traces the
 catalog's registration calls. Each core seam interface, including one that
 inherits the hook marker indirectly, needs a registry slot. Each concrete
 implementation must be registered for every non-wire seam it implements, or
-have a provider-and-seam allowlist entry explaining why it is omitted. The
-catalog must not pass the registry or a slot to an untraced call.
+have a provider-and-seam allowlist entry explaining why it is omitted. For
+generic seams, a closed slot covers the seam declaration, but provider
+bindings match the exact closed contract, including type arguments inherited
+from a base type. The guard follows arguments into straight-line static
+factories and preserves the provider's identity when a struct is boxed.
+The catalog must not pass the registry or a slot to an untraced call.
 Stale exceptions and duplicate registrations for a single-provider seam fail
 the guard. The existing native handler-completeness check still covers wire
 methods.

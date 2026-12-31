@@ -1848,6 +1848,7 @@ public class TurnLoopDriverTests {
         Assert.All(steering, (data JsonElement) -> {
             Assert.Equal("steering", ProjectionField.Text(data, "delivery"))
             Assert.Equal(interaction, ProjectionField.Text(data, "interactionId"))
+            Assert.Equal(data.GetProperty("content").GetString(), data.GetProperty("transformedContent").GetString())
         })
         Assert.Empty((await rig.Queue.SnapshotAsync()).InFlight)
         let history = rig.Events.ReadPersistedConversation().ChatMessages
@@ -1912,12 +1913,16 @@ public class TurnLoopDriverTests {
         Assert.Equal[string?]([]string?{"steer-turn", nil}, steering.Select(data -> ProjectionField.Text(data, "clientTurnId")))
     }
 
-    @Fact
-    public async func SteeringQueuedBeforeAnAttemptLandsInThatRequestsF1() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SteeringQueuedBeforeAnAttemptLandsInThatRequestsF1(attached bool) Task {
         using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture("claude-fixture"), steering: true,
             invokeTool: (_ TurnAttemptContext, _ TurnToolCall, _ SessionEventCore.RunWriter, _ CancellationToken) ->
                 Task.FromResult(TurnToolEffect("tool result", TurnToolResult.Success)))
-        let _ = await rig.Queue.EnqueueImmediateAsync(Steer("early steer", ",\"displayPrompt\":\"shown\""), ImmediateClass.Visible)
+        let attachments = if attached { ",\"attachments\":[{\"type\":\"file\",\"path\":\"/steering.txt\"}]" } else { "" }
+        let _ = await rig.Queue.EnqueueImmediateAsync(Steer("early steer", ",\"displayPrompt\":\"shown\"" + attachments),
+            ImmediateClass.Visible)
         let model = ScriptedModelClient(rig.Clock, []ModelScript{
             Response("tool_calls", calls: []ToolCall{ToolCall("call", FunctionInput("fixture", "{}"))}, useToolNames: true),
             Response("stop", "done")
@@ -1928,13 +1933,20 @@ public class TurnLoopDriverTests {
         Assert.IsType[RunResult.Completed](await rig.Driver.RunAsync(Work(model), run).WaitAsync(TestWatchdog.Timeout))
         let first = requests[0][requests[0].Count - 1]
         Assert.Equal(RequestSlot.F1, first.Slot)
-        Assert.Equal("early steer", (first.Content as TextContent)!!.Value)
+        let expected = if attached { "early steer\n\n\n\n<tagged_files>\n* /steering.txt\n</tagged_files>" }
+                       else { "early steer" }
+        Assert.Equal(expected, (first.Content as TextContent)!!.Value)
         let answered = requests[1].Single(message -> message.Role == MessageRole.User)
         Assert.Equal(RequestSlot.E, answered.Slot)
+        Assert.Equal(expected, (answered.Content as TextContent)!!.Value)
         Assert.Equal(MessageRole.Assistant, requests[1][requests[1].IndexOf(answered) + 1].Role)
-        let data = rig.Events.Read(nil, 100).Single(row -> row.Type == "user.message").Snapshot().Data
+        let rows = rig.Events.Read(nil, 100)
+        let data = rows.Single(row -> row.Type == "user.message").Snapshot().Data
         Assert.Equal("shown", ProjectionField.Text(data, "content"))
         Assert.Equal("early steer", ProjectionField.Text(data, "transformedContent"))
+        let replayed = ConversationReducer.Replay(rows.Select(row -> row.Snapshot()))
+        let replayedUser = Assert.Single(replayed.ChatMessages.Where(message -> message.Role == MessageRole.User))
+        Assert.Equal(expected, Assert.IsType[TextContent](replayedUser.Content).Value)
     }
 
     private func Steer(prompt string, extra string = "") ValidatedSend ->

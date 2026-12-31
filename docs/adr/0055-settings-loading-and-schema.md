@@ -104,7 +104,11 @@ lower-priority provider. An omitted setting or optional field does not
 override another layer; provider defaults fill gaps after resolution.
 The portable editor schema recognizes Unix and Windows path forms; the loader
 also checks that the path is fully qualified on the current host, including
-both a server and share for Windows UNC paths.
+both a server and share for Windows UNC paths. Windows namespace prefixes
+(`\\?\`, `\\.\`, and `\??\`) must be followed by a rooted drive path or
+`UNC\server\share`; they are not ordinary UNC servers. Exact `\\?\` and
+`\??\` prefixes require backslash separators, while normalized device forms
+such as `\\.\` and `//?/` allow either separator.
 
 Execution belongs to the telemetry slice. The exporter will invoke `path`
 directly with `args`, without a shell, at startup and then at the configured

@@ -47,6 +47,8 @@ public class ChatCompletionOptionsTests {
     @InlineData("loopback", "fixture", nil, 0.3, "temperature=0.3")
     @InlineData("loopback", "gpt-4o", nil, nil, "temperature=0;top_p=0.95;frequency_penalty=0;presence_penalty=0")
     @InlineData("gateway", "claude-haiku-4.5", nil, 0.3, "thinking_budget=1024;temperature=0.3")
+    @InlineData("gateway", "claude-haiku-4.5", "none", 0.3, "temperature=0.3")
+    @InlineData("hosted", "claude-haiku-4.5", nil, 0.3, "thinking_budget=1024;temperature=0.3")
     public func ExactlyOneBranchShapesTheChatBody(server string, model string, effort string?, temperature float64?,
                                                   expected string) {
         using let fetch = Fetch(CountingHandler())
@@ -55,6 +57,16 @@ public class ChatCompletionOptionsTests {
         let attempt = turn.PrepareAttempt(JsonElement.Parse(hello), reasoning: Reasoning(effort),
             turnOptions: Config(temperature: temperature))
         Assert.Equal(expected, Sampling(JsonElement.Parse(attempt.WireBody.Span)))
+    }
+
+    @Fact
+    public func ExplicitCanonicalZeroTemperatureWinsOverTheInheritedSetting() {
+        using let fetch = Fetch(CountingHandler())
+        using let providers = Providers("loopback")
+        using let turn = OpenTurn(fetch, providers, "fixture")
+        let request = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"temperature\":0.0}")
+        let attempt = turn.PrepareAttempt(request, turnOptions: Config(temperature: 0.3))
+        Assert.Equal("temperature=0", Sampling(JsonElement.Parse(attempt.WireBody.Span)))
     }
 
     @Theory
@@ -208,9 +220,12 @@ public class ChatCompletionOptionsTests {
     @InlineData("http://127.0.0.1:8080/v1", "http://127.0.0.1:8080/v1/")
     @InlineData("http://LocalHost:8080/v1", "http://localhost:8080/v1")
     @InlineData("  http://localhost:8080/v1 ", "http://localhost:8080/v1")
+    @InlineData("http://fixture:password@localhost:8080/v1?token=fixture", "http://localhost:8080/v1")
     public func EquivalentBaseUrlSpellingsShareTheRejectionMemo(rejected string, equivalent string) {
         let support = ChatThinkingControlSupport()
-        support.Reject(ChatThinkingControlSupport.ServerIdentity(rejected, "ollama"), ChatThinkingControl.ReasoningEffort)
+        let key = ChatThinkingControlSupport.ServerIdentity(rejected, "ollama")
+        Assert.DoesNotContain("fixture", key)
+        support.Reject(key, ChatThinkingControl.ReasoningEffort)
         Assert.Equal(ChatThinkingControl.Think,
             support.Select(ChatThinkingControlSupport.ServerIdentity(equivalent, "ollama"), "ollama"))
     }
@@ -223,6 +238,15 @@ public class ChatCompletionOptionsTests {
             ChatThinkingControl.ReasoningEffort))
         Assert.False(support.IsRejected(ChatThinkingControlSupport.ServerIdentity(local, "llama-server"),
             ChatThinkingControl.ReasoningEffort))
+    }
+
+    @Fact
+    public func PathPrefixSeparatesTheRejectionMemoOnOneHostAndPort() {
+        let support = ChatThinkingControlSupport()
+        support.Reject(ChatThinkingControlSupport.ServerIdentity("http://localhost:8080/one/v1", "ollama"),
+            ChatThinkingControl.ReasoningEffort)
+        Assert.Equal(ChatThinkingControl.ReasoningEffort,
+            support.Select(ChatThinkingControlSupport.ServerIdentity("http://localhost:8080/two/v1", "ollama"), "ollama"))
     }
 
     @Fact

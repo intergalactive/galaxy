@@ -538,6 +538,16 @@ public class SendRpcTests {
         let failed = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"Broken.\",\"level\":\"error\"}")
         let errorId = failed.GetProperty("result").GetProperty("eventId").GetString()
         Assert.Equal("session.error", Assert.Single(core.Read(nil, 100), record -> record.Id == errorId).Type)
+        let transient = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"Broken briefly.\"," +
+            "\"level\":\"error\",\"ephemeral\":true}")
+        let transientId = transient.GetProperty("result").GetProperty("eventId").GetString()
+        Assert.DoesNotContain(core.Read(nil, 100), record -> record.Id == transientId)
+        let transientError = Assert.Single(core.TailEphemeral(), record -> record.Id == transientId)
+        Assert.Equal("notification", transientError.Snapshot().Data.GetProperty("errorType").GetString())
+        let durable = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"Blocked.\"," +
+            "\"level\":\"warning\",\"type\":\"policy_blocked\",\"ephemeral\":false}")
+        let durableId = durable.GetProperty("result").GetProperty("eventId").GetString()
+        Assert.Equal("session.warning", Assert.Single(core.Read(nil, 100), record -> record.Id == durableId).Type)
         let invalid = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"x\",\"level\":\"debug\"}")
         Assert.Equal(-32602, invalid.GetProperty("error").GetProperty("code").GetInt32())
     }

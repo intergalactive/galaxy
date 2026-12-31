@@ -1,5 +1,6 @@
 package Galaxy.Architecture.Tests
 
+import Galaxy.Base.Strings
 import System
 import System.Collections.Generic
 import System.IO
@@ -7,7 +8,7 @@ import System.Linq
 import System.Text
 import System.Text.RegularExpressions
 
-// One row of the 18 §12 tag index (or of the interim supplement): its backtick items and the
+// One row of the 18 §12 tag index: its backtick items and the
 // replay marking of its Section column.
 internal data class TagIndexRow(Items IReadOnlyList[string], Tags IReadOnlyList[string], Direct bool, Indirect bool)
 
@@ -23,7 +24,8 @@ internal shared class TagIndexLint {
         RegexOptions.CultureInvariant)
     private let catalogReference Regex = Regex("^ModelVisibleTags\\s*\\.\\s*([A-Za-z_][A-Za-z0-9_]*)$", RegexOptions.CultureInvariant)
     private let identifier Regex = Regex("^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant)
-    private let tagLiteral Regex = Regex("</?(?:[A-Za-z][A-Za-z0-9_-]*(?=[\\s>/\\x01]|$)|\\x01)", RegexOptions.CultureInvariant)
+    private let tagLiteral Regex = Regex("(?<!\\(\\?)</?(?:[A-Za-z][A-Za-z0-9_-]*(?=[\\s>/\\x01]|$)|\\x01)|\\[\\[PLAN\\]\\]",
+        RegexOptions.CultureInvariant)
 
     internal func ReadIndex(markdown string) IReadOnlyList[TagIndexRow] {
         let rows = List[TagIndexRow]()
@@ -39,7 +41,7 @@ internal shared class TagIndexLint {
             }
             let items = backtick.Matches(cells[0]).Select(match -> match.Groups[1].Value).ToList()
             let tags = List[string]()
-            if tagTable {
+            if tagTable && !cells[0].Contains("(literal value, not a tag)", StringComparison.Ordinal) {
                 for item in items {
                     let name = tagName.Match(item)
                     if name.Success { tags.Add(name.Groups[1].Value) }
@@ -73,7 +75,7 @@ internal shared class TagIndexLint {
         return removed
     }
 
-    // Catalog entries the index (or the interim supplement) does not list.
+    // Catalog entries the index does not list.
     internal func Undeclared(tags IEnumerable[string], markers IEnumerable[string],
                              rows IReadOnlyList[TagIndexRow]) IReadOnlyList[string] {
         let indexTags = HashSet[string](rows.SelectMany(row -> row.Tags), StringComparer.Ordinal)
@@ -118,12 +120,54 @@ internal shared class TagIndexLint {
     internal func TagLiterals(name string, source string) IReadOnlyList[string] {
         let hits = List[string]()
         for found in Literals(source) {
+            // Spec 08 §9.2.3's shell-busy result is bracketed prose, not a <command> tag.
+            if name == "Galaxy.Runtime.Tools/ToolPhase.gs" && found.Item2 ==
+                "<command with shellId: \u0001 is already running, wait for output with read_\u0001, stop it with stop_\u0001 tool>" {
+                continue
+            }
             if tagLiteral.IsMatch(found.Item2) {
                 hits.Add("$name:${found.Item1}: tag literal \"${found.Item2.Replace(Hole, '$')}\"; use ModelVisibleTags")
             }
         }
         return hits
     }
+
+    internal func InterfaceMarkup(id string, resource StringEntry, template string,
+                                  rows IReadOnlyList[TagIndexRow]) IReadOnlyList[string] {
+        let excluded string? = switch resource.Id {
+            case "S06-003": "<tool result has no content this model can read>"
+            case "S08-012": "<error>Failed to execute `<tool>` tool with arguments: <json></error>"
+            case "S08-164": "<shell context is being reconfigured; retry the command>"
+            case "S18-013": "<an image attachment was omitted from this request because image input is unavailable for the current model>"
+            default: nil
+        }
+        // These exact forms are bracketed prose, except for S08-012's session-log-only variant.
+        if template == excluded { return Array.Empty[string]() }
+        var text = template
+        for binding in resource.Bindings {
+            text = text.Replace("<${binding.Spelling}>", "", StringComparison.Ordinal)
+        }
+        return PromptMarkup(id, text, rows, interfaceId: id)
+    }
+
+    internal func PromptMarkup(name string, text string, rows IReadOnlyList[TagIndexRow],
+                               interfaceId string? = nil) IReadOnlyList[string] {
+        let hits = List[string]()
+        for token in tagLiteral.Matches(text) {
+            let tag = tagName.Match(token.Value)
+            if tag.Success && rows.Any(row -> row.Tags.Contains(tag.Groups[1].Value)) { continue }
+            let end = token.Index + token.Length
+            let literal = token.Value + (if tag.Success && end < text.Length && text[end] == '>' { ">" } else { "" })
+            if rows.Any(row -> row.Items.Contains(literal)) || WebFetchTagAwaitingIndex(interfaceId, literal) { continue }
+            hits.Add("$name: '${token.Value}' is not in the 18 §12 index")
+        }
+        return hits
+    }
+
+    // intergalactive/galaxy#804: keep the specified outputs pending a ruling on 18 §12.
+    private func WebFetchTagAwaitingIndex(id string?, token string) bool ->
+        (id == "S08-064" && (token is "<note>" or "</note>")) ||
+        (id == "S08-065" && (token is "<error>" or "</error>"))
 
     // Disagreements between the catalog's const fields and Tags ∪ Markers: a const that neither
     // list carries escapes the index check, and a list entry without a const has no single source.

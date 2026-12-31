@@ -2,7 +2,7 @@
   "id": "replay-002",
   "title": "p03-a: offline streamed turn, model list, log and shutdown",
   "tier": "runtime",
-  "covers": ["16 §12.5.2", "16 §12.6", "04a-U021"],
+  "covers": ["02-U035", "03-U041", "04a-U021", "16 §12.5.2", "16 §12.6", "18-U087"],
   "tags": ["p03-a"],
   "recording": "a0-anthropic.galaxy-replay.yaml",
   "eventGolden": {

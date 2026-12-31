@@ -1,5 +1,6 @@
 package Galaxy.Architecture.Tests
 
+import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Replay
 import Galaxy.Testing.Common
@@ -15,7 +16,6 @@ import Xunit
 // The tag-index lint (18 §1.4, §12; 19 §2). The index copies live under TagIndex/.
 public class TagIndexLintTests {
     private let index string = TagIndexLintTests.Read("tag-index.md")
-    private let supplement string = TagIndexLintTests.Read("index-supplement.md")
     private let replayTable string = TagIndexLintTests.Read("replay-normalizations.md")
 
     @Fact
@@ -25,28 +25,58 @@ public class TagIndexLintTests {
         Assert.True(rows.Count > 50, "The 18 §12 index copy parsed to only ${rows.Count} rows.")
         let missing = TagIndexLint.Undeclared(ModelVisibleTags.Tags, ModelVisibleTags.Markers, rows)
         Assert.True(missing.Count == 0, string.Join("\n", missing))
-        Assert.DoesNotContain(TagIndexLint.ReadIndex(supplement), row -> row.Direct || row.Indirect)
     }
 
     @Fact
     @Trait("Scenario", "p03-a")
     public func ModelVisibleCodeBuildsTagsOnlyFromTheCatalog() {
-        let root = Path.Combine(RepoPaths.FindRepoRoot(), "src", "Galaxy.Runtime.Core")
+        let root = Path.Combine(RepoPaths.FindRepoRoot(), "src")
         let hits = List[string]()
-        var scanned = 0
-        for folder in []string{"Agent", "Prompts", "PromptPreparation", "Events"} {
-            for file in Directory.EnumerateFiles(Path.Combine(root, folder), "*.gs", SearchOption.AllDirectories)
-                .Order(StringComparer.Ordinal) {
-                if Path.GetFileName(file) == "ModelVisibleTags.gs" { continue }
-                scanned++
-                let name = Path.GetRelativePath(root, file).Replace('\\', '/')
-                let source = File.ReadAllText(file)
-                hits.AddRange(TagIndexLint.TagLiterals(name, source))
-                hits.AddRange(TagIndexLint.TagArguments(name, source, TagConsts()))
+        let consts = TagConsts()
+        for (name, source) in AssemblySources(root) {
+            hits.AddRange(TagIndexLint.TagLiterals(name, source))
+            hits.AddRange(TagIndexLint.TagArguments(name, source, consts))
+        }
+        let rows = Rows(index)
+        let promptFile = "Galaxy.Base.Strings/PromptStrings.gs"
+        for literal in TagIndexLint.Literals(File.ReadAllText(Path.Combine(root, promptFile))) {
+            hits.AddRange(TagIndexLint.PromptMarkup("$promptFile:${literal.Item1}", literal.Item2, rows))
+        }
+        for key in PromptStrings.Keys() {
+            hits.AddRange(TagIndexLint.PromptMarkup("PromptStrings/$key", PromptStrings.Get(key), rows))
+        }
+        let modelVisible = ModelVisibleInterfaceIds()
+        for entry in InterfaceStrings.Entries.Where(item -> modelVisible.Contains(item.Id)) {
+            let resource = InterfaceStrings.Resolve(entry.Id)
+            if entry.AliasLine > 0 {
+                let line = resource.Texts.Single().Split('\n')[entry.AliasLine - 1]
+                hits.AddRange(TagIndexLint.InterfaceMarkup(entry.Id, resource, line, rows))
+            } else {
+                for template in resource.Texts {
+                    hits.AddRange(TagIndexLint.InterfaceMarkup(entry.Id, resource, template, rows))
+                }
             }
         }
-        Assert.True(scanned > 20, "Only $scanned model-visible source files were scanned.")
         Assert.True(hits.Count == 0, string.Join("\n", hits))
+    }
+
+    private func AssemblySources(root string) IEnumerable[(string, string)] {
+        let sources = List[(string, string)]()
+        for project in []string{"Galaxy.Runtime.Core", "Galaxy.Runtime.Tools", "Galaxy.Runtime"} {
+            for file in Directory.EnumerateFiles(Path.Combine(root, project), "*.gs", SearchOption.AllDirectories)
+                .Order(StringComparer.Ordinal) {
+                let name = Path.GetRelativePath(root, file).Replace('\\', '/')
+                let parts = name.Split('/')
+                if parts.Contains("bin") || parts.Contains("obj") ||
+                    name == "Galaxy.Runtime.Core/Prompts/ModelVisibleTags.gs" { continue }
+                if project == "Galaxy.Runtime.Core" && parts.Length > 2 &&
+                    (parts[1] is "Hosting" or "HostEvents" or "Logging" or "Network") { continue }
+                sources.Add((name, File.ReadAllText(file)))
+            }
+        }
+        let sharedFile = "Shared/OfferedToolRoutes.gs"
+        sources.Add((sharedFile, File.ReadAllText(Path.Combine(root, sharedFile))))
+        return sources
     }
 
     @Fact
@@ -107,6 +137,28 @@ public class TagIndexLintTests {
         Assert.Contains("<imaginary_notice>", missing)
         let marker = Assert.Single(TagIndexLint.Undeclared(ModelVisibleTags.Tags, []string{"Imaginary:"}, Rows(index)))
         Assert.Contains("Imaginary:", marker)
+    }
+
+    @Fact
+    public func PromptCatalogCannotDeclareUnindexedMarkup() {
+        let rows = Rows(index)
+        Assert.Empty(TagIndexLint.PromptMarkup("example", "<model id=\"x\" /> <unknown> [[PLAN]]", rows))
+        let hits = TagIndexLint.PromptMarkup("example", "<model id=\"x\" /><imaginary_notice />", rows)
+        Assert.Contains("<imaginary_notice", Assert.Single(hits))
+    }
+
+    @Fact
+    public func WebFetchExceptionsDoNotAllowOtherCatalogMarkup() {
+        let rows = Rows(index)
+        let visible = ModelVisibleInterfaceIds()
+        let note = InterfaceStrings.Resolve("S08-064")
+        let error = InterfaceStrings.Resolve("S08-065")
+        Assert.Contains(note.Id, visible)
+        Assert.Contains(error.Id, visible)
+        Assert.Empty(TagIndexLint.InterfaceMarkup(note.Id, note, note.Text, rows))
+        Assert.Empty(TagIndexLint.InterfaceMarkup(error.Id, error, error.Text, rows))
+        let hits = TagIndexLint.InterfaceMarkup(note.Id, note, note.Text + "<error>", rows)
+        Assert.Contains("<error", Assert.Single(hits))
     }
 
     @Fact
@@ -200,8 +252,7 @@ public class TagIndexLintTests {
             StringComparer.Ordinal)
     }
 
-    private func Rows(markdown string) IReadOnlyList[TagIndexRow] ->
-        TagIndexLint.ReadIndex(markdown).Concat(TagIndexLint.ReadIndex(supplement)).ToList()
+    private func Rows(markdown string) IReadOnlyList[TagIndexRow] -> TagIndexLint.ReadIndex(markdown)
 
     private func NormalizedUserText(content string) string {
         let request = JsonObject()
@@ -214,6 +265,11 @@ public class TagIndexLintTests {
     }
 
     shared {
+        private func ModelVisibleInterfaceIds() IReadOnlySet[string] ->
+            HashSet[string](Read("model-visible-interface-strings.txt").Split('\n')
+                .Where(line -> !line.StartsWith("#", StringComparison.Ordinal))
+                .SelectMany(line -> line.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)), StringComparer.Ordinal)
+
         private func Read(name string) string ->
             File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Architecture.Tests", "TagIndex", name))
     }

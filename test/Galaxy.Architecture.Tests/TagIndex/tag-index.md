@@ -1,6 +1,5 @@
-<!-- Test data for the tag-index lint: the 18 §12 tag and marker tables, copied verbatim.
-     One Markers row is omitted: the commit-trailer keys of <git_commit_trailer> (§10.1), which
-     have no runtime emitter yet. Update this copy whenever 18 §12 changes. -->
+<!-- Test data for the tag-index lint: both 18 §12 tables, copied verbatim.
+     Update this copy whenever 18 §12 changes. -->
 
 ## 12. Tag index
 
@@ -15,6 +14,9 @@ Section column with those rules, including the leading `[[PLAN]]` marker. A row 
 | `<system_reminder>` | Reminder slot (the plan reminder arrives already wrapped); sandbox guidance; deferred-tool hint and its retirement; budget wrap-up notice; agent-backend runtime blocks and injected `developer` parts | Per block | §5.1, §5.3.9, §5.6, §5.8, §5.14, §11.2 (replay) |
 | `<current_datetime>` | Template slot 2 | Every primary message | §5.3.2 (replay) |
 | `<reminder>` | User message | Replay input only; no runtime producer required | 19 §2 (replay: stripped) |
+| `<model>` | Inside `<model_information>` | Self-closing model identity when `modelId` is set | 07 §4.3.1 |
+| `<code_change_instructions>` | System prompt | Code-change instruction section when included | 07 §4.4.1 |
+| `<unknown>` (literal value, not a tag) | User shell output `Command:` line | No command was stashed | §4.12 |
 | `<ide_selection>` | Template slot 1; steering and batch messages | `selection` attachment | §5.3.1 |
 | `<working_directory_changed>` | Template slot 3 | cwd changed | §5.3.3 |
 | `<additional_directories_changed>` | Template slot 3 | grants changed | §5.3.4 |
@@ -98,4 +100,5 @@ Section column with those rules, including the leading `[[PLAN]]` marker. A row 
 | `[Message from <agent id>]` | `user` message of the receiving session | message from another agent | §7.6 |
 | `ARGUMENTS:` | `<skill-context>` | arguments given but no placeholder used them | §8.2 |
 | `... <n> messages omitted ...`, `...<truncated>...` | Compaction summary message, original instructions | messages skipped; a message cut | §9.2 |
+| `Co-authored-by:`, `Galaxy-Session:` (trailer keys) | `<git_commit_trailer>` | session option `coauthor` set | §10.1 |
 | `[image omitted]` | Agent-backend conversation checkpoint | an image in the history | §11.3 |

@@ -51,11 +51,7 @@ internal shared class AtomicFileRead {
 
     internal func Capture(path string, maxBytes int32? = nil) AtomicFileBaseline? {
         if !OperatingSystem.IsWindows() { return UnixAtomicFile.CaptureBaseline(path, maxBytes) }
-        let stream = Open(path)
-        if stream == nil { return nil }
-        using let input = stream
-        let identity = WindowsAtomicFile.Identity(input.SafeFileHandle, path)
-        return AtomicFileBaseline(ReadBytes(input, maxBytes), identity)
+        return WindowsAtomicFile.CaptureBaseline(path, maxBytes)
     }
 
     internal func ReadBytes(input FileStream, maxBytes int32? = nil) ReadOnlyMemory[uint8] {
@@ -73,13 +69,5 @@ internal shared class AtomicFileRead {
         using let bytes = MemoryStream()
         input.CopyTo(bytes)
         return ReadOnlyMemory[uint8](bytes.ToArray())
-    }
-
-    private func Open(path string) FileStream? {
-        try {
-            return FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)
-        } catch (FileNotFoundException) {
-            return nil
-        }
     }
 }

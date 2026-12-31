@@ -96,11 +96,21 @@ replace the target without changing the token. On publication, the cache
 records the identity of the staged file that became the destination rather
 than reopening the path after commit.
 
+## Update — Windows fresh reads (2026-12-31)
+
+Windows inspects the resolved file through a metadata handle, then opens a
+data handle with `FILE_FLAG_OPEN_REPARSE_POINT`. Before reading any bytes,
+it rejects a reparse point or directory and checks that the data handle's
+volume and file ID match the metadata handle. A reparse point, identity
+mismatch, or disappearance between opens fails with the same changed-target
+`IOException` as the write guard, rather than returning bytes or reporting
+an absent file. This hardens the read within the existing
+[ADR-0032 threat model](0032-shared-atomic-file-writer.md#threat-model);
+hostile same-user namespace changes remain out of scope.
+
 ## Open items
 
-- Windows 8.3 aliases and
-  binding Windows fresh reads to the inspected entry without following a
-  substituted reparse point are tracked in [#148](https://github.com/intergalactive/galaxy/issues/148).
+- Windows 8.3 aliases are tracked in [#148](https://github.com/intergalactive/galaxy/issues/148).
 - Socket ownership and temporary-directory fallback belong with the listener.
 
 ## Alternatives considered

@@ -759,20 +759,44 @@ internal shared class WindowsAtomicFile {
         }
     }
 
-    private func OpenFile(path string, readDacl bool) SafeFileHandle? {
+    internal func CaptureBaseline(path string, maxBytes int32?) AtomicFileBaseline? {
+        using let resolved = OpenFile(path, false)
+        if resolved == nil { return nil }
+        let expected = Identity(resolved, path)
+        using let handle = OpenVerifiedRead(path, expected)
+        using let stream = FileStream(handle, FileAccess.Read)
+        return AtomicFileBaseline(AtomicFileRead.ReadBytes(stream, maxBytes), expected)
+    }
+
+    internal func OpenVerifiedRead(path string, expected (int64, int64, int64)) SafeFileHandle {
+        let handle = OpenFile(path, false, readData: true)
+        if handle == nil { throw AtomicFileWriter.DestinationChanged(path) }
+        try {
+            if Identity(handle, path) != expected { throw AtomicFileWriter.DestinationChanged(path) }
+            return handle
+        } catch (Exception) {
+            handle.Dispose()
+            rethrow
+        }
+    }
+
+    private func OpenFile(path string, readDacl bool, readData bool = false) SafeFileHandle? {
         let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {
-            let access = 0x80u | (if readDacl { 0x20000u } else { 0u })
-            let handle = CreateFile(name, access, 7, IntPtr.Zero, 3,
-                                    OpenReparsePoint | DirectoryFlags, IntPtr.Zero)
+            let access = 0x80u | (if readDacl { 0x20000u } else { 0u }) |
+                (if readData { 0x80000000u } else { 0u }) // GENERIC_READ
+            // Data opens use anonymous SECURITY_SQOS_PRESENT and must not request backup semantics.
+            let flags = OpenReparsePoint | (if readData { 0x00100000u } else { DirectoryFlags })
+            let handle = CreateFile(name, access, 7, IntPtr.Zero, 3, flags, IntPtr.Zero)
             if handle.IsInvalid {
                 let error = Marshal.GetLastPInvokeError()
                 handle.Dispose()
                 if error == 2 || error == 3 { return nil }
-                throw Win32Failure("Cannot inspect the atomic write entry", path, error)
+                throw Win32Failure("Cannot open the atomic file entry", path, error)
             }
             try {
-                if (Attributes(handle, path) & 0x410) != 0 { throw AtomicFileWriter.DestinationChanged(path) }
+                let invalid = int32(FileAttributes.ReparsePoint | FileAttributes.Directory)
+                if (Attributes(handle, path) & invalid) != 0 { throw AtomicFileWriter.DestinationChanged(path) }
                 return handle
             } catch (Exception) {
                 handle.Dispose()

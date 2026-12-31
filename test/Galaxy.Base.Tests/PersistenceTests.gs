@@ -228,6 +228,22 @@ public class PersistenceTests {
         Assert.Equal(newer, File.ReadAllText(path))
     }
 
+    @WindowsAtomicFact
+    public func WindowsVerifiedReadRejectsReparsePointsAndDifferentFiles() {
+        using let dir = TestTempDirectory()
+        let target = dir.ChildPath("settings.json")
+        let other = dir.ChildPath("other.json")
+        File.WriteAllText(target, "{}")
+        File.WriteAllText(other, "{\"other\":true}")
+        let identity = AtomicFileRead.Capture(target)!!.Identity
+        let changed = Assert.Throws[IOException](() -> { using let handle = WindowsAtomicFile.OpenVerifiedRead(other, identity) })
+        Assert.Equal(AtomicFileWriter.DestinationChanged(other).Message, changed.Message)
+
+        let link = dir.ChildPath("link.json")
+        WindowsAtomicTestPaths.CreateSymlinkOrSkip(link, "settings.json")
+        let _ = Assert.Throws[IOException](() -> { using let handle = WindowsAtomicFile.OpenVerifiedRead(link, identity) })
+    }
+
     @OsFact(TestOs.Windows, "Windows enforces read sharing modes.")
     public async func SharingViolationRetriesOnInjectedClock() Task {
         using let dir = TestTempDirectory()

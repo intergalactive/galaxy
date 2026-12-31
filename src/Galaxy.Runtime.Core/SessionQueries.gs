@@ -19,7 +19,8 @@ internal shared class SessionQueries {
             "session.getLastId" or "session.getMessages"
 
     internal func RequiresCommittedSession(method string) bool ->
-        method is "session.metadata.isProcessing" or "session.metadata.snapshot" or "session.metadata.activity"
+        method is "session.metadata.isProcessing" or "session.metadata.snapshot" or "session.metadata.activity" or
+                  SessionOptionsRpc.UpdateMethod or SessionOptionsRpc.SetDirectoryMethod or SessionOptionsRpc.GetDirectoryMethod
 
     internal func Register(registry NativeHandlerRegistry) {
         for method in []string{"session.setForeground", "session.list", "session.getMetadata", "session.getLastId", "session.getMessages"} {

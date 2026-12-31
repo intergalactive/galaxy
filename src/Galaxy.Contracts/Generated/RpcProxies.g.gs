@@ -185,10 +185,25 @@ public class SessionRpcProxy {
     }
 
     @Experimental("GALAXY0001")
+    public func MetadataGetWorkingDirectoryContextAsync(parameters SessionMetadataGetWorkingDirectoryContextParams, token CancellationToken) Task[WorkingDirectoryContext] {
+        let bound = SessionMetadataGetWorkingDirectoryContextParams{SessionId: sessionId}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionMetadataGetWorkingDirectoryContextParams)
+        return ContractWire.RequestAsync(transport, "session.metadata.getWorkingDirectoryContext", payload, RpcJsonContext.Default.WorkingDirectoryContext, token)
+    }
+
+    @Experimental("GALAXY0001")
     public func MetadataIsProcessingAsync(parameters SessionMetadataIsProcessingParams, token CancellationToken) Task[SessionMetadataIsProcessingResult] {
         let bound = SessionMetadataIsProcessingParams{SessionId: sessionId}
         let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionMetadataIsProcessingParams)
         return ContractWire.RequestAsync(transport, "session.metadata.isProcessing", payload, RpcJsonContext.Default.SessionMetadataIsProcessingResult, token)
+    }
+
+    /// Runtime access: noExtension: true.
+    @Experimental("GALAXY0001")
+    public func MetadataSetWorkingDirectoryAsync(parameters SessionMetadataSetWorkingDirectoryParams, token CancellationToken) Task[SessionMetadataSetWorkingDirectoryResult] {
+        let bound = SessionMetadataSetWorkingDirectoryParams{SessionId: sessionId, WorkingDirectory: parameters.WorkingDirectory}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionMetadataSetWorkingDirectoryParams)
+        return ContractWire.RequestAsync(transport, "session.metadata.setWorkingDirectory", payload, RpcJsonContext.Default.SessionMetadataSetWorkingDirectoryResult, token)
     }
 
     @Experimental("GALAXY0001")
@@ -210,6 +225,14 @@ public class SessionRpcProxy {
         let bound = SessionModelListParams{SessionId: sessionId, SkipCache: parameters.SkipCache}
         let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionModelListParams)
         return ContractWire.RequestAsync(transport, "session.model.list", payload, RpcJsonContext.Default.SessionModelListResult, token)
+    }
+
+    /// Runtime access: noExtension: true.
+    @Experimental("GALAXY0001")
+    public func OptionsUpdateAsync(parameters SessionOptionsUpdateParams, token CancellationToken) Task[SessionOptionsUpdateResult] {
+        let bound = SessionOptionsUpdateParams{SessionId: sessionId, Model: parameters.Model, ReasoningEffort: parameters.ReasoningEffort, ReasoningSummary: parameters.ReasoningSummary, Verbosity: parameters.Verbosity, ContextTier: parameters.ContextTier, ModelCapabilities: parameters.ModelCapabilities, WorkingDirectory: parameters.WorkingDirectory, AdditionalDirectories: parameters.AdditionalDirectories, AvailableTools: parameters.AvailableTools, ExcludedTools: parameters.ExcludedTools, RequestedTools: parameters.RequestedTools, Tools: parameters.Tools, IncludedBuiltinAgents: parameters.IncludedBuiltinAgents, ExcludedBuiltinAgents: parameters.ExcludedBuiltinAgents, ShellInitProfile: parameters.ShellInitProfile, ShellProcessFlags: parameters.ShellProcessFlags, ShellToolProcessFlags: parameters.ShellToolProcessFlags, LogInteractiveShells: parameters.LogInteractiveShells, SecretEnvVarNames: parameters.SecretEnvVarNames, SkipCustomInstructions: parameters.SkipCustomInstructions, Coauthor: parameters.Coauthor, ManageScheduleEnabled: parameters.ManageScheduleEnabled, EnableCitations: parameters.EnableCitations, MaxInlineBinaryBytes: parameters.MaxInlineBinaryBytes, SessionCapabilities: parameters.SessionCapabilities, McpServers: parameters.McpServers, McpServersMergeMode: parameters.McpServersMergeMode}
+        let payload = JsonSerializer.SerializeToElement(bound, RpcJsonContext.Default.SessionOptionsUpdateParams)
+        return ContractWire.RequestAsync(transport, "session.options.update", payload, RpcJsonContext.Default.SessionOptionsUpdateResult, token)
     }
 
     public func PermissionsHandlePendingPermissionRequestAsync(parameters SessionPermissionsHandlePendingPermissionRequestParams, token CancellationToken) Task[SessionPermissionsHandlePendingPermissionRequestResult] {

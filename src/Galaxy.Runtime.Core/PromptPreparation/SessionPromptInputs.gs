@@ -126,7 +126,11 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         assembler["currentWorkingDirectory"] = JsonValue.Create(session.WorkingDirectory.Cwd ?? "")
         assembler["osType"] = JsonValue.Create(if windows { "windows" } else if OperatingSystem.IsMacOS() { "macos" } else { "linux" })
         assembler["isWindows"] = JsonValue.Create(windows)
-        assembler["additionalDirectories"] = Strings(owner.Engine.PromptAdditionalDirectories)
+        let directories = session.Settings.LiveOption("additionalDirectories")
+        assembler["additionalDirectories"] = if directories.ValueKind == JsonValueKind.Array { Node(directories) }
+            else { Strings(owner.Engine.PromptAdditionalDirectories) }
+        let coauthor = session.Settings.LiveOption("coauthor")
+        if coauthor.ValueKind == JsonValueKind.Object { assembler["coauthor"] = Node(coauthor) }
         assembler["modelId"] = JsonValue.Create(effective?.SelectionId)
         assembler["modelPolicyId"] = JsonValue.Create(effective?.BehaviorId)
         assembler["modelDisplayName"] = JsonValue.Create(model?.Entry.Name)
@@ -217,7 +221,10 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
         let userModel = if runStart != nil { runStart.UserModel } else if let key = effective?.Provider {
             let route = ProviderPlanning.Route(owner.Providers.Resolve(key).Configuration.Binding)
             let mimeTypes = model?.Entry.Capabilities?.Limits?.Vision?.SupportedMediaTypes ?? default(ImmutableArray[string])
-            UserMessageModel(route, mimeTypes, model?.Entry.Capabilities?.Supports?.Vision)
+            let vision = ReasoningPolicy.Capability(session.Settings.LiveOption("modelCapabilities"), "vision")
+            UserMessageModel(route, mimeTypes, if vision.ValueKind is JsonValueKind.True or JsonValueKind.False {
+                vision.GetBoolean()
+            } else { model?.Entry.Capabilities?.Supports?.Vision })
         } else { nil }
         return PromptCapture(JsonElement.Parse(buffer.WrittenSpan,
             JsonDocumentOptions{MaxDepth: PreparedPromptCache.MaxDocumentDepth}), effective, buildTools, userModel,

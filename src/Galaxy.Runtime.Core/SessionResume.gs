@@ -118,6 +118,7 @@ internal shared class SessionResume {
             if let pause = dispatch?.BeforeResumeReply { await pause(token).ConfigureAwait(false) }
             lock engine.SessionGate { reference = connection.ReserveResumeOwnerLocked(target) }
             using let writer = await route.StateLock.AcquireWriteAsync("configure warm resume", token).ConfigureAwait(false)
+            let liveOptions = SessionOptionsPatch.Read(plan.Options).Plan(route.Settings.LiveOptions).Values
             if reply != nil {
                 await route.Events.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5), engine.Clock, token).ConfigureAwait(false)
                 await session.EventDelivery.DrainForResumeAsync(token).ConfigureAwait(false)
@@ -145,6 +146,7 @@ internal shared class SessionResume {
                     dispatch!!.ResumeReplyAccepted = true
                 }
                 route.Tools.Configuration = tools
+                route.Settings.LiveOptions = liveOptions
                 route.Services.ConfigureShells(plan.Shells)
                 route.Services.SetShellNotifications(prompt.Features.Capabilities.Contains("system-notifications"))
                 if plan.External.Wire.ValueKind != JsonValueKind.Undefined {

@@ -130,6 +130,13 @@ public class GitRunnerTests {
             await SamePathAsync(local, linked, linkedFacts.Root, token)
             await SamePathAsync(local, main, linkedFacts.MainRoot, token)
             Assert.Same(linkedFacts, await runner.ProbeRepositoryAsync(subdirectory, token))
+            (await runner.RunAsync(main, "config", token,
+                []string{"--local", "remote.origin.url", "git@github.com:example/fixture.git"}, environment: env)).EnsureSuccess()
+            let context = await WorkingDirectoryGit.ProbeAsync(runner, subdirectory, token)
+            await SamePathAsync(local, linked, context.GitRoot!!, token)
+            Assert.Equal("example/fixture", context.Repository)
+            Assert.Equal("github", context.HostType)
+            Assert.Equal("linked", context.Branch)
         } finally { await router.CloseAsync().WaitAsync(TestWatchdog.Timeout) }
     }
 

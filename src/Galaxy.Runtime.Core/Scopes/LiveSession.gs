@@ -76,6 +76,22 @@ internal sealed class SessionSettingsState(settings SettingsSnapshot, repository
     internal var SkipCustomInstructions bool = true
     internal var SkipEmbeddingRetrieval bool = true
     internal var InfiniteSessions bool = true
+    private var liveOptions ImmutableDictionary[string, JsonElement] = SessionOptionsPatch.Empty
+    internal prop LiveOptions ImmutableDictionary[string, JsonElement] {
+        get -> Volatile.Read(in liveOptions)
+        set -> Volatile.Write(ref liveOptions, value)
+    }
+
+    internal func LiveOption(name string) JsonElement ->
+        if LiveOptions.TryGetValue(name, out let value) { value } else { default(JsonElement) }
+
+    internal func InlineBinaryLimit() int32? {
+        let value = LiveOption("maxInlineBinaryBytes")
+        return if value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let bytes) && bytes >= 0 { bytes }
+               else { nil }
+    }
+    internal var ToolCeiling SessionToolPolicy?
+    internal var OptionEffectsForTest Action[SessionOptionEffects]?
 }
 
 internal data class SessionBuiltinTools(Definitions JsonElement, OfflineRemoved ImmutableArray[string])
@@ -270,25 +286,46 @@ internal interface INativeDocumentWorkspacePolicy {
 }
 
 internal sealed class SessionWorkingDirectoryState(cwd string?) {
-    private var currentDirectory string? = cwd
-    internal prop Cwd string? {
-        get -> Volatile.Read(in currentDirectory)
-        set -> Volatile.Write(ref currentDirectory, value)
-    }
+    private var context SessionDirectoryContext = SessionDirectoryContext(cwd ?? Directory.GetCurrentDirectory())
+    internal prop Cwd string? -> Context.Cwd
+    internal prop Context SessionDirectoryContext -> Volatile.Read(in context)
+    // Both writes are serialized by the session state writer, including event sequencing.
+    internal prop PersistVersion int64 { get; private set; }
+    internal var RefreshForTest Func[string, CancellationToken, Task[SessionDirectoryContext]]?
     internal var Trusted bool
     internal let Workspace SetOnce[IResolvedSessionWorkspace] = SetOnce[IResolvedSessionWorkspace]()
+
+    internal func Transition(directory string) int64 {
+        PersistVersion = checked(PersistVersion + 1)
+        Trusted = false
+        Volatile.Write(ref context, SessionDirectoryContext(directory, Pending: true))
+        return PersistVersion
+    }
+
+    internal func Settle(version int64, refreshed SessionDirectoryContext) bool {
+        if version != PersistVersion { return false }
+        Volatile.Write(ref context, refreshed)
+        return true
+    }
+
+    internal func TargetForPath(execution ExecutionRouter, path string) BoundExecutionTarget {
+        let target = if Workspace.TryGet(out let workspace) { workspace.TargetForPath(path) } else { nil }
+        return execution.Bind(ExecutionPlacement.Workspace, target)
+    }
 
     internal func ReadListing() (LocalSessionListingContext?, SessionListingWorkspace?) {
         guard let directory = Cwd else { return (nil, nil) }
         if Workspace.TryGet(out let workspace) {
             if let listing = workspace as IWorkspaceListingMetadata { return listing.ReadListing(directory) }
         }
-        return (LocalSessionListingContext{Cwd: directory}, nil)
+        let current = Context
+        return (LocalSessionListingContext{Cwd: current.Cwd, GitRoot: current.GitRoot,
+            Repository: current.Repository, Branch: current.Branch, HostType: current.HostType,
+            RepositoryHost: current.RepositoryHost}, nil)
     }
 
     internal func FilesForPath(execution ExecutionRouter, path string) IWorkspaceFiles {
-        let target = if Workspace.TryGet(out let workspace) { workspace.TargetForPath(path) } else { nil }
-        return execution.Bind(ExecutionPlacement.Workspace, target).Files()
+        return TargetForPath(execution, path).Files()
     }
 
     internal func AuthorizeDocumentAsync(execution ExecutionRouter, path string, token CancellationToken) ValueTask[NativeDocumentAccess] {
@@ -556,7 +593,8 @@ internal sealed class LiveSession : IDisposable {
             TurnLoopDriver(Conversation, session.TurnCancellation, engine.Clock,
                 flags: session.FeatureFlags, activity: activity,
                 userMessages: UserMessagePreparation(engine.Clock, documentStage: NativeDocumentStage(
-                    (path string, token CancellationToken) -> WorkingDirectory.AuthorizeDocumentAsync(engine.Execution, path, token))),
+                    (path string, token CancellationToken) -> WorkingDirectory.AuthorizeDocumentAsync(engine.Execution, path, token),
+                    readInlineLimit: Settings.InlineBinaryLimit)),
                 prepareDispatch: (context TurnAttemptContext, result ModelAttemptResult, writer SessionEventCore.RunWriter,
                                  agentId string?, token CancellationToken) ->
                    ExternalToolDispatch.SettleAtCallStartAsync(this, context, result, writer, agentId, token),
@@ -564,6 +602,7 @@ internal sealed class LiveSession : IDisposable {
                 clearPending: () -> queue.ClearForStopAsync(int64.MaxValue, CancellationToken.None),
                 readModel: () -> session.ModelSelection.Identity, finalHistory: PromptInputs.FinalHistory,
                 readEffort: () -> Model.InitialSelection?.ReasoningEffort,
+                readSummary: () -> Model.InitialSelection?.ReasoningSummary,
                 capturePromptAsync: PromptInputs.CaptureAsync,
                 toolPhase: toolPhase,
                 invokeTool: (context TurnAttemptContext, call TurnToolCall, writer SessionEventCore.RunWriter,

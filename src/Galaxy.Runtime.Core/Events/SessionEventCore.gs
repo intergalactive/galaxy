@@ -558,6 +558,19 @@ internal class SessionEventCore : IDisposable {
         }
     }
 
+    // The caller holds both the request lease and the state writer.
+    internal func CommitUnderWriter(emission EventEmission, token CancellationToken) {
+        RejectListenerReentry()
+        RejectRootStart(emission)
+        if !writeLock.IsWriteLockHeldByCurrentFlow { throw InvalidOperationException("Session write lock required.") }
+        if !Volatile.Read(in streaming) && CreateEventGate.IsStreamingOnly(emission.Type) { return }
+        var reservation PublicationTicket? = nil
+        try {
+            let (_, batch) = RecordUnderWrite(emission, nil, token, ref reservation)
+            reservation?.Release(batch)
+        } finally { reservation?.Dispose() }
+    }
+
     internal async func CommitAbortAsync(reason string, claim Func[bool], cancel Action[RecordedSessionEvent],
                                          token CancellationToken) Task {
         RejectListenerReentry()

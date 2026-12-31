@@ -221,9 +221,12 @@ internal sealed class ShellResolver {
         internal prop PrewarmBound TimeSpan -> TimeSpan.FromSeconds(5)
 
         // The first pwsh on PATH. Windows PowerShell and other shells are never candidates.
-        internal func FindPowerShell(environment ImmutableArray[KeyValuePair[string, string]]) string? {
+        internal func FindPowerShell(environment ImmutableArray[KeyValuePair[string, string]]) string? ->
+            FindOnPath(environment, "pwsh")
+
+        internal func FindOnPath(environment ImmutableArray[KeyValuePair[string, string]], executable string) string? {
             let windows = OperatingSystem.IsWindows()
-            let name = if windows { "pwsh.exe" } else { "pwsh" }
+            let name = if windows { executable + ".exe" } else { executable }
             let comparison = if windows { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }
             for entry in environment {
                 if !string.Equals(entry.Key, "PATH", comparison) { continue }

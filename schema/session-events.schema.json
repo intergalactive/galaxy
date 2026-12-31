@@ -3,6 +3,21 @@
   "title": "Galaxy session events",
   "description": "Shared session event envelopes and known conversation, lifecycle and diagnostic payloads.",
   "events": {
+    "session.context_changed": {
+      "stability": "experimental",
+      "description": "A live working directory change, pending or settled.",
+      "type": "object",
+      "required": ["cwd"],
+      "properties": {
+        "cwd": { "type": "string" },
+        "gitRoot": { "type": "string" },
+        "repository": { "type": "string" },
+        "hostType": { "type": "string", "enum": ["github", "ado"] },
+        "repositoryHost": { "type": "string" },
+        "branch": { "type": "string" },
+        "pendingGitContext": { "type": "boolean" }
+      }
+    },
     "session.binary_asset": {
       "visibility": "internal",
       "type": "object",

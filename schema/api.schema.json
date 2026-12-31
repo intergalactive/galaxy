@@ -623,7 +623,82 @@
       "params": { "$ref": "#/$defs/SendRpcRequest" },
       "result": { "$ref": "#/$defs/SendAndWaitResult" }
     },
+    "options": {
+      "update": {
+        "rpcMethod": "session.options.update",
+        "description": "Patch live session options without changing saved preferences.",
+        "stability": "experimental",
+        "feature": "session.options",
+        "access": { "noExtension": true },
+        "params": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": {
+            "sessionId": { "type": "string" },
+            "model": { "type": "string" },
+            "reasoningEffort": { "type": ["string", "null"] },
+            "reasoningSummary": { "type": "string", "enum": ["none", "concise", "detailed"] },
+            "verbosity": { "type": "string", "enum": ["low", "medium", "high"] },
+            "contextTier": { "type": "string", "enum": ["default", "long_context"] },
+            "modelCapabilities": { "type": ["object", "null"], "x-raw-json": true },
+            "workingDirectory": { "type": "string" },
+            "additionalDirectories": { "type": "array", "items": { "type": "string" } },
+            "availableTools": { "type": "array", "items": { "type": "string" } },
+            "excludedTools": { "type": "array", "items": { "type": "string" } },
+            "requestedTools": { "type": "array", "items": { "type": "string" } },
+            "tools": { "type": "array", "items": { "type": "object", "x-raw-json": true } },
+            "includedBuiltinAgents": { "type": "array", "items": { "type": "string" } },
+            "excludedBuiltinAgents": { "type": "array", "items": { "type": "string" } },
+            "shellInitProfile": { "type": "string", "enum": ["none", "non-interactive"] },
+            "shellProcessFlags": { "x-raw-json": true },
+            "shellToolProcessFlags": { "x-raw-json": true },
+            "logInteractiveShells": { "type": "boolean" },
+            "secretEnvVarNames": { "type": "array", "items": { "type": "string" } },
+            "skipCustomInstructions": { "type": "boolean" },
+            "coauthor": { "type": ["object", "null"], "x-raw-json": true },
+            "manageScheduleEnabled": { "type": "boolean" },
+            "enableCitations": { "type": "boolean" },
+            "maxInlineBinaryBytes": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+            "sessionCapabilities": { "type": "array", "items": { "type": "string" } },
+            "mcpServers": { "type": "object", "x-raw-json": true },
+            "mcpServersMergeMode": { "type": "string", "enum": ["merge-discovery", "refresh-discovery", "merge-defaults", "merge-extension"] }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["success"],
+          "properties": {
+            "success": { "type": "boolean" },
+            "pluginHookCount": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
     "metadata": {
+      "setWorkingDirectory": {
+        "rpcMethod": "session.metadata.setWorkingDirectory",
+        "description": "Set the live working directory and refresh repository context.",
+        "stability": "experimental",
+        "feature": "session.metadata",
+        "access": { "noExtension": true },
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "workingDirectory"],
+          "properties": {
+            "sessionId": { "type": "string" },
+            "workingDirectory": { "type": "string" }
+          }
+        },
+        "result": { "type": "object", "additionalProperties": false }
+      },
+      "getWorkingDirectoryContext": {
+        "rpcMethod": "session.metadata.getWorkingDirectoryContext",
+        "description": "Read the live working directory and its latest repository context.",
+        "stability": "experimental",
+        "feature": "session.metadata",
+        "params": { "$ref": "#/definitions/SessionLookupParams" },
+        "result": { "$ref": "session-events.schema.json#/definitions/WorkingDirectoryContext" }
+      },
       "snapshot": {
         "rpcMethod": "session.metadata.snapshot",
         "description": "Read the current listing data and processing status at one moment.",

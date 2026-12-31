@@ -3267,6 +3267,7 @@ public class SessionKernelTests {
     private func AssertCreateReply(reply JsonElement, expectedId int32 = 1) JsonElement {
         Assert.True(reply.TryGetProperty("id", out let id), "Expected the create reply first, got: ${reply.GetRawText()}")
         Assert.Equal(expectedId, id.GetInt32())
+        Assert.True(reply.TryGetProperty("result", out _), reply.GetRawText())
         return reply.GetProperty("result")
     }
 
@@ -3472,11 +3473,102 @@ public class SessionKernelTests {
         let root = JsonEncodedText.Encode(second).ToString()
         let filter = "{\"filter\":{\"gitRoot\":\"$root\",\"repository\":\"example/second\",\"branch\":\"second\"}}"
         Assert.Empty((await SessionQueryAsync(connection, "session.list", filter)).GetProperty("sessions").EnumerateArray())
-        work.Cwd = second
+        let version = work.Transition(second)
+        Assert.True(work.Settle(version, SessionDirectoryContext(second)))
         let entries = (await SessionQueryAsync(connection, "session.list", filter)).GetProperty("sessions").EnumerateArray()
         Assert.Equal(second, Assert.Single(entries).GetProperty("context").GetProperty("cwd").GetString())
         let snapshot = await SessionQueryAsync(connection, "session.metadata.snapshot", "{}", session)
         Assert.Equal("workspace", snapshot.GetProperty("workspace").GetProperty("id").GetString())
+    }
+
+    @Fact
+    public async func RuntimeOptionPatchSkipsUnchangedEffectsAndRejectsCreateOnlyOptions() Task {
+        await using let engine = OpenTestEngine()
+        using let connection = engine.OpenConnection(authenticated: true)
+        connection.RecordClient(nil, false, true)
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "options", owner: connection)
+        let route = session.Route!!
+        let effects = List[SessionOptionEffects]()
+        route.Settings.OptionEffectsForTest = effect -> effects.Add(effect)
+        let path = JsonEncodedText.Encode(route.WorkingDirectory.Context.Cwd).ToString()
+        let same = "{\"sessionId\":\"options\",\"workingDirectory\":\"$path\",\"skipCustomInstructions\":true,\"enableCitations\":false}"
+        Assert.True((await SessionQueryAsync(connection, SessionOptionsRpc.UpdateMethod, same, session))
+            .GetProperty("success").GetBoolean())
+        Assert.Empty(effects)
+        let change = "{\"sessionId\":\"options\",\"skipCustomInstructions\":false,\"enableCitations\":true}"
+        let _ = await SessionQueryAsync(connection, SessionOptionsRpc.UpdateMethod, change, session)
+        let _ = await SessionQueryAsync(connection, SessionOptionsRpc.UpdateMethod, change, session)
+        Assert.False(route.Settings.SkipCustomInstructions)
+        Assert.Equal(SessionOptionEffects.Citations, Assert.Single(effects))
+
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let output = connection.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(replies), UnexpectedWriterFailure)
+        try {
+            for input in []string{"\"codeIndex\":{}", "\"mcpServersMergeMode\":\"unknown\""} {
+                let request = Assert.IsType[Request](JsonRpcClassifier.Classify(Encoding.UTF8.GetBytes(
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.options.update\",\"params\":{\"sessionId\":\"options\",$input}}")))
+                await engine.Requests.Start(connection, request, output).Completion.WaitAsync(watchdog)
+                var response = await ReadCreateFrameAsync(replies)
+                while !response.TryGetProperty("id", out _) { response = await ReadCreateFrameAsync(replies) }
+                Assert.True(response.TryGetProperty("error", out _), response.GetRawText())
+                Assert.Equal(-32602, response.GetProperty("error").GetProperty("code").GetInt32())
+            }
+        } finally {
+            let _ = output.Complete()
+            await output.Completion.WaitAsync(watchdog)
+        }
+    }
+
+    @Fact
+    public async func WorkingDirectoryRefreshCannotSettleAfterANewerChange() Task {
+        using let directory = TestTempDirectory("live-working-directory")
+        let first = Directory.CreateDirectory(directory.ChildPath("first")).FullName
+        let second = Directory.CreateDirectory(directory.ChildPath("second")).FullName
+        await using let engine = OpenTestEngine()
+        using let connection = engine.OpenConnection(authenticated: true)
+        connection.RecordClient(nil, false, true)
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "live-cwd",
+            owner: connection, cwd: directory.Path)
+        let route = session.Route!!
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[SessionDirectoryContext](TaskCreationOptions.RunContinuationsAsynchronously)
+        route.WorkingDirectory.RefreshForTest = (cwd, _) -> {
+            if cwd == first {
+                entered.SetResult()
+                return release.Task
+            }
+            return Task.FromResult(SessionDirectoryContext(cwd, cwd, "example/second", "github", "github.com", "main"))
+        }
+        let firstPath = JsonEncodedText.Encode(first).ToString()
+        let secondPath = JsonEncodedText.Encode(second).ToString()
+        let pending = SessionQueryAsync(connection, SessionOptionsRpc.SetDirectoryMethod,
+            "{\"sessionId\":\"live-cwd\",\"workingDirectory\":\"$firstPath\"}", session)
+        try {
+            await entered.Task.WaitAsync(watchdog)
+            let preliminary = await SessionQueryAsync(connection, SessionOptionsRpc.GetDirectoryMethod,
+                "{\"sessionId\":\"live-cwd\"}", session)
+            Assert.Equal(first, preliminary.GetProperty("cwd").GetString())
+            Assert.True(preliminary.GetProperty("pendingGitContext").GetBoolean())
+            let _ = await SessionQueryAsync(connection, SessionOptionsRpc.UpdateMethod,
+                "{\"sessionId\":\"live-cwd\",\"workingDirectory\":\"$secondPath\"}", session)
+        } finally {
+            let _ = release.TrySetResult(SessionDirectoryContext(first, first, "example/first", Branch: "stale"))
+            let _ = await pending.WaitAsync(watchdog)
+        }
+        let settled = await SessionQueryAsync(connection, SessionOptionsRpc.GetDirectoryMethod,
+            "{\"sessionId\":\"live-cwd\"}", session)
+        Assert.Equal(second, settled.GetProperty("cwd").GetString())
+        Assert.Equal("example/second", settled.GetProperty("repository").GetString())
+        Assert.Equal(2L, route.WorkingDirectory.PersistVersion)
+        let changes = route.Events.Read(nil, 20).Where(record -> record.Type == "session.context_changed")
+            .Select(record -> record.Snapshot()).ToArray()
+        Assert.Equal(3, changes.Length)
+        Assert.True(changes[0].Data.GetProperty("pendingGitContext").GetBoolean())
+        Assert.Equal(second, changes[1].Data.GetProperty("cwd").GetString())
+        Assert.True(changes[1].Data.GetProperty("pendingGitContext").GetBoolean())
+        Assert.Equal(second, changes[2].Data.GetProperty("gitRoot").GetString())
+        Assert.Equal("main", changes[2].Data.GetProperty("branch").GetString())
+        Assert.False(changes[2].Data.TryGetProperty("pendingGitContext", out _))
     }
 
     @Fact

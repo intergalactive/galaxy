@@ -17,7 +17,13 @@ internal sealed class SessionRunDriver(session LiveSession) : IRunDriver {
     }
 
     private let model ProviderModelClient = ProviderModelClient(session.Scope.Engine.Fetch, session.Scope.Providers,
-        Converter, _ -> empty)
+        Converter, _ -> empty, liveOptions: () -> {
+            let citations = session.Settings.LiveOption("enableCitations")
+            let tier = session.Model.InitialSelection?.ContextTier
+            return LiveProviderOptions(session.Settings.LiveOption("modelCapabilities"),
+                if citations.ValueKind is JsonValueKind.True or JsonValueKind.False { citations.GetBoolean() } else { nil },
+                if tier?.ValueKind == JsonValueKind.String { tier.Value.GetString() } else { nil })
+        })
 
     public async func RunAsync(work FifoWork, token CancellationToken) Task[DrainStep] {
         token.ThrowIfCancellationRequested()

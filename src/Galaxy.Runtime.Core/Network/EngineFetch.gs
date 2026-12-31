@@ -217,22 +217,25 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         CreateProviderTurn(providers, providers.BindModel(selection.RequireIdentity()), createConverter, runFlags)
 
     internal func CreateProviderTurn(providers ProviderRegistry, model ModelIdentity,
-                                    createConverter Func[string, IProviderConverter?], runFlags FeatureFlagSnapshot? = nil) ProviderTurn {
+                                    createConverter Func[string, IProviderConverter?], runFlags FeatureFlagSnapshot? = nil,
+                                    live LiveProviderOptions? = nil) ProviderTurn {
         let key = model.Provider ?? throw ProviderHttpConfigurationException("The selected model has no bound provider.")
-        return CreateProviderTurn(providers, providers.Resolve(key), model, nil, createConverter, nil, nil, nil, runFlags)
+        return CreateProviderTurn(providers, providers.Resolve(key), model, nil, createConverter, nil, nil, nil, runFlags, live)
     }
 
     private func CreateProviderTurn(providers ProviderRegistry, provider ProviderInstance, model ModelIdentity,
                                    maxOutputTokens float64?, createConverter Func[string, IProviderConverter?],
                                    clientName string?, userAgent ProviderUserAgent?,
-                                   toolConfigOverrides ImmutableDictionary[string, JsonElement]?, runFlags FeatureFlagSnapshot?) ProviderTurn {
+                                   toolConfigOverrides ImmutableDictionary[string, JsonElement]?, runFlags FeatureFlagSnapshot?,
+                                   live LiveProviderOptions? = nil) ProviderTurn {
         let config = provider.Configuration
         if ReplayRun?.Finished == true { throw ModelReplayFailure.Miss() }
         if replayEnabled && !provider.UsesModelTransport {
             throw ModelReplayFailure.UnsupportedProvider(config.ProviderName ?? provider.Key.Id, ReplayRun)
         }
         let row = provider.FindRow(model)
-        let policy = config.ResolvePolicy(model.BehaviorId, toolConfigOverrides, row, runFlags)
+        let capabilities = config.EffectiveCapabilities(row, live?.ModelCapabilities ?? default(JsonElement))
+        let policy = config.ResolvePolicy(model.BehaviorId, toolConfigOverrides, row, runFlags, capabilities)
         let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
         let dispatcher = ProviderDispatcher.Require(config.Binding, route.ClientKind)
         let converter = route.RequireConverter(kind -> createConverter(kind) ??
@@ -252,12 +255,18 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         }
         let estimator = ModelTokenEstimator(providers.TokenCounts, provider.Key, model.WireModel,
             ModelTokenPolicy.Resolve(model.BehaviorId, config.Type))
+        let promptLimit = entry?.Capabilities?.Limits?.MaxPromptTokens ?? config.ConfiguredPromptLimit(row)
+        let longLimit = if live?.ContextTier == ContextTier.LongContext && entry != nil &&
+            !entry.SupportedContextTiers.IsDefaultOrEmpty && entry.SupportedContextTiers.Contains(ContextTier.LongContext) {
+            ContextBudget.LongContextLimit(entry)
+        } else { 0L }
         return ProviderTurn(route, model,
             limit, converter, CreateProviderClient(), provider, dispatcher.Endpoint,
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay,
-            config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row),
+            config.HistoryOptions(route.ClientKind!!, model, policy, providers.FindProviderType, row,
+                capabilities, live?.EnableCitations),
             anthropicBudget, providers.RejectedThinkingBindings, redaction, entry?.Name ?? row?.Name,
-            entry?.Capabilities?.Limits?.MaxPromptTokens ?? config.ConfiguredPromptLimit(row), replayProxy, ThinkingControls, ReplayRun)
+            if longLimit > 0L { longLimit } else { promptLimit }, replayProxy, ThinkingControls, ReplayRun)
     }
 
     private func TightenOutputLimit(limit float64?, cap float64?) float64? ->

@@ -77,7 +77,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                         CancellationToken, Task[TurnToolEffect]]? = nil,
                                     steering SessionQueue? = nil,
                                     readEffort Func[string?]? = nil,
-                                    largeOutput Func[TurnAttemptContext, ITurnToolOutputProcessor?]? = nil) {
+                                    largeOutput Func[TurnAttemptContext, ITurnToolOutputProcessor?]? = nil,
+                                    readSummary Func[string?]? = nil) {
     private data class PreparedRun(Capture PromptCapture?, Prompt PreparedPromptContext?, Skip bool = false)
 
     private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
@@ -407,10 +408,21 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                 prompt PreparedPromptContext?, progress RunStreamProgress) TurnAttemptContext ->
         TurnAttemptContext(number.ToString(CultureInfo.InvariantCulture), work.Config, state, phase, conversation,
             CallId: Guid.NewGuid().ToString("N"), PreparedPrompt: prompt, BoundModel: captured?.Model,
-            Reasoning: if let effort = ReasoningPolicy.ParseEffort(work.Effort) { ProviderReasoningOptions(effort) } else { nil },
+            Reasoning: RequestReasoning(work.Effort),
             Origin: origin, FlagSnapshot: flagSnapshot, StreamProgress: progress, ReplayEnvironment: captured?.Replay,
             ToolVision: captured?.UserModel?.Vision == true, ToolsExecuteInPhase: toolPhase != nil && invokeTool != nil,
             ReplayDecision: activeRun.Value?.ReplayDecision)
+
+    private func RequestReasoning(effort string?) ProviderReasoningOptions? {
+        let requested = ReasoningPolicy.ParseEffort(effort)
+        let summary ReasoningSummary? = switch readSummary?.Invoke() {
+            case "none": ReasoningSummary.None
+            case "concise": ReasoningSummary.Concise
+            case "detailed": ReasoningSummary.Detailed
+            default: nil
+        }
+        return if requested == nil && summary == nil { nil } else { ProviderReasoningOptions(requested, summary) }
+    }
 
     private func ConfigureRun(work TurnRunWork) TurnRunWork {
         let batch = work.Input?.Item as FifoItem.Messages

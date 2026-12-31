@@ -118,6 +118,7 @@ public class ProcessScope {
             SessionResume.Register(registry)
             SessionClose.Register(registry)
             SessionQueries.Register(registry)
+            SessionOptionsRpc.Register(registry)
             SessionSendRpc.Register(registry)
             SessionAbortRpc.Register(registry)
             SessionShutdownRpc.Register(registry)

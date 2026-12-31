@@ -1422,6 +1422,20 @@ public partial class SessionBackgroundTasksChangedData {
     }
 }
 
+public partial class SessionContextChangedData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasCwd {
+            return "Missing required field '" + path + "." + "cwd" + "'."
+        }
+        if Cwd == nil {
+            return "Missing required field '" + path + "." + "cwd" + "'."
+        }
+        return nil
+    }
+}
+
 public partial class SessionErrorData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -6836,6 +6850,87 @@ public partial class SessionBackgroundTasksChangedEventBuilder : SessionEventBui
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData)
         let wireEnvelope = envelope.CopyWithPayload("session.background_tasks_changed", raw, "envelope")
         return SessionBackgroundTasksChangedEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class SessionContextChangedEventBuilder : SessionEventBuilder {
+    private var hasCwd bool = false
+    private let data SessionContextChangedData = SessionContextChangedData()
+
+    public init() : base("session.context_changed", false) { }
+
+    public init($cwd string) : base("session.context_changed", false) {
+        let _ = WithCwd($cwd)
+    }
+
+    public func WithCwd(value string) SessionContextChangedEventBuilder {
+        if value == nil { throw ArgumentNullException("value") }
+        data.Cwd = value
+        hasCwd = true
+        return this
+    }
+
+    public func WithGitRoot(value string?) SessionContextChangedEventBuilder {
+        data.GitRoot = value
+        return this
+    }
+
+    public func WithRepository(value string?) SessionContextChangedEventBuilder {
+        data.Repository = value
+        return this
+    }
+
+    public func WithHostType(value string?) SessionContextChangedEventBuilder {
+        data.HostType = value
+        return this
+    }
+
+    public func WithRepositoryHost(value string?) SessionContextChangedEventBuilder {
+        data.RepositoryHost = value
+        return this
+    }
+
+    public func WithBranch(value string?) SessionContextChangedEventBuilder {
+        data.Branch = value
+        return this
+    }
+
+    public func WithPendingGitContext(value bool?) SessionContextChangedEventBuilder {
+        data.PendingGitContext = value
+        return this
+    }
+
+    public func BuildData() SessionContextChangedData {
+        if !hasCwd {
+            throw InvalidOperationException("Missing required field '" + "cwd" + "' on event '" + "session.context_changed" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ContractReferenceComparer[Object].Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "session.context_changed" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionContextChangedData)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.context_changed", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "session.context_changed" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.SessionContextChangedData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionContextChangedData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) SessionContextChangedEvent {
+        if envelope == nil { throw ArgumentNullException("envelope") }
+        if envelope.Type != "session.context_changed" {
+            throw ArgumentException("Expected envelope type '" + "session.context_changed" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionContextChangedData)
+        let wireEnvelope = envelope.CopyWithPayload("session.context_changed", raw, "envelope")
+        return SessionContextChangedEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

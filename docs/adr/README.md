@@ -27,6 +27,8 @@ the directory listing stays accurate without a hand-maintained table
 ([ADR-0113](0113-adr-index-from-file-names.md)).
 
 For file viewing and PDF result routing, see [ADR-0225](0225-view-tool.md).
+For live option updates and directory refresh, see
+[ADR-0228](0228-runtime-options-and-working-directory.md).
 
 ## Template
 

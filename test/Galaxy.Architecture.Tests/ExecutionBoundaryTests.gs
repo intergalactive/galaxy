@@ -210,6 +210,11 @@ public class ExecutionBoundaryTests {
             if owner == "Galaxy.Runtime.Core.ShellEnvironment" && method == "ExistingRipgrepDirectory" {
                 return call.DeclaringType == "System.IO.Directory" && call.MethodName == "Exists"
             }
+            // Provision and release only the host-created, empty hooks directory, never a workspace path.
+            if owner == "Galaxy.Runtime.Core.WorkingDirectoryGit" && method == "RefreshAsync" {
+                return (call.DeclaringType == "System.IO.Directory" && call.MethodName == "CreateTempSubdirectory") ||
+                    (call.DeclaringType == "System.IO.DirectoryInfo" && call.FullKey().EndsWith("::Delete():Void"))
+            }
             if owner == "Galaxy.Runtime.Core.ShellManager" && method == "OpenLog" {
                 return ((call.DeclaringType == "System.IO.FileStream" || call.DeclaringType == "System.IO.StreamWriter") &&
                     call.MethodName == ".ctor") ||

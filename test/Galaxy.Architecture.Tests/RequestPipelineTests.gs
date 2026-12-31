@@ -661,6 +661,15 @@ public class RequestPipelineTests {
     }
 
     @Theory
+    @InlineData(0)
+    @InlineData(-1)
+    public func NonPositiveMessageSegmentCharsAreRejected(segmentChars int32) {
+        Assert.Throws[ArgumentOutOfRangeException](() -> {
+            let _ = RequestDispatch() { MessageSegmentChars = segmentChars }
+        })
+    }
+
+    @Theory
     @InlineData(1)
     @InlineData(3)
     public func SegmentedErrorMessagesMatchASingleWrite(segmentChars int32) {

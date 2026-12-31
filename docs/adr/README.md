@@ -26,6 +26,7 @@ the template below). An architecture test checks that header for every ADR, so
 the directory listing stays accurate without a hand-maintained table
 ([ADR-0113](0113-adr-index-from-file-names.md)).
 
+For file viewing and PDF result routing, see [ADR-0225](0225-view-tool.md).
 
 ## Template
 

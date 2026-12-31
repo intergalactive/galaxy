@@ -10,7 +10,8 @@ import System.Text.Json
 import System.Threading.Tasks
 
 internal data class PendingRequestKind(Name string, RequestedEvent string, CompletedEvent string,
-                                       AnswerMethod string, PrepareAnswer Func[JsonElement, JsonElement?])
+                                       AnswerMethod string, PrepareAnswer Func[JsonElement, JsonElement?],
+                                       CancelledPayload Func[Guid, JsonElement]? = nil)
 internal data class PendingRequestResponder(ConnectionId uint32, ResponderId string? = nil)
 internal data class PendingRequestEvent(Type string, Data JsonElement)
 internal data class PendingRequestPlan(RequestId Guid, Event PendingRequestEvent)
@@ -42,6 +43,7 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
 
     internal init() {
         RegisterKind(ExternalToolPendingRequest.Kind)
+        RegisterKind(ViewPermission.Kind)
     }
 
     internal func RegisterKind(kind PendingRequestKind) {
@@ -89,7 +91,8 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
                     PendingRequestCompletion(nil, InterfaceStrings.Format(StringKeys.S05_033), nil)))
             }
             let plan = PendingRequestPlan(id, PendingRequestEvent(state.Kind.RequestedEvent, fields))
-            let completion = PendingRequestEvent(state.Kind.CompletedEvent, JsonElement.Parse("{\"requestId\":\"$id\"}"))
+            let completion = PendingRequestEvent(state.Kind.CompletedEvent,
+                state.Kind.CancelledPayload?.Invoke(id) ?? JsonElement.Parse("{\"requestId\":\"$id\"}"))
             let entry = Entry(PendingRequestInfo(id, toolCallId, fields, hasDirectResponder), responder, ownerSessionId,
                 completion,
                 if ownerSessionId == nil { Activity?.Enter(Galaxy.Contracts.SessionMetadataActivityResultState.Client) } else { nil })
@@ -190,6 +193,8 @@ internal sealed class PendingRequestStore : IAsyncDisposable {
         let removed = List[Entry]()
         lock gate {
             RemoveMatchingLocked(kinds[ExternalToolPendingRequest.Kind.Name],
+                entry -> entry.Responder?.ConnectionId == connectionId, removed)
+            RemoveMatchingLocked(kinds[ViewPermission.Kind.Name],
                 entry -> entry.Responder?.ConnectionId == connectionId, removed)
         }
         return CompleteCancelled(removed, ExternalToolPendingRequest.OwnerGoneReason)

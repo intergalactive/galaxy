@@ -18,6 +18,29 @@
         "metadata": {"type": "object", "additionalProperties": true}
       }
     },
+    "permission.requested": {
+      "stability": "stable",
+      "type": "object",
+      "description": "A permission request that is waiting for a responder.",
+      "required": ["requestId", "permissionRequest"],
+      "properties": {
+        "requestId": {"type": "string", "format": "uuid"},
+        "permissionRequest": {"type": "object", "x-raw-json": true},
+        "toolCallId": {"type": "string"},
+        "agentId": {"type": "string"}
+      }
+    },
+    "permission.completed": {
+      "stability": "stable",
+      "type": "object",
+      "description": "Dismisses a settled permission request.",
+      "required": ["requestId", "result"],
+      "properties": {
+        "requestId": {"type": "string", "format": "uuid"},
+        "result": {"type": "object", "x-raw-json": true},
+        "toolCallId": {"type": "string"}
+      }
+    },
     "session.permission_recovery": {
       "stability": "experimental",
       "type": "object",

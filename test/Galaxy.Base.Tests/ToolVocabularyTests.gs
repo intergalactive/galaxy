@@ -218,10 +218,14 @@ public class ToolVocabularyTests {
             let mapping = catalogMap.RootElement.GetProperty(entries[i].Id)
             Assert.Equal("P03." + owners[i], mapping.GetProperty("sliceId").GetString())
             Assert.Equal("Galaxy.Base.Tests", mapping.GetProperty("testAssembly").GetString())
-            let typeName = if entries[i].Id == "SX-025" { typeof(SessionKernelTests).FullName }
-                else { typeof(ToolVocabularyTests).FullName }
+            let typeName = switch entries[i].Id {
+                case "SX-021" or "SX-022": typeof(ViewToolTests).FullName
+                case "SX-025": typeof(SessionKernelTests).FullName
+                default: typeof(ToolVocabularyTests).FullName
+            }
             Assert.Equal(typeName, mapping.GetProperty("testType").GetString())
             let test = switch entries[i].Id {
+                case "SX-021" or "SX-022": nameof(ViewToolTests.RangedTextAndTruncationGoldens)
                 case "SX-025": nameof(SessionKernelTests.ReportsUnknownToolEntryOnceAsEphemeralConfiguration)
                 case "SX-027": nameof(UnresolvableNameFailsWithoutDispatching)
                 default: nameof(ToolCatalogUsesExactTextsAndNamesTheirOwners)

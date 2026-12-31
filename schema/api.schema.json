@@ -724,6 +724,56 @@
         "result": { "$ref": "#/definitions/FeatureFlagState" }
       }
     },
+    "permissions": {
+      "handlePendingPermissionRequest": {
+        "rpcMethod": "session.permissions.handlePendingPermissionRequest",
+        "description": "Answer a pending permission request; the first valid answer wins.",
+        "stability": "stable",
+        "feature": "core",
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "requestId", "result"],
+          "properties": {
+            "sessionId": { "$ref": "#/definitions/SessionId" },
+            "requestId": { "type": "string" },
+            "result": { "type": "object", "x-raw-json": true }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["success"],
+          "properties": { "success": { "type": "boolean" } }
+        }
+      },
+      "pendingRequests": {
+        "rpcMethod": "session.permissions.pendingRequests",
+        "description": "List permission requests waiting for an answer.",
+        "stability": "stable",
+        "feature": "core",
+        "params": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": { "sessionId": { "$ref": "#/definitions/SessionId" } }
+        },
+        "result": {
+          "type": "object",
+          "required": ["items"],
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["requestId", "request"],
+                "properties": {
+                  "requestId": { "type": "string" },
+                  "request": { "type": "object", "x-raw-json": true }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "tools": {
       "set": {
         "rpcMethod": "session.tools.set",

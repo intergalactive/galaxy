@@ -71,6 +71,8 @@ internal sealed class SessionCreatePlan(
         route.Settings.SkipCustomInstructions = SkipInstructions
         route.Settings.SkipEmbeddingRetrieval = SkipEmbeddings
         route.Settings.InfiniteSessions = InfiniteSessions
+        route.Settings.LiveOptions = SessionOptionsPatch.Read(Options).Plan(SessionOptionsPatch.Empty).Values
+        if SubagentDepth != 0 { route.Settings.ToolCeiling = Tools }
         let model = session.ModelSelection.Identity
         let providers = route.Model.Providers
         let bound = if model?.Provider == nil && model != nil { providers.ResolveModel(model.SelectionId)?.Identity }
@@ -111,7 +113,7 @@ internal sealed class SessionCreatePlan(
 
     internal func ConfigureStart(start SessionStartEventBuilder) {
         let _ = start.WithRuntimeInstanceId(runtimeInstance.ToString("D"))
-        if Cwd != nil { let _ = start.WithContext(WorkingDirectoryContextBuilder(Cwd)) }
+        if Cwd != nil { let _ = start.WithContext(SessionDirectoryContext(Cwd).ToWire()) }
     }
 
     shared {
@@ -271,7 +273,7 @@ internal shared class SessionCreate {
         let shellOptions = ShellOptions.Read(options, ShellOptions.PlatformShell)
         let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
         let readInputs = PlanToolInputs(engine, id, options, policy, external.Wire)
-        let settings = SessionCreatePlan(id, options, cwd, trust, policy, readInputs, external, permission,
+        let settings = SessionCreatePlan(id, options, cwd ?? Directory.GetCurrentDirectory(), trust, policy, readInputs, external, permission,
             engine.RuntimeInstanceId, emitStart, dispatch, shellOptions, creator?.Route?.Services.Shells, largeOutput, creator != nil)
         let key = dispatch?.RequestKey ?? Guid.NewGuid().ToString("D")
         let requestKey = "${connection.ConnectionId}:$key"
@@ -310,12 +312,19 @@ internal shared class SessionCreate {
 
     internal func ReadWorkingDirectory(options JsonElement) (string?, bool) {
         let trust = Flag(options, "trustWorkingDirectory")
-        let cwd = OptionText(options, "workingDirectory")
-        if (trust && String.IsNullOrEmpty(cwd)) ||
-            (cwd != nil && (!Path.IsPathFullyQualified(cwd) || cwd.IndexOf('\0') >= 0)) {
+        let cwd = ReadDirectoryPath(options, "workingDirectory")
+        if trust && cwd == nil {
             throw Invalid("workingDirectory must be an absolute path for this session.")
         }
         return (cwd, trust)
+    }
+
+    internal func ReadDirectoryPath(options JsonElement, field string) string? {
+        guard let path = OptionText(options, field) else { return nil }
+        if !Path.IsPathFullyQualified(path) || path.IndexOf('\0') >= 0 {
+            throw Invalid("$field must be an absolute path for this session.")
+        }
+        return Path.TrimEndingDirectorySeparator(path)
     }
 
     internal func PlanToolInputs(engine EngineScope, id string, options JsonElement, policy SessionToolPolicy,
@@ -342,6 +351,7 @@ internal shared class SessionCreate {
     }
 
     internal func ValidateOptions(options JsonElement) {
+        SessionOptionsRpc.ValidateStoredOptions(options)
         let _ = OptionText(options, "clientName")
         let _ = Flag(options, "streaming")
         let _ = Flag(options, "includeSubAgentStreamingEvents", true)

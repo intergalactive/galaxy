@@ -86,10 +86,10 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
     internal convenience init(fetch EngineFetch, providers ProviderRegistry,
                               createConverter Func[string, IProviderConverter?],
                               request Func[TurnAttemptContext, JsonElement], reader IProviderStreamReader? = nil,
-                              hooks ModelRequestHooks? = nil) {
+                              hooks ModelRequestHooks? = nil, liveOptions Func[LiveProviderOptions]? = nil) {
         init((context TurnAttemptContext) -> fetch.CreateProviderTurn(providers, context.BoundModel ??
             throw ProviderHttpConfigurationException("The run has no bound model."), createConverter,
-            context.FlagSnapshot), request, reader, hooks, true, fetch.Clock)
+            context.FlagSnapshot, liveOptions?.Invoke()), request, reader, hooks, true, fetch.Clock)
     }
 
     internal func EndsWithFinalReply(context TurnAttemptContext) bool {

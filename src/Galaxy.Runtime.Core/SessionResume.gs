@@ -106,7 +106,7 @@ internal shared class SessionResume {
             let emission = if plan.Disable { nil } else {
                 let builder = SessionResumeEventBuilder(SessionLifecycleNotification.FormatTime(engine.Clock.GetUtcNow()), eventCount)
                 let _ = builder.WithRuntimeInstanceId(engine.RuntimeInstanceId.ToString("D"))
-                if context != nil { let _ = builder.WithContext(WorkingDirectoryContextBuilder(context)) }
+                let _ = builder.WithContext(route.WorkingDirectory.Context.ToWire())
                 EventEmission(builder.EventType, builder.BuildRawData(), false) with {
                     ResumeReplyConnection = if reply == nil || engine.Router.FindOutbound(SessionEventDelivery.Method) == nil {
                         nil
@@ -118,6 +118,7 @@ internal shared class SessionResume {
             if let pause = dispatch?.BeforeResumeReply { await pause(token).ConfigureAwait(false) }
             lock engine.SessionGate { reference = connection.ReserveResumeOwnerLocked(target) }
             using let writer = await route.StateLock.AcquireWriteAsync("configure warm resume", token).ConfigureAwait(false)
+            let liveOptions = SessionOptionsPatch.Read(plan.Options).Plan(route.Settings.LiveOptions).Values
             if reply != nil {
                 await route.Events.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5), engine.Clock, token).ConfigureAwait(false)
                 await session.EventDelivery.DrainForResumeAsync(token).ConfigureAwait(false)
@@ -145,6 +146,7 @@ internal shared class SessionResume {
                     dispatch!!.ResumeReplyAccepted = true
                 }
                 route.Tools.Configuration = tools
+                route.Settings.LiveOptions = liveOptions
                 route.Services.ConfigureShells(plan.Shells)
                 route.Services.SetShellNotifications(prompt.Features.Capabilities.Contains("system-notifications"))
                 if plan.External.Wire.ValueKind != JsonValueKind.Undefined {

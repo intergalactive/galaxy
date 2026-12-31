@@ -4457,6 +4457,16 @@ public partial class SessionMetadataActivityResult {
     }
 }
 
+public partial class SessionMetadataGetWorkingDirectoryContextParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    public init() {
+        SessionId = ""
+    }
+}
+
 public partial class SessionMetadataIsProcessingParams {
     @JsonPropertyName("sessionId")
     @JsonPropertyOrder(0)
@@ -4474,6 +4484,26 @@ public partial class SessionMetadataIsProcessingResult {
 
     public init() {
         IsProcessing = default(bool)
+    }
+}
+
+public partial class SessionMetadataSetWorkingDirectoryParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("workingDirectory")
+    @JsonPropertyOrder(1)
+    public prop WorkingDirectory string
+
+    public init() {
+        SessionId = ""
+        WorkingDirectory = ""
+    }
+}
+
+public partial class SessionMetadataSetWorkingDirectoryResult {
+    public init() {
     }
 }
 
@@ -4634,6 +4664,308 @@ public partial class SessionModelListResult {
     public init() {
         List = nil
         Providers = nil
+    }
+}
+
+@JsonConverter(typeof(OptionalSessionOptionsUpdateParamsReasoningEffortConverter))
+public struct OptionalSessionOptionsUpdateParamsReasoningEffort {
+    public let Present bool
+    public let Value string?
+    public init(value string?) {
+        Present = true
+        Value = value
+    }
+}
+
+public class OptionalSessionOptionsUpdateParamsReasoningEffortConverter : JsonConverter[OptionalSessionOptionsUpdateParamsReasoningEffort] {
+    public override prop HandleNull bool -> true
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) OptionalSessionOptionsUpdateParamsReasoningEffort {
+        if reader.TokenType == JsonTokenType.Null { return OptionalSessionOptionsUpdateParamsReasoningEffort(nil) }
+        return OptionalSessionOptionsUpdateParamsReasoningEffort(JsonSerializer.Deserialize(ref reader, ContractWire.Info[string](options)))
+    }
+    public override func Write(writer Utf8JsonWriter, value OptionalSessionOptionsUpdateParamsReasoningEffort, options JsonSerializerOptions) {
+        if let item = value.Value {
+            JsonSerializer.Serialize(writer, item, ContractWire.Info[string](options))
+        } else {
+            writer.WriteNullValue()
+        }
+    }
+}
+
+@JsonConverter(typeof(SessionOptionsUpdateParamsReasoningSummaryConverter))
+public partial class SessionOptionsUpdateParamsReasoningSummary {
+    public const None string = "none"
+    public const Concise string = "concise"
+    public const Detailed string = "detailed"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionOptionsUpdateParamsReasoningSummaryConverter : JsonConverter[SessionOptionsUpdateParamsReasoningSummary] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionOptionsUpdateParamsReasoningSummary {
+        return SessionOptionsUpdateParamsReasoningSummary(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionOptionsUpdateParamsReasoningSummary, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(SessionOptionsUpdateParamsVerbosityConverter))
+public partial class SessionOptionsUpdateParamsVerbosity {
+    public const Low string = "low"
+    public const Medium string = "medium"
+    public const High string = "high"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionOptionsUpdateParamsVerbosityConverter : JsonConverter[SessionOptionsUpdateParamsVerbosity] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionOptionsUpdateParamsVerbosity {
+        return SessionOptionsUpdateParamsVerbosity(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionOptionsUpdateParamsVerbosity, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(SessionOptionsUpdateParamsContextTierConverter))
+public partial class SessionOptionsUpdateParamsContextTier {
+    public const Default string = "default"
+    public const LongContext string = "long_context"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionOptionsUpdateParamsContextTierConverter : JsonConverter[SessionOptionsUpdateParamsContextTier] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionOptionsUpdateParamsContextTier {
+        return SessionOptionsUpdateParamsContextTier(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionOptionsUpdateParamsContextTier, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(SessionOptionsUpdateParamsShellInitProfileConverter))
+public partial class SessionOptionsUpdateParamsShellInitProfile {
+    public const None string = "none"
+    public const NonInteractive string = "non-interactive"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionOptionsUpdateParamsShellInitProfileConverter : JsonConverter[SessionOptionsUpdateParamsShellInitProfile] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionOptionsUpdateParamsShellInitProfile {
+        return SessionOptionsUpdateParamsShellInitProfile(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionOptionsUpdateParamsShellInitProfile, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(SessionOptionsUpdateParamsMcpServersMergeModeConverter))
+public partial class SessionOptionsUpdateParamsMcpServersMergeMode {
+    public const MergeDiscovery string = "merge-discovery"
+    public const RefreshDiscovery string = "refresh-discovery"
+    public const MergeDefaults string = "merge-defaults"
+    public const MergeExtension string = "merge-extension"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionOptionsUpdateParamsMcpServersMergeModeConverter : JsonConverter[SessionOptionsUpdateParamsMcpServersMergeMode] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionOptionsUpdateParamsMcpServersMergeMode {
+        return SessionOptionsUpdateParamsMcpServersMergeMode(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionOptionsUpdateParamsMcpServersMergeMode, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SessionOptionsUpdateParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Model string?
+
+    @JsonPropertyName("reasoningEffort")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ReasoningEffort OptionalSessionOptionsUpdateParamsReasoningEffort
+
+    @JsonPropertyName("reasoningSummary")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningSummary SessionOptionsUpdateParamsReasoningSummary?
+
+    @JsonPropertyName("verbosity")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Verbosity SessionOptionsUpdateParamsVerbosity?
+
+    @JsonPropertyName("contextTier")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ContextTier SessionOptionsUpdateParamsContextTier?
+
+    @JsonPropertyName("modelCapabilities")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ModelCapabilities JsonElement
+
+    @JsonPropertyName("workingDirectory")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop WorkingDirectory string?
+
+    @JsonPropertyName("additionalDirectories")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AdditionalDirectories List[string]?
+
+    @JsonPropertyName("availableTools")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AvailableTools List[string]?
+
+    @JsonPropertyName("excludedTools")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ExcludedTools List[string]?
+
+    @JsonPropertyName("requestedTools")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RequestedTools List[string]?
+
+    @JsonPropertyName("tools")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Tools List[JsonElement]?
+
+    @JsonPropertyName("includedBuiltinAgents")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop IncludedBuiltinAgents List[string]?
+
+    @JsonPropertyName("excludedBuiltinAgents")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ExcludedBuiltinAgents List[string]?
+
+    @JsonPropertyName("shellInitProfile")
+    @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ShellInitProfile SessionOptionsUpdateParamsShellInitProfile?
+
+    @JsonPropertyName("shellProcessFlags")
+    @JsonPropertyOrder(16)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ShellProcessFlags JsonElement
+
+    @JsonPropertyName("shellToolProcessFlags")
+    @JsonPropertyOrder(17)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ShellToolProcessFlags JsonElement
+
+    @JsonPropertyName("logInteractiveShells")
+    @JsonPropertyOrder(18)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop LogInteractiveShells bool?
+
+    @JsonPropertyName("secretEnvVarNames")
+    @JsonPropertyOrder(19)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SecretEnvVarNames List[string]?
+
+    @JsonPropertyName("skipCustomInstructions")
+    @JsonPropertyOrder(20)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SkipCustomInstructions bool?
+
+    @JsonPropertyName("coauthor")
+    @JsonPropertyOrder(21)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Coauthor JsonElement
+
+    @JsonPropertyName("manageScheduleEnabled")
+    @JsonPropertyOrder(22)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ManageScheduleEnabled bool?
+
+    @JsonPropertyName("enableCitations")
+    @JsonPropertyOrder(23)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop EnableCitations bool?
+
+    @JsonPropertyName("maxInlineBinaryBytes")
+    @JsonPropertyOrder(24)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxInlineBinaryBytes int64?
+
+    @JsonPropertyName("sessionCapabilities")
+    @JsonPropertyOrder(25)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionCapabilities List[string]?
+
+    @JsonPropertyName("mcpServers")
+    @JsonPropertyOrder(26)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop McpServers JsonElement
+
+    @JsonPropertyName("mcpServersMergeMode")
+    @JsonPropertyOrder(27)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop McpServersMergeMode SessionOptionsUpdateParamsMcpServersMergeMode?
+
+    public init() {
+        SessionId = ""
+        Model = nil
+        ReasoningEffort = default(OptionalSessionOptionsUpdateParamsReasoningEffort)
+        ReasoningSummary = nil
+        Verbosity = nil
+        ContextTier = nil
+        ModelCapabilities = default(JsonElement)
+        WorkingDirectory = nil
+        AdditionalDirectories = nil
+        AvailableTools = nil
+        ExcludedTools = nil
+        RequestedTools = nil
+        Tools = nil
+        IncludedBuiltinAgents = nil
+        ExcludedBuiltinAgents = nil
+        ShellInitProfile = nil
+        ShellProcessFlags = default(JsonElement)
+        ShellToolProcessFlags = default(JsonElement)
+        LogInteractiveShells = nil
+        SecretEnvVarNames = nil
+        SkipCustomInstructions = nil
+        Coauthor = default(JsonElement)
+        ManageScheduleEnabled = nil
+        EnableCitations = nil
+        MaxInlineBinaryBytes = nil
+        SessionCapabilities = nil
+        McpServers = default(JsonElement)
+        McpServersMergeMode = nil
+    }
+}
+
+public partial class SessionOptionsUpdateResult {
+    @JsonPropertyName("success")
+    @JsonPropertyOrder(0)
+    public prop Success bool
+
+    @JsonPropertyName("pluginHookCount")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop PluginHookCount int64?
+
+    public init() {
+        Success = default(bool)
+        PluginHookCount = nil
     }
 }
 
@@ -5932,6 +6264,7 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(OptionalSendRequestMode))
 @JsonSerializable(typeof(OptionalSendRpcRequestMode))
 @JsonSerializable(typeof(OptionalSessionCreateParamsSessionId))
+@JsonSerializable(typeof(OptionalSessionOptionsUpdateParamsReasoningEffort))
 @JsonSerializable(typeof(OptionalSessionSendAndWaitParamsMode))
 @JsonSerializable(typeof(OptionalSessionSendMessagesParamsMode))
 @JsonSerializable(typeof(OptionalSessionSendParamsMode))
@@ -6056,8 +6389,11 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionMetadataActivityParams))
 @JsonSerializable(typeof(SessionMetadataActivityResult))
 @JsonSerializable(typeof(SessionMetadataActivityResultState))
+@JsonSerializable(typeof(SessionMetadataGetWorkingDirectoryContextParams))
 @JsonSerializable(typeof(SessionMetadataIsProcessingParams))
 @JsonSerializable(typeof(SessionMetadataIsProcessingResult))
+@JsonSerializable(typeof(SessionMetadataSetWorkingDirectoryParams))
+@JsonSerializable(typeof(SessionMetadataSetWorkingDirectoryResult))
 @JsonSerializable(typeof(SessionMetadataSnapshotParams))
 @JsonSerializable(typeof(SessionMetadataSnapshotResult))
 @JsonSerializable(typeof(SessionMetadataWire))
@@ -6066,6 +6402,13 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(SessionModelListParams))
 @JsonSerializable(typeof(SessionModelListResult))
 @JsonSerializable(typeof(SessionOfflineConfiguration))
+@JsonSerializable(typeof(SessionOptionsUpdateParams))
+@JsonSerializable(typeof(SessionOptionsUpdateParamsContextTier))
+@JsonSerializable(typeof(SessionOptionsUpdateParamsMcpServersMergeMode))
+@JsonSerializable(typeof(SessionOptionsUpdateParamsReasoningSummary))
+@JsonSerializable(typeof(SessionOptionsUpdateParamsShellInitProfile))
+@JsonSerializable(typeof(SessionOptionsUpdateParamsVerbosity))
+@JsonSerializable(typeof(SessionOptionsUpdateResult))
 @JsonSerializable(typeof(SessionPermissionsHandlePendingPermissionRequestParams))
 @JsonSerializable(typeof(SessionPermissionsHandlePendingPermissionRequestResult))
 @JsonSerializable(typeof(SessionPermissionsPendingRequestsParams))
@@ -6112,4 +6455,5 @@ public partial class RpcJsonContextCollections {
 @JsonSerializable(typeof(ToolsListParams))
 @JsonSerializable(typeof(ToolsListResult))
 @JsonSerializable(typeof(Uuid))
+@JsonSerializable(typeof(WorkingDirectoryContext))
 public partial class RpcJsonContext : JsonSerializerContext { }

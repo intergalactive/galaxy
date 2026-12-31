@@ -79,6 +79,9 @@ internal sealed class SessionToolInputs(requested ImmutableArray[string], extern
         SessionToolInputs(requested, definitions, agent, mcp, builtinInstructions,
             ExternalToolDefinitions.WireFor(definitions), discoverMcp)
 
+    internal func WithRequested(tools ImmutableArray[string]) SessionToolInputs ->
+        SessionToolInputs(tools, external, agent, mcp, builtinInstructions, ExternalDefinitions, discoverMcp)
+
     internal func ResolveFacts(route LiveSession, model ModelIdentity?, windows bool) BuiltinToolFacts {
         return SessionToolComposition.ResolveFacts(route.Model.Providers, model,
             route.Scope.Engine.Fetch.Admission.Offline, windows, requested) with {

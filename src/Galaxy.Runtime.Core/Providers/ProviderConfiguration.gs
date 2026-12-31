@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Configuration
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Contracts
@@ -10,6 +11,8 @@ import System.Collections.Immutable
 import System.Linq
 import System.Text.Json
 import System.Threading
+
+internal data class LiveProviderOptions(ModelCapabilities JsonElement, EnableCitations bool?, ContextTier string?)
 
 internal sealed class ProviderConfiguration : IDisposable {
     internal let Binding ProviderBinding
@@ -136,10 +139,31 @@ internal sealed class ProviderConfiguration : IDisposable {
     }
 
     internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?,
-                                row NamedModelRow? = nil, flags FeatureFlagSnapshot? = nil) ResolvedModelPolicy ->
+                                row NamedModelRow? = nil, flags FeatureFlagSnapshot? = nil,
+                                capabilities JsonElement = default(JsonElement)) ResolvedModelPolicy ->
         ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: flags ?? policyFlags?.Snapshot(),
-            toolConfigOverrides: toolConfigOverrides, declaredCapabilities: row?.Capabilities ?? modelCapabilities,
+            toolConfigOverrides: toolConfigOverrides, declaredCapabilities: if capabilities.ValueKind == JsonValueKind.Undefined {
+                row?.Capabilities ?? modelCapabilities
+            } else { capabilities },
             localOrigin: Origin.Class == ProviderOriginClass.Local)
+
+    internal func EffectiveCapabilities(row NamedModelRow?, overrides JsonElement) JsonElement {
+        let declared = row?.Capabilities ?? modelCapabilities
+        if overrides.ValueKind != JsonValueKind.Object { return declared }
+        return OverlayCapabilities(declared, overrides)
+    }
+
+    private func OverlayCapabilities(declared JsonElement, updates JsonElement) JsonElement {
+        let fields = if declared.ValueKind == JsonValueKind.Object { PersistenceJson.CopyObject(declared) }
+                     else { OrderedDictionary[string, JsonElement](StringComparer.Ordinal) }
+        for field in PersistenceJson.CopyObject(updates) {
+            fields[field.Key] = if field.Value.ValueKind == JsonValueKind.Object &&
+                fields.TryGetValue(field.Key, out let previous) && previous.ValueKind == JsonValueKind.Object {
+                OverlayCapabilities(previous, field.Value)
+            } else { field.Value }
+        }
+        return SettingsInput.EncodeObject(fields)
+    }
 
     internal func ConfiguredOutputLimit(row NamedModelRow?) int64? ->
         if row != nil { row.Limits.MaxOutputTokens } else { catalogLimits.MaxOutputTokens }
@@ -148,20 +172,23 @@ internal sealed class ProviderConfiguration : IDisposable {
         if row != nil { row.Limits.MaxPromptTokens } else { catalogLimits.MaxPromptTokens }
 
     internal func HistoryOptions(wire string, model ModelIdentity, policy ResolvedModelPolicy,
-                                 sourceProviderType Func[string, string?], row NamedModelRow? = nil) HistoryPreparationOptions {
-        let declaration = ReasoningPolicy.Capability(row?.Capabilities ?? modelCapabilities, "vision")
+                                 sourceProviderType Func[string, string?], row NamedModelRow? = nil,
+                                 capabilities JsonElement = default(JsonElement), citations bool? = nil) HistoryPreparationOptions {
+        let declared = if capabilities.ValueKind == JsonValueKind.Undefined { row?.Capabilities ?? modelCapabilities }
+                       else { capabilities }
+        let declaration = ReasoningPolicy.Capability(declared, "vision")
         let vision = switch declaration.ValueKind {
             case JsonValueKind.True: true
             case JsonValueKind.False: false
             default: CatalogSupportsVision(model.BehaviorId)
         }
         let maxImages = row?.Limits.Vision?.MaxPromptImages ??
-            ModelCatalogEntryReader.ReadCapabilities(row?.Capabilities ?? modelCapabilities,
+            ModelCatalogEntryReader.ReadCapabilities(declared,
                 AdaptiveThinking.Unsupported)?.Limits?.Vision?.MaxPromptImages ??
             (if Type is (ProviderType.Google or ProviderType.GoogleVertex) { 3600L } else { 50L })
         return HistoryPreparationOptions(wire, Type, model.WireModel, vision,
             policy.Capabilities.CustomTools && wire is (ClientKind.Chat or ClientKind.Responses or ClientKind.WebSocketResponses),
-            policy.Capabilities.ToolCallIds, sourceProviderType, MaxPromptImages: maxImages)
+            policy.Capabilities.ToolCallIds, sourceProviderType, MaxPromptImages: maxImages, EnableCitations: citations)
     }
 
     private func CatalogSupportsVision(behaviorId string) bool {

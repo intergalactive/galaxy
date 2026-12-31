@@ -5632,6 +5632,61 @@ public partial class PermissionRequestedData {
     }
 }
 
+public partial class SessionContextChangedData {
+    private var _v_Cwd string
+    internal var _hasCwd bool
+    @JsonPropertyName("cwd")
+    @JsonPropertyOrder(0)
+    public prop Cwd string {
+        get -> _v_Cwd
+        set {
+            _v_Cwd = value
+            _hasCwd = true
+        }
+    }
+
+    @JsonPropertyName("gitRoot")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop GitRoot string?
+
+    @JsonPropertyName("repository")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Repository string?
+
+    @JsonPropertyName("hostType")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop HostType string?
+
+    @JsonPropertyName("repositoryHost")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RepositoryHost string?
+
+    @JsonPropertyName("branch")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Branch string?
+
+    @JsonPropertyName("pendingGitContext")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop PendingGitContext bool?
+
+    public init() {
+        _v_Cwd = ""
+        _hasCwd = false
+        GitRoot = nil
+        Repository = nil
+        HostType = nil
+        RepositoryHost = nil
+        Branch = nil
+        PendingGitContext = nil
+    }
+}
+
 public partial class SessionPermissionRecoveryData {
     private var _v_EpisodeId string
     internal var _hasEpisodeId bool
@@ -6377,6 +6432,7 @@ public sealed partial class SessionEvent {
             case item is PermissionCompletedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.PermissionCompletedData)
             case item is PermissionRequestedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.PermissionRequestedData)
             case item is SessionBackgroundTasksChangedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData)
+            case item is SessionContextChangedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionContextChangedData)
             case item is SessionErrorEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionErrorData)
             case item is SessionHolderRegisteredEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
             case item is SessionIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionIdleData)
@@ -6438,6 +6494,7 @@ public sealed partial class SessionEvent {
             case _ is PermissionCompletedEvent: PermissionCompletedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.PermissionCompletedData), cloned)
             case _ is PermissionRequestedEvent: PermissionRequestedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.PermissionRequestedData), cloned)
             case _ is SessionBackgroundTasksChangedEvent: SessionBackgroundTasksChangedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData), cloned)
+            case _ is SessionContextChangedEvent: SessionContextChangedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionContextChangedData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)
             case _ is SessionHolderRegisteredEvent: SessionHolderRegisteredEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionHolderRegisteredData), cloned)
             case _ is SessionIdleEvent: SessionIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionIdleData), cloned)
@@ -6660,6 +6717,16 @@ public class SessionBackgroundTasksChangedEvent : SessionEvent {
     }
 }
 
+public class SessionContextChangedEvent : SessionEvent {
+    public let Data SessionContextChangedData
+    public init(envelope SessionEventEnvelope, data SessionContextChangedData) : base(envelope, "session.context_changed", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionContextChangedData, rawData JsonElement) : base(envelope, "session.context_changed", rawData, true) {
+        Data = data
+    }
+}
+
 public class SessionErrorEvent : SessionEvent {
     public let Data SessionErrorData
     public init(envelope SessionEventEnvelope, data SessionErrorData) : base(envelope, "session.error", default(JsonElement), false) {
@@ -6871,6 +6938,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             case "permission.completed": PermissionCompletedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.PermissionCompletedData), raw)
             case "permission.requested": PermissionRequestedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.PermissionRequestedData), raw)
             case "session.background_tasks_changed": SessionBackgroundTasksChangedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData), raw)
+            case "session.context_changed": SessionContextChangedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionContextChangedData), raw)
             case "session.error": SessionErrorEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionErrorData), raw)
             case "session.holder_registered": SessionHolderRegisteredEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionHolderRegisteredData), raw)
             case "session.idle": SessionIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionIdleData), raw)
@@ -6988,6 +7056,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(SendAttachmentSelectionPosition))
 @JsonSerializable(typeof(SendAttachmentSessionReferenceData))
 @JsonSerializable(typeof(SessionBackgroundTasksChangedData))
+@JsonSerializable(typeof(SessionContextChangedData))
 @JsonSerializable(typeof(SessionErrorData))
 @JsonSerializable(typeof(SessionErrorType))
 @JsonSerializable(typeof(SessionEvent))

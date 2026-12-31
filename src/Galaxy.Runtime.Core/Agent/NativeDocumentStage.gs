@@ -30,7 +30,8 @@ internal data class PreparedNativeDocuments(Attachments JsonElement?, FallbackPa
 
 internal sealed class NativeDocumentStage(
     authorize Func[string, CancellationToken, ValueTask[NativeDocumentAccess]]? = nil,
-    maxExpandedBytes int64 = EventCoreLimits.PendingDeliveryBytes) {
+    maxExpandedBytes int64 = EventCoreLimits.PendingDeliveryBytes,
+    readInlineLimit Func[int32?]? = nil) {
     shared {
         private const MaxBytes int32 = 10 * 1024 * 1024
     }
@@ -112,7 +113,7 @@ internal sealed class NativeDocumentStage(
             candidate = FileOutcome(mime)
             if mime == nil || !supported.Contains(mime) || !NativeDocumentDetector.Available(mime) { return candidate }
             guard let length = before.ByteLength else { return candidate }
-            if length <= 0 || length > MaxBytes { return candidate }
+            if length <= 0 || length > Math.Min(MaxBytes, readInlineLimit?.Invoke() ?? MaxBytes) { return candidate }
             let allowed = await permit(before, token).ConfigureAwait(false)
             if allowed != true { return FileOutcome(mime, Denied: allowed == false) }
             if 4 * ((length + 2) / 3) > remaining { return candidate }

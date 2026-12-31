@@ -21,7 +21,8 @@ internal data class HistoryPreparationOptions(Wire string, ProviderType string, 
                                               OmitHistoricalBinaries bool = false, OnBinaryRemoval Action[int32]? = nil,
                                               SizeShape RequestHistoryShape? = nil, ResizeImage Func[ImagePart, ImagePart?]? = nil,
                                               InspectRemovableBinaries Action[int32]? = nil,
-                                              NativeDocuments IReadOnlySet[string]? = nil, MaxPromptImages int64? = nil)
+                                              NativeDocuments IReadOnlySet[string]? = nil, MaxPromptImages int64? = nil,
+                                              EnableCitations bool? = nil)
 
 internal shared class HistoryPreparation {
     private const FallbackImageLimit int32 = 50
@@ -159,7 +160,10 @@ internal shared class HistoryPreparation {
         // On the ordinary final retry, freed slots can admit current images that the cap previously hid.
         let supported = options.NativeDocuments
         let indexed = if options.Wire == ClientKind.Chat { history.ConvertAll(IndexToolImages) } else { history }
-        let filtered = if supported != nil { FilterNativeDocuments(indexed, supported) } else { indexed }
+        let documents = if supported != nil { FilterNativeDocuments(indexed, supported) } else { indexed }
+        let filtered = if options.Wire == ClientKind.Anthropic && options.EnableCitations != nil {
+            documents.ConvertAll(message -> WithDocumentCitations(message, options.EnableCitations.Value))
+        } else { documents }
         let input = if options.OmitHistoricalBinaries {
             let shape = options.SizeShape ?? RequestHistoryShape()
             RequestHistoryShaping.Apply(filtered, shape with { OmitBinaryCount = int32.MaxValue },
@@ -386,6 +390,13 @@ internal shared class HistoryPreparation {
             if kept.Length == parts.Value.Count { return message }
             return message with { Content = if kept.Length == 0 { TextContent("") } else { PartsContent(kept) } }
         })
+
+    private func WithDocumentCitations(message CanonicalMessage, enabled bool) CanonicalMessage {
+        if message.Content is not PartsContent parts || !parts.Value.Any(part -> part is FilePart) { return message }
+        return message with { Content = PartsContent(parts.Value.Select(part ->
+            if part is FilePart file { FilePart(file.Filename, file.FileData, file.Title, enabled, file.CacheControl) }
+            else { part }).ToArray()) }
+    }
 
     private func IsSvg(url string) bool ->
         url.StartsWith("data:image/svg+xml;", StringComparison.OrdinalIgnoreCase) ||

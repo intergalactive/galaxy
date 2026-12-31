@@ -48,6 +48,7 @@ public sealed class ExecutionSpawn {
     public let Terminal ExecutionTerminal?
     public let Detached bool
     public let Shell bool
+    internal let Clock TimeProvider?
 
     public convenience init(argv IEnumerable[string], cwd string, environment IEnumerable[KeyValuePair[string, string]],
                             terminal ExecutionTerminal? = nil, detached bool = false) {
@@ -55,7 +56,7 @@ public sealed class ExecutionSpawn {
     }
 
     private init(argv IEnumerable[string], cwd string, environment IEnumerable[KeyValuePair[string, string]],
-                 terminal ExecutionTerminal?, detached bool, shell bool) {
+                 terminal ExecutionTerminal?, detached bool, shell bool, clock TimeProvider? = nil) {
         Argv = ImmutableArray.CreateRange(argv)
         ArgumentException.ThrowIfNullOrEmpty(cwd)
         if Argv.IsEmpty { throw ArgumentException("Process argv must include an executable.", nameof(argv)) }
@@ -78,12 +79,13 @@ public sealed class ExecutionSpawn {
         Terminal = terminal
         Detached = detached
         Shell = shell
+        Clock = clock
     }
 
     shared {
         internal func ForShell(argv IEnumerable[string], cwd string,
-                               environment IEnumerable[KeyValuePair[string, string]]) ExecutionSpawn ->
-            ExecutionSpawn(argv, cwd, environment, nil, false, true)
+                               environment IEnumerable[KeyValuePair[string, string]], clock TimeProvider? = nil) ExecutionSpawn ->
+            ExecutionSpawn(argv, cwd, environment, nil, false, true, clock)
     }
 }
 

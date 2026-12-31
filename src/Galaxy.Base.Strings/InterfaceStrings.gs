@@ -55,6 +55,7 @@ public shared class StringKeys {
     public let S08_047 string = "S08-047"
     public let S08_048 string = "S08-048"
     public let S08_049 string = "S08-049"
+    public let S08_112 string = "S08-112"
     public let S08_125 string = "S08-125"
     public let S08_126 string = "S08-126"
     public let S08_127 string = "S08-127"
@@ -369,6 +370,7 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S08_047, "No changes made; try again with a more specific old_str."),
         StringEntry.Literal(StringKeys.S08_048, "Invalid inputs: old_str is required"),
         StringEntry.Literal(StringKeys.S08_049, "Invalid inputs: new_str is required"),
+        StringEntry(StringKeys.S08_112, "Invalid until pattern: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry.Literal(StringKeys.S08_125, "Use either edits or old_str, new_str and replace_all, not both."),
         StringEntry(StringKeys.S08_126, "Replaced <n> occurrence(s) in <path>.", "",
             []SlotBinding{SlotBinding("n", "n"), SlotBinding("path", "path")}),

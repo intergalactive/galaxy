@@ -116,7 +116,10 @@ internal sealed class OwnedExecutionProcess(process IExecutionProcess, release A
         let result = publication.Task.Unwrap()
         lock gate {
             // A second DisposeAsync may be a no-op, not confirmation of cleanup.
-            if let prior = closing { return ValueTask(prior) }
+            if let prior = closing {
+                if process is not ContainedExecutionProcess ||
+                   prior.Exception?.InnerException is not ExecutionDrainUnconfirmedException { return ValueTask(prior) }
+            }
             closing = result
         }
         publication.SetResult(FinishAsync())

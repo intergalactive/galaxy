@@ -2,9 +2,11 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.IO
+import Galaxy.Base.Patterns
 import Galaxy.Base.Processes
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
+import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
@@ -18,6 +20,19 @@ import System.Threading.Tasks
 internal enum ShellStatus { Running, Completed, Failed, Cancelled }
 internal enum ShellShutdownKind { Stopped, Error, Completed, AutoCleanup }
 internal enum ShellMode { Sync, Async }
+internal enum ShellWaitOutcome { Finished, Background, Retry }
+
+internal data class ShellRunResult(Outcome ShellWaitOutcome, Execution ShellExecution? = nil,
+                                   RetryMessage string? = nil, Poll bool = false)
+internal data class ShellReadResult(State ShellExecutionState, Output string, Matched bool,
+                                    Elapsed TimeSpan = default(TimeSpan))
+internal data class ShellListEntry(ShellId string, ExecutionId int64?, State ShellExecutionState?, Unread bool,
+                                  StartedAt DateTimeOffset?, Description string?)
+internal data class ShellCompletion(ShellId string, ExecutionId int64, State ShellExecutionState)
+internal data class ShellPlacementStamp(Cwd string?, Workspace IResolvedSessionWorkspace?)
+
+internal sealed class ShellReconfiguredException()
+    : Exception(InterfaceStrings.Format(StringKeys.S08_164))
 
 internal data class ShellShutdown(ShellId string, ExecutionId int64, Reason ShellShutdownKind,
                                   ExitCode int32?, CommandSha256 string)
@@ -25,30 +40,42 @@ internal data class ShellShutdown(ShellId string, ExecutionId int64, Reason Shel
 internal data class ShellExecutionState(Status ShellStatus, CompletedAt DateTimeOffset? = nil, Pid int32? = nil,
                                        ExitCode int32? = nil, Background bool = false, PromotedFromSync bool = false,
                                        NotificationOwed bool = false, NotificationDeferred bool = false,
-                                       BlockingReads int32 = 0)
+                                       BlockingReads int32 = 0, CleanupError string? = nil)
 
 // Per-session inputs for baking shell environments and capturing output.
 internal data class ShellSessionContext(SessionId string = "", Redaction RedactionFilter? = nil,
                                         StateDirectory string? = nil,
                                         Source Func[IReadOnlyList[KeyValuePair[string, string]]]? = nil,
                                         RipgrepDirectory string? = nil, Warn Action[string]? = nil, Windows bool? = nil,
-                                        Publish Func[EventEmission, Task]? = nil, EnsureState Action? = nil)
+                                        Publish Func[EventEmission, Task]? = nil, EnsureState Action? = nil,
+                                        HasSystemNotifications Func[bool]? = nil, Notify Action[ShellCompletion]? = nil,
+                                        Placement Func[ShellPlacementStamp]? = nil)
 
 internal sealed class ShellExecution(shellId string, id int64, command string, description string?, mode ShellMode,
                                      started DateTimeOffset, redaction RedactionFilter? = nil,
-                                     sink Action[ShellOutputChunk]? = nil, publisher ShellOutputPublisher? = nil) {
+                                     sink Action[ShellOutputChunk]? = nil, publisher ShellOutputPublisher? = nil,
+                                     generation int64 = 0, placement ShellPlacementStamp? = nil) {
     internal let ShellId string = shellId
     internal let Id int64 = id
     internal let Command string = command
     internal let Description string? = description
     internal let Mode ShellMode = mode
+    internal let Generation int64 = generation
+    internal let Placement ShellPlacementStamp? = placement
     internal let StartedAt DateTimeOffset = started
     internal let Lifetime CancellationTokenSource = CancellationTokenSource()
     internal let Ready TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     internal let Done TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    internal let Backgrounded TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     internal var State ShellExecutionState = ShellExecutionState(ShellStatus.Running, Background: mode == ShellMode.Async)
     internal var StopReason ShellShutdownKind? = nil
     internal var Cancellation Task?
+    internal var Cleanup IExecutionProcess?
+    internal var Retrying Task?
+    internal var CleanupConfirmed bool
+    internal var Announced bool
+    internal var NotificationDelivered bool
+    internal var Reconfigured bool
     internal let Publisher ShellOutputPublisher? = publisher
     internal let Output ShellOutputCapture = ShellOutputCapture(shellId, id, redaction,
         if publisher == nil { sink } else { (chunk ShellOutputChunk) -> {
@@ -58,11 +85,12 @@ internal sealed class ShellExecution(shellId string, id int64, command string, d
 }
 
 internal sealed class ShellRecord(cwd string, environment ImmutableArray[KeyValuePair[string, string]],
-                                 flags ImmutableArray[string], created DateTimeOffset) {
+                                 flags ImmutableArray[string], created DateTimeOffset, placement ShellPlacementStamp?) {
     internal let Cwd string = cwd
     internal let Environment ImmutableArray[KeyValuePair[string, string]] = environment
     internal let Flags ImmutableArray[string] = flags
     internal let CreatedAt DateTimeOffset = created
+    internal let Placement ShellPlacementStamp? = placement
     internal var CommandCount int64
     internal var Last ShellExecution?
     internal var LastLogStamp int64?
@@ -73,21 +101,183 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                                    context ShellSessionContext? = nil) {
     private let gate object = Object()
     private let session ShellSessionContext = context ?? ShellSessionContext()
+    private let lifecycle ShellLifecyclePublisher = ShellLifecyclePublisher(context?.Publish, context?.Notify, context?.Warn)
     private let secrets Dictionary[string, IDisposable] = Dictionary[string, IDisposable](StringComparer.Ordinal)
     private let records Dictionary[string, ShellRecord] = Dictionary[string, ShellRecord](StringComparer.Ordinal)
     private let reasons Queue[ShellShutdown] = Queue[ShellShutdown](100)
     private var defaults ShellOptions = ShellOptions()
     private var nextExecution int64
+    private var generation int64
     private var closing bool
+    private var systemNotifications bool
+
+    internal func SetSystemNotifications(enabled bool) -> Volatile.Write(ref systemNotifications, enabled)
 
     internal func Configure(options ShellOptions) {
-        lock gate { defaults = defaults.Overlay(options) }
+        lock gate {
+            let updated = defaults.Overlay(options)
+            if updated != defaults {
+                defaults = updated
+                generation = checked(generation + 1)
+            }
+        }
+    }
+
+    internal async func RunCommandAsync(command string, cwd string, environment IEnumerable[KeyValuePair[string, string]],
+                                        initialWait TimeSpan, token CancellationToken, id string? = nil,
+                                        mode ShellMode = ShellMode.Sync, description string? = nil,
+                                        output Action[ShellOutputChunk]? = nil, toolCallId string? = nil,
+                                        agentId string? = nil) Task[ShellRunResult] {
+        ArgumentOutOfRangeException.ThrowIfLessThan(initialWait, TimeSpan.Zero)
+        var execution ShellExecution
+        try {
+            execution = await StartAsync(command, cwd, environment, token, id, mode: mode,
+                description: description, output: output, toolCallId: toolCallId, agentId: agentId).ConfigureAwait(false)
+        } catch (error ShellReconfiguredException) {
+            return ShellRunResult(ShellWaitOutcome.Retry, RetryMessage: error.Message)
+        }
+        if mode == ShellMode.Async { return ShellRunResult(ShellWaitOutcome.Background, execution, Poll: !NotificationsEnabled()) }
+        try {
+            let _ = await Task.WhenAny(execution.Done.Task, execution.Backgrounded.Task)
+                .WaitAsync(initialWait, clock, token).ConfigureAwait(false)
+        } catch (TimeoutException) {
+            let _ = Promote(execution.ShellId, execution.Id)
+        } catch (OperationCanceledException) when token.IsCancellationRequested {
+            var stopped Task? = nil
+            lock gate {
+                if !execution.State.Background && execution.State.Status == ShellStatus.Running {
+                    CancelLocked(execution, ShellShutdownKind.Stopped)
+                    stopped = execution.Done.Task
+                }
+            }
+            if stopped != nil { await stopped.ConfigureAwait(false) }
+            rethrow
+        }
+        var background bool
+        lock gate { background = execution.State.Background }
+        if background { return ShellRunResult(ShellWaitOutcome.Background, execution, Poll: !NotificationsEnabled()) }
+        await execution.Done.Task.ConfigureAwait(false)
+        return ShellRunResult(ShellWaitOutcome.Finished, execution)
+    }
+
+    internal func Promote(id string, executionId int64) bool {
+        lock gate {
+            guard let execution = FindLocked(id, executionId) else { return false }
+            if execution.State.Status != ShellStatus.Running || execution.StopReason != nil ||
+               !execution.Ready.Task.IsCompletedSuccessfully { return false }
+            if !execution.State.Background {
+                execution.State = execution.State with { Background = true, PromotedFromSync = execution.Mode == ShellMode.Sync }
+                execution.Backgrounded.SetResult()
+                AnnounceLocked(execution)
+            }
+            return true
+        }
+    }
+
+    internal func List(backgroundOnly bool = false) ImmutableArray[ShellListEntry] {
+        lock gate {
+            let entries = ImmutableArray.CreateBuilder[ShellListEntry]()
+            let names = System.Collections.Generic.List[string](records.Keys)
+            names.Sort(StringComparer.Ordinal)
+            for name in names {
+                let execution = records[name].Last
+                if backgroundOnly && (execution == nil || !execution.Announced) { continue }
+                entries.Add(ShellListEntry(name, execution?.Id, execution?.State, execution?.Output.HasUnread == true,
+                    execution?.StartedAt, execution?.Description))
+            }
+            return entries.ToImmutable()
+        }
+    }
+
+    internal func CompletionNotifications() ImmutableArray[ShellCompletion] {
+        lock gate {
+            let result = ImmutableArray.CreateBuilder[ShellCompletion]()
+            for record in records.Values {
+                if let execution = record.Last {
+                    if execution.State.NotificationOwed && !execution.State.NotificationDeferred {
+                        result.Add(ShellCompletion(execution.ShellId, execution.Id, execution.State))
+                    }
+                }
+            }
+            return result.ToImmutable()
+        }
+    }
+
+    internal async func ReadAsync(id string, delay TimeSpan, until string?, token CancellationToken) Task[ShellReadResult?] {
+        ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.Zero)
+        var pattern EcmaRegex? = nil
+        if until != nil {
+            if until.Length > 200 { throw InvalidUntil(ShellDiagnosticStrings.UntilTooLong) }
+            if !EcmaRegex.TryCompile(until, "", true, out pattern, out _, out let message) { throw InvalidUntil(message) }
+        }
+        token.ThrowIfCancellationRequested()
+        let started = clock.GetTimestamp()
+        var execution ShellExecution
+        let blocking = delay > TimeSpan.Zero
+        lock gate {
+            if !records.TryGetValue(id, out let record) { return nil }
+            guard let current = record.Last else { return ShellReadResult(ShellExecutionState(ShellStatus.Completed), "", false) }
+            execution = current
+            if blocking {
+                execution.State = execution.State with { BlockingReads = execution.State.BlockingReads + 1,
+                    NotificationDeferred = true }
+            }
+
+        }
+        var matched = false
+        var acknowledged = false
+        try {
+            using let timeout = CancellationTokenSource(if blocking { delay } else { Timeout.InfiniteTimeSpan }, clock)
+            using let wait = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, token)
+            try {
+                if let matcher = pattern { matched = await MatchAsync(execution, matcher, blocking, wait.Token).ConfigureAwait(false) }
+                else if blocking { let _ = await Task.WhenAny(execution.Done.Task).WaitAsync(wait.Token).ConfigureAwait(false) }
+            } catch (OperationCanceledException) when timeout.IsCancellationRequested && !token.IsCancellationRequested { }
+            token.ThrowIfCancellationRequested()
+            lock gate {
+                let text = execution.Output.Acknowledge()
+                let remaining = execution.State.BlockingReads - (if blocking { 1 } else { 0 })
+                execution.State = execution.State with { NotificationOwed = false, BlockingReads = remaining,
+                    NotificationDeferred = remaining > 0 }
+                acknowledged = true
+                return ShellReadResult(execution.State, text, matched && execution.State.Status == ShellStatus.Running,
+                    clock.GetElapsedTime(started))
+            }
+        } finally {
+            if blocking && !acknowledged {
+                lock gate {
+                    let remaining = execution.State.BlockingReads - 1
+                    execution.State = execution.State with { BlockingReads = remaining, NotificationDeferred = remaining > 0 }
+                    if remaining == 0 { NotifyLocked(execution) }
+                }
+            }
+        }
+    }
+
+    private func InvalidUntil(detail string) StructuredRequestException ->
+        SessionCreate.Invalid(InterfaceStrings.Format(StringKeys.S08_112, []StringSlot{StringSlot("error", detail)}))
+
+    private async func MatchAsync(execution ShellExecution, pattern EcmaRegex, blocking bool,
+                                  token CancellationToken) Task[bool] {
+        var cursor int64 = 0
+        for {
+            token.ThrowIfCancellationRequested()
+            let (next, line, changed) = execution.Output.NextLine(cursor)
+            cursor = next
+            if line != nil {
+                let result = await pattern.MatchAsync(line, TimeSpan.FromMilliseconds(100), token, clock).ConfigureAwait(false)
+                if result == EcmaMatchOutcome.Match { return true }
+            } else {
+                if !blocking || execution.Done.Task.IsCompleted { return false }
+                let _ = await Task.WhenAny(changed, execution.Done.Task).WaitAsync(token).ConfigureAwait(false)
+            }
+        }
     }
 
     internal func RestoreEnded(id string, cwd string, environment IEnumerable[KeyValuePair[string, string]]) {
         lock gate {
             resolver.AllocatePast(id)
-            let _ = records.TryAdd(id, NewRecord(cwd, environment, tool: true))
+            let _ = records.TryAdd(id, NewRecord(cwd, environment, tool: true, placement: session.Placement?.Invoke()))
         }
     }
 
@@ -99,21 +289,28 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                                   agentId string? = nil) Task[ShellExecution] {
         token.ThrowIfCancellationRequested()
         if command.Contains('\0') { throw SessionCreate.Invalid("Invalid shell option: command.") }
+        if !ShellKillGuard.Allows(command, kind) { throw SessionCreate.Invalid(ShellDiagnosticStrings.UnsafeKill) }
         var execution ShellExecution
         var shell ShellRecord
         var logStamp int64? = nil
         lock gate {
             ObjectDisposedException.ThrowIf(closing, this)
             let shellId = id ?? resolver.AllocateId()
+            let placement = session.Placement?.Invoke()
             if records.TryGetValue(shellId, out let existing) {
                 if let current = existing.Last {
-                    if current.State.Status == ShellStatus.Running || current.Done.Task.IsFaulted {
+                    if current.State.Status == ShellStatus.Running || (current.Done.Task.IsFaulted && !current.CleanupConfirmed) {
                         throw InvalidOperationException("This shell already has a running execution.")
                     }
                 }
-                shell = existing
+                if existing.Last?.Reconfigured == true || !SamePlacement(existing.Placement, placement) {
+                    shell = NewRecord(cwd, environment, tool, placement)
+                    shell.LastLogStamp = existing.LastLogStamp
+                    shell.CommandCount = existing.CommandCount
+                    records[shellId] = shell
+                } else { shell = existing }
             } else {
-                shell = NewRecord(cwd, environment, tool)
+                shell = NewRecord(cwd, environment, tool, placement)
                 resolver.AllocatePast(shellId)
                 records.Add(shellId, shell)
             }
@@ -124,7 +321,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             } else { nil }
             let started = clock.GetUtcNow()
             execution = ShellExecution(shellId, nextExecution, command, description, mode, started,
-                session.Redaction, output, publisher)
+                session.Redaction, output, publisher, generation, placement)
             if defaults.LogShells == true {
                 let stamp = started.ToUnixTimeMilliseconds()
                 logStamp = if let last = shell.LastLogStamp { Math.Max(stamp, last + 1) } else { stamp }
@@ -144,7 +341,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         return execution
     }
 
-    internal async func StopAsync(id string, executionId int64) Task[bool] {
+    internal async func StopAsync(id string, executionId int64? = nil) Task[bool] {
         let stopped = BeginStop(id, executionId, ShellShutdownKind.Stopped)
         if stopped == nil { return false }
         await stopped.ConfigureAwait(false)
@@ -152,7 +349,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
     }
 
     internal async func CloseAsync() Task {
-        let completion = List[Task]()
+        let completion = System.Collections.Generic.List[Task]()
         lock gate {
             closing = true
             for entry in records.Values {
@@ -160,14 +357,19 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                     if execution.State.Status == ShellStatus.Running {
                         CancelLocked(execution, ShellShutdownKind.AutoCleanup)
                     }
-                    if execution.State.Status == ShellStatus.Running || execution.Done.Task.IsFaulted {
+                    if execution.Cleanup != nil && execution.Done.Task.IsFaulted {
+                        completion.Add(RetryLocked(execution, ShellShutdownKind.AutoCleanup))
+                    } else if execution.State.Status == ShellStatus.Running || (execution.Done.Task.IsFaulted && !execution.CleanupConfirmed) {
                         completion.Add(execution.Done.Task)
                     }
                 }
             }
         }
         try { await Task.WhenAll(completion).ConfigureAwait(false) }
-        finally { ReleaseSecrets() }
+        finally {
+            ReleaseSecrets()
+            await lifecycle.CloseAsync().ConfigureAwait(false)
+        }
     }
 
     private func ReleaseSecrets() {
@@ -185,20 +387,6 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         }
     }
 
-    internal func SetNotification(id string, executionId int64, owed bool, deferred bool,
-                                  blockingReads int32, promote bool = false) bool {
-        ArgumentOutOfRangeException.ThrowIfNegative(blockingReads)
-        lock gate {
-            if let current = FindLocked(id, executionId) {
-                current.State = current.State with { NotificationOwed = owed, NotificationDeferred = deferred,
-                    BlockingReads = blockingReads, Background = current.State.Background || promote,
-                    PromotedFromSync = current.State.PromotedFromSync || (promote && current.Mode == ShellMode.Sync) }
-                return true
-            }
-            return false
-        }
-    }
-
     internal func Shutdowns() ImmutableArray[ShellShutdown] {
         lock gate { return ImmutableArray.CreateRange(reasons) }
     }
@@ -206,13 +394,42 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
     private func FindLocked(id string, executionId int64) ShellExecution? ->
         if records.TryGetValue(id, out let shell) && shell.Last?.Id == executionId { shell.Last } else { nil }
 
-    private func BeginStop(id string, executionId int64, reason ShellShutdownKind) Task? {
+    private func BeginStop(id string, executionId int64?, reason ShellShutdownKind) Task? {
         lock gate {
-            let execution = FindLocked(id, executionId)
+            let execution = if let expected = executionId { FindLocked(id, expected) }
+                            else if records.TryGetValue(id, out let record) { record.Last } else { nil }
             if execution == nil { return nil }
+            if execution.Cleanup != nil && execution.Done.Task.IsFaulted { return RetryLocked(execution, reason) }
             if execution.State.Status == ShellStatus.Running { CancelLocked(execution, reason) }
-            else if !execution.Done.Task.IsFaulted { return nil }
+            else if !execution.Done.Task.IsFaulted || execution.CleanupConfirmed { return nil }
             return execution.Done.Task
+        }
+
+    }
+
+    private func RetryLocked(execution ShellExecution, reason ShellShutdownKind) Task {
+        if let retry = execution.Retrying {
+            if !retry.IsCompleted { return retry }
+        }
+        let process = execution.Cleanup!!
+        let released = process.DisposeAsync()
+        let retry = ConfirmRetryAsync(execution, released, reason)
+        execution.Retrying = retry
+        return retry
+    }
+
+    private async func ConfirmRetryAsync(execution ShellExecution, released ValueTask, reason ShellShutdownKind) Task {
+        await released.ConfigureAwait(false)
+        lock gate {
+            execution.Cleanup = nil
+            execution.CleanupConfirmed = true
+            execution.State = execution.State with { Status = ShellStatus.Cancelled, CompletedAt = clock.GetUtcNow(),
+                CleanupError = nil }
+            RecordShutdownLocked(execution, reason, execution.State.ExitCode)
+            if execution.Announced {
+                execution.Announced = false
+                lifecycle.Changed()
+            }
         }
     }
 
@@ -232,7 +449,8 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
     }
 
     // Bakes the shell-safe environment from the live process environment, then applies the overlay.
-    private func NewRecord(cwd string, overlay IEnumerable[KeyValuePair[string, string]], tool bool) ShellRecord {
+    private func NewRecord(cwd string, overlay IEnumerable[KeyValuePair[string, string]], tool bool,
+                           placement ShellPlacementStamp? = nil) ShellRecord {
         let windows = session.Windows ?? OperatingSystem.IsWindows()
         let source = session.Source?.Invoke() ?? ShellEnvironment.ReadProcess()
         let secretNames = defaults.SecretNames ?? ImmutableArray[string].Empty
@@ -242,7 +460,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         for warning in built.Warnings { Warn(warning) }
         for value in built.Secrets { RegisterSecret(value) }
         let comparison = if windows { StringComparer.OrdinalIgnoreCase } else { StringComparer.Ordinal }
-        let variables = List[KeyValuePair[string, string]](built.Variables)
+        let variables = System.Collections.Generic.List[KeyValuePair[string, string]](built.Variables)
         for item in overlay {
             if ShellEnvironment.IsSensitive(item.Key, secretNames) { RegisterSecret(item.Value) }
             if ShellEnvironment.IsBlocked(item.Key, secretNames) || comparison.Equals(item.Key, "GALAXY_AGENT_SESSION_ID") { continue }
@@ -250,7 +468,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             let _ = variables.RemoveAll(entry -> comparison.Equals(entry.Key, item.Key))
             variables.Add(item)
         }
-        return ShellRecord(cwd, variables.ToImmutableArray(), defaults.Flags(kind, tool), clock.GetUtcNow())
+        return ShellRecord(cwd, variables.ToImmutableArray(), defaults.Flags(kind, tool), clock.GetUtcNow(), placement)
     }
 
     private func RegisterSecret(value string) {
@@ -267,11 +485,23 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         lock gate {
             if caller.IsCancellationRequested { CancelLocked(execution, ShellShutdownKind.Stopped) }
             if execution.StopReason != nil { return false }
+            CheckContextLocked(execution)
             execution.State = execution.State with { Pid = pid }
             execution.Ready.SetResult()
+            if execution.State.Background { AnnounceLocked(execution) }
             return true
         }
     }
+
+    private func CheckContextLocked(execution ShellExecution) {
+        if execution.Generation != generation || !SamePlacement(execution.Placement, session.Placement?.Invoke()) {
+            throw ShellReconfiguredException()
+        }
+    }
+
+    private func SamePlacement(before ShellPlacementStamp?, after ShellPlacementStamp?) bool ->
+        string.Equals(before?.Cwd, after?.Cwd, StringComparison.Ordinal) &&
+        object.ReferenceEquals(before?.Workspace, after?.Workspace)
 
     private async func RunAsync(shell ShellRecord, execution ShellExecution, logStamp int64?, caller CancellationToken) Task {
         let token = execution.Lifetime.Token
@@ -285,7 +515,8 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             if let stamp = logStamp { OpenLog(execution, stamp) }
             let launch = target(shell.Cwd)
             let argv = await BuildArgvAsync(launch, shell, execution.Command, token).ConfigureAwait(false)
-            let launched = await launch.SpawnAsync(ExecutionSpawn.ForShell(argv, shell.Cwd, shell.Environment), token).ConfigureAwait(false)
+            lock gate { CheckContextLocked(execution) }
+            let launched = await launch.SpawnAsync(ExecutionSpawn.ForShell(argv, shell.Cwd, shell.Environment, clock), token).ConfigureAwait(false)
             process = launched
             if !PublishLaunch(execution, launched.ProcessId, caller) { throw OperationCanceledException(token) }
             let stdout = launched.StandardOutput
@@ -305,20 +536,32 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         } catch (ex ContainmentCleanupUnconfirmedException) {
             error = ex
             cleanupFailure = ex
+        } catch (ex ExecutionDrainUnconfirmedException) {
+            error = ex
+            cleanupFailure = ex
         } catch (ex Exception) { error = ex }
         if error != nil && readers != nil {
             lock gate { execution.Cancellation = execution.Cancellation ?? execution.Lifetime.CancelAsync() }
             // Aborted readers can outlive even a successful disposal; observe their late faults.
             ShellProcessTasks.ObserveFault(readers)
         }
-        if process != nil {
+        if process != nil && cleanupFailure is not ExecutionDrainUnconfirmedException {
             try { await process.DisposeAsync().ConfigureAwait(false) }
             catch (ex Exception) { cleanupFailure = cleanupFailure ?? ex }
+        }
+        if cleanupFailure is ExecutionDrainUnconfirmedException {
+            lock gate { execution.Cleanup = process }
         }
         execution.Output.Close(truncated: error != nil && readers != nil)
         // Every chunk is published before the execution reports completion.
         if let publisher = execution.Publisher { await publisher.CompleteAsync().ConfigureAwait(false) }
-        await FinishAsync(execution, code, error, cleanupFailure, caller).ConfigureAwait(false)
+        await FinishAsync(execution, code, error, cleanupFailure, caller, NotificationsEnabled()).ConfigureAwait(false)
+    }
+
+    private func NotificationsEnabled() bool {
+        if Volatile.Read(in systemNotifications) { return true }
+        try { return session.HasSystemNotifications?.Invoke() == true }
+        catch (Exception) { return false }
     }
 
     private async func BuildArgvAsync(launch BoundExecutionTarget, shell ShellRecord, command string,
@@ -334,7 +577,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
     }
 
     private async func FinishAsync(execution ShellExecution, code int32?, error Exception?,
-                                   cleanupFailure Exception?, caller CancellationToken) Task {
+                                   cleanupFailure Exception?, caller CancellationToken, notifications bool) Task {
         var cancellation Task?
         lock gate {
             if !execution.Ready.Task.IsCompleted && caller.IsCancellationRequested {
@@ -343,18 +586,18 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             cancellation = execution.Cancellation
             // Failed cleanup can also leave a cancellation callback blocked on the provider.
             if cancellation == nil || cleanupFailure != nil {
-                FinishLocked(execution, code, error, cleanupFailure, caller)
+                FinishLocked(execution, code, error, cleanupFailure, caller, notifications)
                 return
             }
         }
         var failure = error
         try { await cancellation!!.ConfigureAwait(false) }
         catch (ex Exception) { failure = failure ?? ex }
-        lock gate { FinishLocked(execution, code, failure, cleanupFailure, caller) }
+        lock gate { FinishLocked(execution, code, failure, cleanupFailure, caller, notifications) }
     }
 
     private func FinishLocked(execution ShellExecution, code int32?, error Exception?,
-                              cleanupFailure Exception?, caller CancellationToken) {
+                              cleanupFailure Exception?, caller CancellationToken, notifications bool) {
         let reason = if cleanupFailure != nil { ShellShutdownKind.Error } else {
             execution.StopReason ??
                 (if error != nil || code != 0 { ShellShutdownKind.Error } else { ShellShutdownKind.Completed })
@@ -364,16 +607,24 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             case ShellShutdownKind.Completed: ShellStatus.Completed
             default: ShellStatus.Failed
         }
-        execution.State = execution.State with { Status = status, CompletedAt = clock.GetUtcNow(), ExitCode = code }
-        if reasons.Count == 100 { let _ = reasons.Dequeue() }
-        let hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(execution.Command))).ToLowerInvariant()
-        reasons.Enqueue(ShellShutdown(execution.ShellId, execution.Id, reason, code, hash))
+        let owed = execution.Announced && notifications && status != ShellStatus.Cancelled && cleanupFailure == nil
+        execution.State = execution.State with { Status = status, CompletedAt = clock.GetUtcNow(), ExitCode = code,
+            NotificationOwed = owed, NotificationDeferred = owed && execution.State.BlockingReads > 0,
+            CleanupError = cleanupFailure?.Message }
+        if execution.Announced && cleanupFailure == nil {
+            execution.Announced = false
+            lifecycle.Changed()
+        }
+        NotifyLocked(execution)
+        RecordShutdownLocked(execution, reason, code)
+        execution.Reconfigured = error is ShellReconfiguredException && cleanupFailure == nil
         if !execution.Ready.Task.IsCompleted {
             if execution.StopReason != nil {
                 execution.Ready.SetCanceled(if caller.IsCancellationRequested { caller } else { execution.Lifetime.Token })
             } else {
                 execution.Ready.SetException(cleanupFailure ?? error ?? InvalidOperationException())
             }
+
         }
         if cleanupFailure != nil && execution.Cancellation != nil {
             let cancellation = execution.Cancellation!!
@@ -387,6 +638,33 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             execution.Done.SetException(cleanupFailure)
             // A background execution may fail before anyone joins it.
             let _ = execution.Done.Task.Exception
+        }
+    }
+
+    private func RecordShutdownLocked(execution ShellExecution, reason ShellShutdownKind, code int32?) {
+        if reasons.Count == 100 { let _ = reasons.Dequeue() }
+        let hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(execution.Command))).ToLowerInvariant()
+        reasons.Enqueue(ShellShutdown(execution.ShellId, execution.Id, reason, code, hash))
+    }
+
+    private func AnnounceLocked(execution ShellExecution) {
+        if !execution.Announced {
+            execution.Announced = true
+            lifecycle.Changed()
+        }
+    }
+
+    private func NotifyLocked(execution ShellExecution) {
+        if execution.State.NotificationOwed && !execution.State.NotificationDeferred {
+            lifecycle.Notify(() -> {
+                lock gate {
+                    if execution.State.NotificationOwed && !execution.State.NotificationDeferred && !execution.NotificationDelivered {
+                        execution.NotificationDelivered = true
+                        return ShellCompletion(execution.ShellId, execution.Id, execution.State)
+                    }
+                    return nil
+                }
+            })
         }
     }
 

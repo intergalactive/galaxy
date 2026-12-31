@@ -46,12 +46,14 @@ internal sealed class LocalExecutionTarget : IExecutionTarget {
         if request.Shell && !Directory.Exists(cwd) { throw MissingShellDirectory(request.Cwd) }
         let driver = ContainmentLaunch(request.Argv[0], arguments, cwd, environment, request.Shell)
         let process = await ProcessContainment.StartAsync(driver, supervisor, token, launchers.UnixPipeDirectory).ConfigureAwait(false)
-        return ContainedExecutionProcess(process, nullInput: request.Shell)
+        return ContainedExecutionProcess(process, request.Clock, nullInput: request.Shell)
     }
 
     private func MissingShellDirectory(path string) DirectoryNotFoundException ->
         DirectoryNotFoundException("Shell working directory does not exist: $path")
 }
+
+internal sealed class ExecutionDrainUnconfirmedException(cause Exception) : IOException(cause.Message, cause)
 
 internal sealed class ContainedExecutionProcess(process ProcessContainment, clock TimeProvider? = nil,
                                                  nullInput bool = false) : IExecutionProcess {
@@ -60,6 +62,8 @@ internal sealed class ContainedExecutionProcess(process ProcessContainment, cloc
     private var exitCode int32?
     private var closed bool
     private var disposal Task?
+    private var forceOnRetry bool
+    private let time TimeProvider = clock ?? TimeProvider.System
 
     public prop ProcessId int32? -> process.RootPid
     public prop StandardInput Stream -> if nullInput { Stream.Null } else { process.StandardInput }
@@ -76,12 +80,12 @@ internal sealed class ContainedExecutionProcess(process ProcessContainment, cloc
                 exitCode = await ObserveExitAsync(lifetime.Token).ConfigureAwait(false)
                 if let code = exitCode { return code }
             } finally { let _ = gate.Release() }
-            await Task.Delay(20, lifetime.Token).ConfigureAwait(false)
+            await Task.Delay(TimeSpan.FromMilliseconds(20), time, lifetime.Token).ConfigureAwait(false)
         }
     }
 
     private async func ObserveExitAsync(token CancellationToken) Task[int32?] {
-        using let timeout = CancellationTokenSource(TimeSpan.FromSeconds(5), clock ?? TimeProvider.System)
+        using let timeout = CancellationTokenSource(TimeSpan.FromSeconds(5), time)
         using let deadline = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token)
         try {
             return await process.TryGetExitCodeAsync(deadline.Token).ConfigureAwait(false)
@@ -95,7 +99,7 @@ internal sealed class ContainedExecutionProcess(process ProcessContainment, cloc
         await gate.WaitAsync().ConfigureAwait(false)
         try {
             if !closed {
-                await process.TerminateAsync(TimeSpan.Zero).ConfigureAwait(false)
+                await TerminateAsync().ConfigureAwait(false)
             }
         } finally { let _ = gate.Release() }
     }
@@ -105,11 +109,21 @@ internal sealed class ContainedExecutionProcess(process ProcessContainment, cloc
         await gate.WaitAsync().ConfigureAwait(false)
         try {
             if !closed {
+                if nullInput { await TerminateAsync().ConfigureAwait(false) }
                 closed = true
                 // ProcessContainment disposal is one-shot. Reobserve its result on subsequent calls.
                 disposal = process.DisposeAsync(TimeSpan.Zero).AsTask()
             }
             await disposal!!.ConfigureAwait(false)
         } finally { let _ = gate.Release() }
+    }
+
+    private async func TerminateAsync() Task {
+        let grace = if nullInput && !forceOnRetry { TimeSpan.FromSeconds(5) } else { TimeSpan.Zero }
+        try { await process.TerminateAsync(grace, time).ConfigureAwait(false) }
+        catch (error TimeoutException) when nullInput {
+            forceOnRetry = true
+            throw ExecutionDrainUnconfirmedException(error)
+        }
     }
 }

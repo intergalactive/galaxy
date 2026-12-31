@@ -137,7 +137,7 @@ internal shared class WindowsContainment {
             using let process = SafeFileHandle(child.Process, true)
             if launch.Shell && WindowsNative.ResumeThread(thread) == UInt32.MaxValue { Check(0) }
             writer.WriteLine(child.Pid.ToString(CultureInfo.InvariantCulture))
-            Serve(job, process, int32(child.Pid), reader, writer)
+            Serve(job, process, int32(child.Pid), reader, writer, launch.Shell)
             owned = nil
             return (job, 0)
         } catch (ex Exception) {
@@ -188,7 +188,9 @@ internal shared class WindowsContainment {
         return info.ActiveProcesses
     }
 
-    private func Serve(job SafeFileHandle, process SafeFileHandle, rootPid int32, reader StreamReader, writer StreamWriter) {
+    private func Serve(job SafeFileHandle, process SafeFileHandle, rootPid int32, reader StreamReader, writer StreamWriter,
+                       shell bool) {
+        var fallbackAttempted = false
         for {
             let command = reader.ReadLine()
             if command == nil {
@@ -198,13 +200,42 @@ internal shared class WindowsContainment {
                 writer.WriteLine(ContainmentSupervisor.HandleCommand(() -> Snapshot(job, process, rootPid)))
             } else if command == "kill" {
                 writer.WriteLine(ContainmentSupervisor.HandleCommand(() -> {
-                    Check(WindowsNative.TerminateJob(job, 1))
+                    if ActiveProcesses(job) != 0 {
+                        let useFallback = shell && !fallbackAttempted && rootPid > 1 && TryExitCode(process) == nil
+                        let terminated = WindowsNative.TerminateJob(job, 1)
+                        let error = Marshal.GetLastPInvokeError()
+                        if useFallback {
+                            fallbackAttempted = true
+                            // The retained root process handle prevents its PID from being reused.
+                            TryTaskkill(rootPid)
+                        }
+                        if terminated == 0 && ActiveProcesses(job) != 0 {
+                            throw Win32Exception(error)
+                        }
+                    }
                     return "ok"
                 }))
             } else {
                 throw IOException("Unknown containment supervisor request.")
             }
+
         }
+    }
+
+    private func TryTaskkill(pid int32) {
+        try {
+            let system = Environment.SystemDirectory
+            let binary = Path.Combine(system, "taskkill.exe")
+            let args = []string{"/PID", pid.ToString(CultureInfo.InvariantCulture), "/T", "/F"}
+            let environment = []KeyValuePair[string, string?]{
+                KeyValuePair[string, string?]("SystemRoot", Path.GetDirectoryName(system))}
+            using let job = CreateOwnedJob()
+            let child = Create(ContainmentLaunch(binary, args, system, environment), job, nil)
+            using let thread = SafeFileHandle(child.Thread, true)
+            using let process = SafeFileHandle(child.Process, true)
+            let _ = WindowsNative.WaitForSingleObject(process, 5000)
+        } catch (Win32Exception) { }
+          catch (IOException) { }
     }
 
     private func Create(info ContainmentLaunch, job SafeFileHandle?, pipes WindowsDriverPipes?,
@@ -213,38 +244,40 @@ internal shared class WindowsContainment {
         var attributes nint = 0
         var attributesReady = false
         try {
-            using let nullInput = if info.Shell && pipes != nil { OpenInheritedFile("NUL", true, share: 3) } else { nil }
             var startup = default(WindowsStartupInfoEx)
             startup.Size = uint32(Marshal.SizeOf[WindowsStartupInfoEx]() - IntPtr.Size)
             var flags uint32 = 0x08000400 // CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
             var inherit = 0
-            if pipes != nil {
+            if pipes != nil || job != nil {
                 let ownedJob = job ?? throw InvalidOperationException("Driver startup requires a job.")
+                let count uint32 = if pipes == nil { 1 } else { 2 }
                 var size nuint = 0
-                let _ = WindowsNative.InitAttributes(0, 2, 0, ref size)
+                let _ = WindowsNative.InitAttributes(0, count, 0, ref size)
                 if size == 0 {
                     Check(0)
                 }
                 attributes = Allocate(nint(size), allocations)
-                Check(WindowsNative.InitAttributes(attributes, 2, 0, ref size))
+                Check(WindowsNative.InitAttributes(attributes, count, 0, ref size))
                 attributesReady = true
                 let jobs = Allocate(IntPtr.Size, allocations)
                 Marshal.WriteIntPtr(jobs, ownedJob.DangerousGetHandle())
                 Check(WindowsNative.SetAttribute(attributes, 0, 0x0002000D, jobs, nuint(IntPtr.Size), 0, 0))
-                let handles = Allocate(IntPtr.Size * 3, allocations)
                 startup.Size = uint32(Marshal.SizeOf[WindowsStartupInfoEx]())
-                startup.Flags = 0x100
-                startup.Input = (nullInput ?? pipes.Input).DangerousGetHandle()
-                startup.Output = pipes.Output.DangerousGetHandle()
-                startup.Error = pipes.Error.DangerousGetHandle()
                 startup.Attributes = attributes
-                Marshal.WriteIntPtr(handles, 0, startup.Input)
-                Marshal.WriteIntPtr(handles, IntPtr.Size, startup.Output)
-                Marshal.WriteIntPtr(handles, IntPtr.Size * 2, startup.Error)
-                Check(WindowsNative.SetAttribute(attributes, 0, 0x00020002, handles, nuint(IntPtr.Size * 3), 0, 0))
                 flags |= 0x00080000 // EXTENDED_STARTUPINFO_PRESENT
-                if info.Shell { flags |= 0x00000004 } // CREATE_SUSPENDED
-                inherit = 1
+                if pipes != nil {
+                    let handles = Allocate(IntPtr.Size * 3, allocations)
+                    startup.Flags = 0x100
+                    startup.Input = pipes.Input.DangerousGetHandle()
+                    startup.Output = pipes.Output.DangerousGetHandle()
+                    startup.Error = pipes.Error.DangerousGetHandle()
+                    Marshal.WriteIntPtr(handles, 0, startup.Input)
+                    Marshal.WriteIntPtr(handles, IntPtr.Size, startup.Output)
+                    Marshal.WriteIntPtr(handles, IntPtr.Size * 2, startup.Error)
+                    Check(WindowsNative.SetAttribute(attributes, 0, 0x00020002, handles, nuint(IntPtr.Size * 3), 0, 0))
+                    if info.Shell { flags |= 0x00000004 } // CREATE_SUSPENDED
+                    inherit = 1
+                }
             }
 
             let command = StringBuilder()
@@ -286,14 +319,14 @@ internal shared class WindowsContainment {
 
     private func OpenChildPipe(name string, childReads bool) SafeFileHandle -> OpenInheritedFile("\\\\.\\pipe\\$name", childReads)
 
-    private func OpenInheritedFile(file string, childReads bool, share uint32 = 0) SafeFileHandle {
+    private func OpenInheritedFile(file string, childReads bool) SafeFileHandle {
         var security = default(WindowsSecurityAttributes)
         security.Size = uint32(Marshal.SizeOf[WindowsSecurityAttributes]())
         security.Inherit = 1 // Only the dedicated, single-launch supervisor opens these.
         let path = Marshal.StringToHGlobalUni(file)
         try {
             let handle = WindowsNative.OpenFile(path, if childReads { 0x80000000U } else { 0x40000000U },
-                                                share, ref security, 3, 0, 0)
+                                                0, ref security, 3, 0, 0)
             if handle.IsInvalid {
                 Check(0)
             }

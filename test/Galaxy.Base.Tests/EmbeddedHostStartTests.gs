@@ -396,6 +396,7 @@ public class EmbeddedHostStartTests {
         let server = await Start(process, args, errors, runtimeModulePath: module)
         Assert.True(server != 0U, errors.ToString())
         var shuttingDown = false
+        let clock = ShellEscalationClock()
         try {
             let target = process.FindServer(server)!!.Execution.Bind(ExecutionPlacement.Host)
             let request = ExecutionSpawn(FixtureArguments("tree", "inherit"), data, FixtureEnvironment())
@@ -407,14 +408,42 @@ public class EmbeddedHostStartTests {
             using let secondOut = StreamReader(second.StandardOutput)
             using let secondRoot = Process.GetProcessById(int32.Parse((await secondOut.ReadLineAsync(watchdog.Token))!!))
             using let secondLeaf = Process.GetProcessById(int32.Parse((await secondOut.ReadLineAsync(watchdog.Token))!!))
-            let members = []Process{firstRoot, firstLeaf, secondRoot, secondLeaf}
+            using let launchingShell = CancellationTokenSource(TestWatchdog.Timeout)
+            let shellArgs = []string{ExecutionTests.Dotnet(), Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"), "shell-tree"}
+            let attached = await target.SpawnAsync(ExecutionSpawn.ForShell(shellArgs,
+                data, ShellManagerTests.NativeEnvironment(), clock), launchingShell.Token)
+            using let runningShell = CancellationTokenSource(TestWatchdog.Timeout)
+            let pids = await ShellManagerTests.ReadTreePidsAsync(attached, runningShell.Token)
+            using let root = Process.GetProcessById(pids[0])
+            using let middle = Process.GetProcessById(pids[1])
+            using let leaf = Process.GetProcessById(pids[2])
+            let members = []Process{firstRoot, firstLeaf, secondRoot, secondLeaf, root, middle, leaf}
             for member in members { Assert.False(member.HasExited) }
             shuttingDown = true
-            Assert.True(await process.HostShutdownAsync(server).WaitAsync(watchdog.Token))
-            for member in members { await member.WaitForExitAsync(watchdog.Token) }
+            using let stopping = CancellationTokenSource(TestWatchdog.Timeout)
+            let shutdown = process.HostShutdownAsync(server)
+            await DriveShellShutdownAsync(shutdown, clock, stopping.Token)
+            Assert.True(await shutdown)
+            for member in members { await member.WaitForExitAsync(stopping.Token) }
         } finally {
-            if !shuttingDown { Assert.True(await process.HostShutdownAsync(server).WaitAsync(watchdog.Token)) }
+            if !shuttingDown {
+                using let cleanup = CancellationTokenSource(TestWatchdog.Timeout)
+                let shutdown = process.HostShutdownAsync(server)
+                await DriveShellShutdownAsync(shutdown, clock, cleanup.Token)
+                Assert.True(await shutdown)
+            }
         }
+    }
+
+    private async func DriveShellShutdownAsync(shutdown Task, clock ShellEscalationClock, token CancellationToken) Task {
+        if !OperatingSystem.IsWindows() {
+            using let next = CancellationTokenSource.CreateLinkedTokenSource(token)
+            let poll = clock.NextPollAsync(next.Token)
+            if await Task.WhenAny(shutdown, poll).WaitAsync(token) != shutdown {
+                clock.Advance(TimeSpan.FromSeconds(5))
+            } else { next.Cancel() }
+        }
+        await clock.DriveUntilAsync(shutdown, token)
     }
 
     @Theory

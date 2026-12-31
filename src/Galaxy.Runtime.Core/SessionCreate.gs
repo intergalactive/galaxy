@@ -63,6 +63,7 @@ internal sealed class SessionCreatePlan(
         if session.NativeId != Id { throw InvalidOperationException("The native session ID differs from the requested ID.") }
         let route = session.Route!!
         route.Services.ConfigureShells(shellOptions, inheritedShells)
+        route.Services.SetShellNotifications(features.Capabilities.Contains("system-notifications"))
         route.Mode.Current = Mode
         route.Permissions.Initial = permission
         route.WorkingDirectory.Trusted = Trust

@@ -146,6 +146,7 @@ internal shared class SessionResume {
                 }
                 route.Tools.Configuration = tools
                 route.Services.ConfigureShells(plan.Shells)
+                route.Services.SetShellNotifications(prompt.Features.Capabilities.Contains("system-notifications"))
                 if plan.External.Wire.ValueKind != JsonValueKind.Undefined {
                     connection.TrackDirectExternalToolsLocked(session, !plan.External.Tools.IsEmpty)
                 }

@@ -100,6 +100,61 @@ public class ExternalToolRoundTripTests {
         } finally { owner.Dispose() }
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func DisconnectRemovesTheExternalToolRegistration(direct bool) Task {
+        await using let rig = Rig.Open(registerAtCreate: false)
+        using let registrar = if direct { rig.Engine.OpenDirectConnection() }
+                             else { rig.Engine.OpenConnection(authenticated: true) }
+        using let attached = if direct { nil } else { registrar.AttachSession(rig.Session) }
+        let _ = await Rpc(registrar, rig.Session, ExternalToolRpc.SetMethod, "{\"tools\":$Tools}")
+        Assert.Single(rig.Route.Tools.Configuration.Registrations)
+
+        registrar.Dispose()
+        await registrar.CloseCompletion.WaitAsync(watchdog)
+
+        // Inspect before a metadata read can lazily prune the disconnected owner.
+        Assert.Empty(rig.Route.Tools.Configuration.Registrations)
+        Assert.Same(rig.Session, rig.Engine.FindSession(SessionId))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func StaleDisconnectPreservesTheReplacementExternalToolRegistration(extension bool) Task {
+        await using let rig = Rig.Open(registerAtCreate: false)
+        using let stale = rig.Engine.OpenConnection(authenticated: true, extension: extension)
+        using let attached = stale.AttachSession(rig.Session)
+        let _ = await Rpc(stale, rig.Session, ExternalToolRpc.SetMethod, "{\"tools\":$Tools}")
+        let input = Pipe()
+        let closing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseCleanup = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let serving = stale.RunFramedAsync(input.Reader, FramingKind.Ndjson, InProcessFrameSink(_ -> {}), rig.Engine.Clock,
+            () -> {}, CancellationToken.None, onInputEnd: () -> {
+                closing.SetResult()
+                releaseCleanup.Task.GetAwaiter().GetResult()
+            })
+        input.Writer.Complete()
+        try {
+            await closing.Task.WaitAsync(watchdog)
+            // The old connection is fenced, but its registration has not been cleaned up yet.
+            Assert.Equal(stale.ExternalToolOwnerId,
+                Assert.Single(Assert.Single(rig.Route.Tools.Configuration.Registrations).Tools).ExternalOwnerId)
+            let replacement = Tools.Replace("\"external\"", "\"replacement\"", StringComparison.Ordinal)
+            let _ = await Rpc(rig.Owner, rig.Session, ExternalToolRpc.SetMethod, "{\"tools\":$replacement}")
+        } finally {
+            releaseCleanup.SetResult()
+            await serving.WaitAsync(watchdog)
+            await stale.CloseCompletion.WaitAsync(watchdog)
+        }
+
+        let current = await Rpc(rig.Owner, rig.Session, "session.tools.getCurrentMetadata", "{}")
+        let tool = Assert.Single(current.GetProperty("tools").EnumerateArray())
+        Assert.Equal("lookup", tool.GetProperty("name").GetString())
+        Assert.Equal("replacement", tool.GetProperty("description").GetString())
+    }
+
     @Fact
     public async func KillingTheClientTransportRejectsItsPendingCallAndReapsTheSession() Task {
         await using let rig = Rig.Open(registerAtCreate: false)

@@ -36,18 +36,18 @@ Extension connections, supervised-host connections and borrowed attachments
 
 The connection owns these callbacks:
 
-| Callback | Owner | Where it lives |
+| Callback | Owner | Implementation / teardown and replacement coverage |
 | --- | --- | --- |
-| External tool | Registrar | The connection's `Registry.ExternalTools` |
-| Client command | Declarer | The connection's `Registry.Commands` |
-| `systemMessage.transform` | Declarer | The connection's `Registry.CallbackFlags` |
-| `providerToken.getToken` | Last configurer | The connection's `Registry.Providers` |
-| sessionFs provider | Registrar | Not built yet |
+| External tool | Registrar | Session tool registrations, keyed by owning connection; covered by `ExternalToolRoundTripTests` |
+| Client command | Declarer | Not implemented; tested when its slice lands |
+| `systemMessage.transform` | Declarer | Not implemented; tested when its slice lands |
+| `providerToken.getToken` | Last configurer | Not implemented; tested when its slice lands |
+| sessionFs provider | Registrar | Not implemented; tested when its slice lands |
 | `documentation.lookup` | The connection that set `hasDocumentationHandler` | Not built yet |
 
 Closing a connection releases only the entries that it owns. In the pending
-request table, the first valid answer wins and later answers fail (02 §7.5:
-"the first answer wins"); ADR-0208 already implements that rule.
+request table, the first valid answer wins and later answers fail
+(02 §11.2 and §8.2); ADR-0208 already implements that rule.
 
 ### Idle timeout
 

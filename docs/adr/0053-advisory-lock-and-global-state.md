@@ -19,8 +19,7 @@ launch roots or loading settings layers. Publication uses the existing
   five-second budget, driven by the runtime clock.
 - Settings and GlobalState writers hold an exclusive lease on the resolved
   target's `.lock` sidecar from before the fresh read through publication
-  and cache refresh. An empty regular file is sufficient: Unix holds
-  `flock(LOCK_EX | LOCK_NB)` on the
+  and cache refresh. Unix holds `flock(LOCK_EX | LOCK_NB)` on the
   open file; Windows opens it without sharing. The runtime leaves the sidecar
   in place so waiters cannot lock separate files across an unlink. On Unix,
   disposal explicitly unlocks before closing so a descriptor temporarily
@@ -33,9 +32,10 @@ launch roots or loading settings layers. Publication uses the existing
   two-space JSON with a final LF. A multi-key edit publishes one object;
   separate successful edits are never rolled back. Whole-file replacement
   requires the exact snapshot for the same file. Per-key guards compare
-  presence/value and a process-local mutation revision; even same-value local
-  writes change the revision. An observed external byte change invalidates all
-  guards on that file. No revision metadata is written.
+  presence/value and a mutation revision. Even same-value writes change the
+  revision. Local writes invalidate only the touched keys' guards. A changed
+  sidecar revision from another process or an observed external byte change
+  invalidates all guards on that file.
 - Values follow JavaScript JSON semantics: IEEE 754 doubles use `JSON.stringify` formatting, so integers above `2^53` can lose precision and non-finite numbers become `null`, matching the reference implementation.
 - JSON strings and member names preserve escaped isolated UTF-16 code units.
   Settings lookup compares member names as UTF-16 code units, so an unknown
@@ -60,7 +60,7 @@ launch roots or loading settings layers. Publication uses the existing
   selecting a winner. Malformed files read as an empty view; writes never
   publish a salvaged or malformed object, even to repair it. The user can fix
   the file in an editor. The in-process cache is keyed by resolved path and
-  reuses immutable parsed snapshots for unchanged bytes. Loading, disk
+  reuses immutable parsed snapshots for unchanged observations. Loading, disk
   writes and cache refresh use the same per-file lock. No file is loaded or
   created at embedded host startup.
 - The read-only config section routes each key to one explicitly declared
@@ -78,9 +78,24 @@ the sidecar with an atomic no-replace rename. A competing writer opens the
 winner instead of replacing its inode. Existing sidecars with extended ACLs
 are still refused.
 
+## Revision — 2026-12-31
+
+The existing sidecar stores an opaque 16-byte revision token. Under the
+exclusive lease, a writer generates and flushes a new token before publishing
+the JSON with the unchanged atomic writer. A failed publication may therefore
+invalidate receipts conservatively; it cannot publish new data under the old
+token. The token does not change lock ownership, permissions, or lifetime.
+
+Reads try once to lock an existing sidecar for the observation without
+creating it or waiting for another process. A busy, unreadable, or malformed
+sidecar still permits reading values but does not yield a usable mutation
+receipt. A missing or empty sidecar falls back to the identity and bytes of
+the observed target until a revision-aware write populates it. Older writers
+can still acquire the lease but do not participate in the token protocol.
+
 ## Open items
 
-- Same-value revision tracking across processes, Windows 8.3 aliases, and
+- Windows 8.3 aliases and
   binding Windows fresh reads to the inspected entry without following a
   substituted reparse point are tracked in [#148](https://github.com/intergalactive/galaxy/issues/148).
 - Socket ownership and temporary-directory fallback belong with the listener.
@@ -96,7 +111,7 @@ re-resolving without binding the result could overwrite an unread referent.
 
 ## Consequences
 
-The sidecars have no content to recover and survive normal shutdown.
+The sidecars survive normal shutdown; their token is not application data.
 Cooperating processes must not unlink or replace them. The transactions
 remain advisory: an editor that bypasses the lease is not serialized, and the
 last check and rename are not one indivisible operation. Settings schema and

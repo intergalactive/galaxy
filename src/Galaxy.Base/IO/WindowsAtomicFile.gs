@@ -685,15 +685,16 @@ internal shared class WindowsAtomicFile {
         return Path.Combine(FinalPath(parent, parentPath, true), Path.GetFileName(resolved))
     }
 
-    internal func TryOpenLease(path string) SafeFileHandle? {
+    internal func TryOpenLease(path string, existingOnly bool = false) SafeFileHandle? {
         let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {
-            // OPEN_ALWAYS, exclusive data access, and do not follow a lock-file reparse point.
-            let handle = CreateFile(name, 0xC0000000u, 0, IntPtr.Zero, 4, OpenReparsePoint, IntPtr.Zero)
+            // OPEN_EXISTING or OPEN_ALWAYS, exclusive data access, and do not follow reparse points.
+            let handle = CreateFile(name, 0xC0000000u, 0, IntPtr.Zero, if existingOnly { 3u } else { 4u }, OpenReparsePoint, IntPtr.Zero)
             if handle.IsInvalid {
                 let error = Marshal.GetLastPInvokeError()
                 handle.Dispose()
                 if error == 32 || error == 33 { return nil }
+                if existingOnly && error == 2 { throw FileNotFoundException(nil, path) }
                 throw Win32Failure("Cannot open the file lease", path, error)
             }
             try {

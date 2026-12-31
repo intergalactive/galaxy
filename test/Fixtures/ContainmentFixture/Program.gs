@@ -173,6 +173,11 @@ async func Main(args []string) Task[int32] {
         let _ = await store.WriteKeysAsync(edits, CancellationToken.None)
         return 0
     }
+    if args[0] == "persistence-rewrite" {
+        let store = JsonFileStore(args[1], TimeProvider.System)
+        let _ = await store.WriteKeyAsync("key", JsonElement.Parse("true"), CancellationToken.None)
+        return 0
+    }
     if args[0] == "persistence-swap-fifo" {
         let path = args[1]
         let duringPublication = bool.Parse(args[2])

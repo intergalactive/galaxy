@@ -50,6 +50,8 @@ internal sealed class GitRunner(executable string, emptyHooksDirectory string, k
                                 clock TimeProvider) {
     private let facts ConcurrentDictionary[string, GitRepositoryFacts] =
         ConcurrentDictionary[string, GitRepositoryFacts](StringComparer.Ordinal)
+    private let configuredBareFacts ConcurrentDictionary[string, GitRepositoryFacts] =
+        ConcurrentDictionary[string, GitRepositoryFacts](StringComparer.Ordinal)
     private var version GitVersion?
 
     // Commands and fixed arguments are owned by the runtime. Variable refs and paths go through operands.
@@ -96,61 +98,54 @@ internal sealed class GitRunner(executable string, emptyHooksDirectory string, k
         return Interlocked.CompareExchange(ref version, parsed, nil) ?? parsed
     }
 
-    // A non-bare probe accepts a subdirectory. A bare repository must be named explicitly by its root.
+    // Worktree discovery accepts a subdirectory but never opts in to opening a bare repository.
     internal async func ProbeRepositoryAsync(cwd string, token CancellationToken) Task[GitRepositoryFacts] {
         token.ThrowIfCancellationRequested()
         if facts.TryGetValue(cwd, out let prior) { return prior }
         let git = await ProbeVersionAsync(cwd, token).ConfigureAwait(false)
         let bare = await RunAsync(cwd, "rev-parse", token, []string{"--is-bare-repository"}).ConfigureAwait(false)
-        if !bare.TimedOut && bare.ExitCode != 0 {
-            // safe.bareRepository=explicit forbids implicit discovery. Probe only the named directory,
-            // without weakening that setting or inheriting a caller's GIT_DIR.
-            let explicitBare = await InvokeAsync(cwd, []string{"--git-dir=.", "rev-parse", "--is-bare-repository",
-                "--absolute-git-dir"}, nil, MaximumTimeout, token).ConfigureAwait(false)
-            if explicitBare.TimedOut { explicitBare.EnsureSuccess() }
-            if explicitBare.ExitCode == 0 {
-                explicitBare.EnsureSuccess()
-                let output = OutputLine(explicitBare.Stdout)
-                if output.StartsWith("true\n", StringComparison.Ordinal) {
-                    return Remember(cwd, git, true, output.Substring(5), output.Substring(5))
-                }
-            }
-        }
         bare.EnsureSuccess()
-        let bareText = OutputLine(bare.Stdout)
-        if bareText == "true" {
-            let dir = await RunAsync(cwd, "rev-parse", token, []string{"--absolute-git-dir"}).ConfigureAwait(false)
-            dir.EnsureSuccess()
-            let root = OutputLine(dir.Stdout)
-            return Remember(cwd, git, true, root, root)
+        if OutputLine(bare.Stdout) != "false" {
+            throw GitFailure(GitFailureKind.Probe, "Worktree discovery requires a non-bare repository.")
         }
-        if bareText != "false" { throw GitFailure(GitFailureKind.Probe, "Unexpected Git bare-repository response.") }
+        if git.Number < Version(2, 36) {
+            throw GitFailure(GitFailureKind.Probe, "Probing the main worktree requires Git 2.36 or later.")
+        }
         let top = await RunAsync(cwd, "rev-parse", token, []string{"--show-toplevel"}).ConfigureAwait(false)
         top.EnsureSuccess()
         let root = OutputLine(top.Stdout)
         if facts.TryGetValue(root, out let known) { return facts.GetOrAdd(cwd, known) }
-        // Git 2.36 added the NUL-delimited worktree format. Older versions quote unusual paths.
-        let nul = git.Number >= Version(2, 36)
-        let options = if nul { []string{"list", "--porcelain", "-z"} } else { []string{"list", "--porcelain"} }
-        let worktrees = await RunAsync(root, "worktree", token, options).ConfigureAwait(false)
+        let worktrees = await RunAsync(root, "worktree", token, []string{"list", "--porcelain", "-z"}).ConfigureAwait(false)
         worktrees.EnsureSuccess()
-        let delimiter = if nul { '\0' } else { '\n' }
-        let stop = worktrees.Stdout.IndexOf(delimiter)
+        let stop = worktrees.Stdout.IndexOf('\0')
         if stop <= 9 || !worktrees.Stdout.StartsWith("worktree ", StringComparison.Ordinal) {
             throw GitFailure(GitFailureKind.Probe, "Unexpected Git worktree response.")
         }
-        let main = worktrees.Stdout.Substring(9, stop - 9)
-        if !nul && main.StartsWith('"') {
-            throw GitFailure(GitFailureKind.Probe, "This Git version cannot unambiguously report the main worktree path.")
+        return Remember(cwd, git, false, root, worktrees.Stdout.Substring(9, stop - 9))
+    }
+
+    // Only call for a bare root explicitly configured by the caller, never as a discovery fallback.
+    internal async func ProbeConfiguredBareRepositoryAsync(root string, token CancellationToken) Task[GitRepositoryFacts] {
+        token.ThrowIfCancellationRequested()
+        if configuredBareFacts.TryGetValue(root, out let prior) { return prior }
+        let git = await ProbeVersionAsync(root, token).ConfigureAwait(false)
+        let result = await InvokeAsync(root, []string{"--git-dir=.", "rev-parse", "--is-bare-repository",
+            "--absolute-git-dir"}, nil, MaximumTimeout, token).ConfigureAwait(false)
+        result.EnsureSuccess()
+        let output = OutputLine(result.Stdout)
+        if !output.StartsWith("true\n", StringComparison.Ordinal) {
+            throw GitFailure(GitFailureKind.Probe, "The configured Git directory is not a bare repository.")
         }
-        return Remember(cwd, git, false, root, main)
+        let actual = output.Substring(5)
+        return Remember(root, git, true, actual, actual)
     }
 
     private func Remember(cwd string, git GitVersion, bare bool, root string, main string) GitRepositoryFacts {
         if root.Length == 0 || main.Length == 0 || root.Contains('\uFFFD') || main.Contains('\uFFFD') {
             throw GitFailure(GitFailureKind.Probe, "Git returned an invalid repository path.")
         }
-        return facts.GetOrAdd(cwd, facts.GetOrAdd(root, GitRepositoryFacts(git, bare, root, main)))
+        let cache = if bare { configuredBareFacts } else { facts }
+        return cache.GetOrAdd(cwd, cache.GetOrAdd(root, GitRepositoryFacts(git, bare, root, main)))
     }
 
     private func InvokeAsync(cwd string, args IEnumerable[string],
@@ -288,6 +283,7 @@ internal sealed class GitRunner(executable string, emptyHooksDirectory string, k
             // Empty also means false on current Git and is safe before the version is known.
             Set(env, "GIT_CONFIG_VALUE_${count + 2}", if git != nil && git.Number >= Version(2, 36) { "false" } else { "" })
             Set(env, "GIT_CONFIG_COUNT", (count + 3).ToString(CultureInfo.InvariantCulture))
+            Set(env, "GIT_LITERAL_PATHSPECS", "1")
             Set(env, "GIT_OPTIONAL_LOCKS", "0")
             Set(env, "GIT_TERMINAL_PROMPT", "0")
             Set(env, "GCM_INTERACTIVE", "Never")

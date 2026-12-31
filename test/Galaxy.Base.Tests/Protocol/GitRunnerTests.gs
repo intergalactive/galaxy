@@ -43,8 +43,16 @@ public class GitRunnerTests {
             Assert.Equal("ran", File.ReadAllText(marker))
             File.Delete(marker)
             File.WriteAllText(temp.ChildPath("file with spaces"), "content")
+            let _ = Directory.CreateDirectory(temp.ChildPath("app/[id]"))
+            let _ = Directory.CreateDirectory(temp.ChildPath("app/i"))
+            File.WriteAllText(temp.ChildPath("app/[id]/p"), "wanted")
+            File.WriteAllText(temp.ChildPath("app/i/p"), "not requested")
             (await runner.RunAsync(temp.Path, "add", token, operands: []GitOperand{
-                GitOperand(GitOperandKind.Path, "file with spaces")}, environment: env)).EnsureSuccess()
+                GitOperand(GitOperandKind.Path, "file with spaces"), GitOperand(GitOperandKind.Path, "app/[id]/p")},
+                environment: env)).EnsureSuccess()
+            let staged = await runner.RunAsync(temp.Path, "diff", token, []string{"--cached", "--name-only", "-z"}, environment: env)
+            staged.EnsureSuccess()
+            Assert.Equal([]string{"app/[id]/p", "file with spaces"}, staged.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
             (await runner.RunAsync(temp.Path, "commit", token, []string{"-m", "without hooks"}, environment: env)).EnsureSuccess()
             Assert.False(File.Exists(marker))
         } finally { await router.CloseAsync().WaitAsync(TestWatchdog.Timeout) }
@@ -88,18 +96,20 @@ public class GitRunnerTests {
         try {
             let env = RepositoryEnvironment(temp)
             let runner = GitExecution.Bind(local, GitExecutable(), EmptyDirectory(temp), EnvironmentKnobRegistry.Process, TimeProvider.System)
-            let bare = Directory.CreateDirectory(temp.ChildPath("bare.git")).FullName
             let main = Directory.CreateDirectory(temp.ChildPath("main root")).FullName
+            let bare = Directory.CreateDirectory(Path.Combine(main, "inner.git")).FullName
             let linked = temp.ChildPath("linked tree")
             (await runner.RunAsync(bare, "init", token, []string{"--bare"}, environment: env)).EnsureSuccess()
             (await runner.RunAsync(main, "init", token, environment: env)).EnsureSuccess()
             (await runner.RunAsync(main, "commit", token, []string{"--allow-empty", "-m", "base"}, environment: env)).EnsureSuccess()
             (await runner.RunAsync(main, "worktree", token, []string{"add", "-b", "linked"}, []GitOperand{
                 GitOperand(GitOperandKind.Path, linked), GitOperand(GitOperandKind.Ref, "HEAD")}, env)).EnsureSuccess()
-            let bareFacts = await runner.ProbeRepositoryAsync(bare, token)
+            let _ = await Assert.ThrowsAsync[GitFailure](() -> runner.ProbeRepositoryAsync(bare, token))
+            let bareFacts = await runner.ProbeConfiguredBareRepositoryAsync(bare, token)
             Assert.True(bareFacts.IsBare)
             await SamePathAsync(local, bare, bareFacts.Root, token)
             await SamePathAsync(local, bare, bareFacts.MainRoot, token)
+            let _ = await Assert.ThrowsAsync[GitFailure](() -> runner.ProbeRepositoryAsync(bare, token))
             let subdirectory = Directory.CreateDirectory(Path.Combine(linked, "subdirectory")).FullName
             let linkedFacts = await runner.ProbeRepositoryAsync(subdirectory, token)
             Assert.False(linkedFacts.IsBare)
@@ -107,6 +117,21 @@ public class GitRunnerTests {
             await SamePathAsync(local, main, linkedFacts.MainRoot, token)
             Assert.Same(linkedFacts, await runner.ProbeRepositoryAsync(subdirectory, token))
         } finally { await router.CloseAsync().WaitAsync(TestWatchdog.Timeout) }
+    }
+
+    @Fact
+    public async func MainRootProbeNeverParsesLegacyWorktreePorcelain() Task {
+        let target = RecordingTarget((request ExecutionSpawn) -> {
+            if request.Argv.Contains("--version") { return GitTestProcess("git version 2.35.3\n") }
+            if request.Argv.Contains("--is-bare-repository") { return GitTestProcess("false\n") }
+            return GitTestProcess("worktree /workspace/main\ncontinued\nHEAD deadbeef\n\n")
+        })
+        let (router, selected) = Recording(target)
+        let runner = GitExecution.Bind(selected, "/tools/git", "/private/empty", EnvironmentKnobRegistry.Process, TimeProvider.System)
+        let failure = await Assert.ThrowsAsync[GitFailure](() -> runner.ProbeRepositoryAsync("/workspace/member", CancellationToken.None))
+        Assert.Equal(GitFailureKind.Probe, failure.Kind)
+        Assert.Equal(2, target.Requests.Count)
+        await router.CloseAsync()
     }
 
     @Fact
@@ -126,7 +151,8 @@ public class GitRunnerTests {
             let _ = await runner.RunAsync("/workspace/member-b", "commit", token, []string{"-m", "literal ; message"},
                 []GitOperand{GitOperand(GitOperandKind.Path, "hello world")}, []KeyValuePair[string, string]{
                 Pair("GIT_DIR", "/overridden"), Pair("GIT_CONFIG_COUNT", "1"), Pair("GIT_CONFIG_KEY_0", "user.name"),
-                Pair("GIT_CONFIG_VALUE_0", "Test"), Pair("GIT_ASKPASS", "must-not-run"), Pair("GIT_INDEX_FILE", "/index")})
+                Pair("GIT_CONFIG_VALUE_0", "Test"), Pair("GIT_ASKPASS", "must-not-run"), Pair("GIT_INDEX_FILE", "/index"),
+                Pair("GIT_LITERAL_PATHSPECS", "0")})
         } finally {
             Environment.SetEnvironmentVariable("GIT_DIR", previous)
             await router.CloseAsync()
@@ -145,7 +171,7 @@ public class GitRunnerTests {
             ["GIT_CONFIG_KEY_1"] = "safe.bareRepository", ["GIT_CONFIG_VALUE_1"] = "explicit",
             ["GIT_CONFIG_KEY_2"] = "credential.interactive", ["GIT_CONFIG_VALUE_2"] = "never",
             ["GIT_CONFIG_KEY_3"] = "core.fsmonitor", ["GIT_CONFIG_VALUE_3"] = "false",
-            ["GIT_OPTIONAL_LOCKS"] = "0", ["GIT_TERMINAL_PROMPT"] = "0", ["GCM_INTERACTIVE"] = "Never",
+            ["GIT_LITERAL_PATHSPECS"] = "1", ["GIT_OPTIONAL_LOCKS"] = "0", ["GIT_TERMINAL_PROMPT"] = "0", ["GCM_INTERACTIVE"] = "Never",
             ["GIT_ASKPASS"] = "", ["SSH_ASKPASS"] = ""}
         Assert.Equal(expected.OrderBy(pair -> pair.Key), second.Environment.OrderBy(pair -> pair.Key))
         Assert.All(target.Descriptors, descriptor -> Assert.Equal("container", descriptor.Kind))

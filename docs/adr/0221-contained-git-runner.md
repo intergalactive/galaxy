@@ -20,7 +20,9 @@ directories and workspace members.
 - The runtime supplies commands and fixed arguments. Variable refs and
   paths are separate operands. The runner rejects option-like operands
   before launch and inserts `--` before the first path, preserving operand
-  order (including a ref after a worktree path).
+  order (including a ref after a worktree path). `GIT_LITERAL_PATHSPECS=1`
+  prevents glob or magic interpretation by commands that take pathspecs.
+  Worktree path arguments are not pathspecs.
 - The runner reads registered environment knobs at launch. Explicit caller
   additions can set `GIT_DIR`, temporary index or store variables, but
   cannot replace prompt settings or supersede the final hardening entries
@@ -50,9 +52,11 @@ tracks the following choices:
 - Cache the first successful version per runner and successful facts per
   reported root, with aliases for queried working directories. A runner
   belongs to one target and executable; replace it if repository topology
-  is replaced at the same path. Probe a directly named bare root explicitly
-  without relaxing bare discovery. Prefer NUL-delimited worktree porcelain;
-  fail a legacy probe rather than guessing a quoted main path.
+  is replaced at the same path. Only an explicit configured-bare probe
+  can open a bare root; its cached facts cannot satisfy ordinary worktree
+  discovery. A discovery refusal is returned without retrying as bare.
+  Main-worktree probes require Git 2.36 or later and use NUL-delimited
+  porcelain; legacy porcelain can report a path with an ambiguous newline.
 - The runner bounds individual invocations; a multi-command checkout
   workflow must enforce its own 120-second aggregate deadline.
 

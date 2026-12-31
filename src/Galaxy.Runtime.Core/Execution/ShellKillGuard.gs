@@ -6,43 +6,95 @@ import System.Collections.Generic
 import System.Globalization
 import System.Text
 
-internal data class ShellKillToken(Text string, Quoted bool) {
-    internal prop Separator bool -> !Quoted && Text is (";" or "|" or "&" or "(" or ")" or "`" or "\r" or "\n")
+internal data class ShellKillToken(Text string, Literal bool = false, SingleQuoted bool = false) {
+    internal prop Separator bool -> !Literal && Text is (";" or "|" or "&" or "(" or ")" or "{" or "}" or "\r" or "\n")
 }
 
+internal data class ShellKillInput(Words List[ShellKillToken], Substitutions List[ShellKillInput], Uncertain bool,
+                                  TooDeep bool)
+
 internal shared class ShellKillGuard {
+    private let MaxDepth int32 = 32
     private let ancestorGate object = Object()
     private var ancestors HashSet[int32]?
 
-    internal func Allows(command string, kind ShellKind) bool {
-        let words = Tokenize(command)
-        var start = 0
-        for end in 0 ... words.Count {
-            if words[end].Separator {
-                if !AllowsCommand(words, start, end, kind) { return false }
-                start = end + 1
-            }
-        }
-        return AllowsCommand(words, start, words.Count, kind)
+    internal func Allows(command string, kind ShellKind) bool -> AllowsText(command, kind, 0)
+
+    private func AllowsText(command string, kind ShellKind, depth int32) bool {
+        var offset = 0
+        return AllowsInput(Tokenize(command, kind, ref offset, '\0', depth), kind, depth)
     }
 
-    private func AllowsCommand(words List[ShellKillToken], start int32, end int32, kind ShellKind) bool {
+    private func AllowsInput(input ShellKillInput, kind ShellKind, depth int32) bool {
+        if input.TooDeep || depth >= MaxDepth { return false }
+        for nested in input.Substitutions {
+            if !AllowsInput(nested, kind, depth + 1) { return false }
+        }
+        let words = input.Words
+        let count = words.Count
+        if input.Uncertain && MentionsKill(words, 0, count, includeSingle: false) { return false }
+        var start = 0
+        var pipeline = 0
+        for end in 0 ... count {
+            if words[end].Separator {
+                if words[end].Text == "&" && end + 1 < count && words[end + 1].Separator && words[end + 1].Text == "{" &&
+                   MentionsKill(words, 0, count, includeSingle: false) { return false }
+                if !AllowsCommand(words, start, end, pipeline, kind, depth) { return false }
+                start = end + 1
+                if words[end].Text != "|" { pipeline = start }
+            }
+        }
+        return AllowsCommand(words, start, count, pipeline, kind, depth)
+    }
+
+    private func AllowsCommand(words List[ShellKillToken], start int32, end int32, pipeline int32,
+                               kind ShellKind, depth int32, fixedOperands bool = true) bool {
+        if depth >= MaxDepth { return false }
         var index = start
-        var literalOperands = true
+        var literalOperands = fixedOperands
         while index < end {
             let name = Name(words[index].Text)
-            if name is ("pkill" or "killall") { return false }
-            if name is ("kill" or "taskkill" or "stop-process" or "spps") {
-                if !literalOperands { return false }
+            if IsKillName(name) {
+                if name is ("pkill" or "killall") || !literalOperands { return false }
                 guard let protectedPids = ProtectedPids() else { return false }
                 let form = if name == "spps" || (name == "kill" && kind == ShellKind.PowerShell) { "stop-process" } else { name }
                 return AllowsPids(form, words, index + 1, end, protectedPids)
             }
             if name is ("bash" or "sh" or "dash" or "zsh" or "ksh" or "pwsh" or "powershell") {
-                return AllowsShell(words, index + 1, end, name)
+                return AllowsShell(words, index + 1, end, pipeline, name, depth)
+            }
+            if name is ("if" or "then" or "elif" or "else" or "do" or "while" or "until" or "!" or "{") {
+                index += 1
+                continue
+            }
+            if name == "find" {
+                for action in (index + 1) ... end {
+                    if words[action].Text is ("-exec" or "-execdir" or "-ok" or "-okdir") {
+                        var limit = action + 1
+                        while limit < end && words[limit].Text is not (";" or "+") { limit += 1 }
+                        if !AllowsCommand(words, action + 1, limit, pipeline, kind, depth + 1, fixedOperands: false) {
+                            return false
+                        }
+                    }
+                }
+                return true
+            }
+            if name is ("eval" or "source" or "." or "iex" or "invoke-expression" or "foreach-object") {
+                return !MentionsKill(words, 0, words.Count, includeSingle: false) &&
+                       !MentionsKill(words, index + 1, end, includeSingle: true)
+            }
+            if name is ("doas" or "stdbuf" or "ionice" or "chrt" or "taskset" or "watch" or "parallel" or "flock" or "busybox") {
+                // These wrappers have their own invocation grammar, so operands aren't provably literal.
+                return !MentionsKill(words, index + 1, end, includeSingle: true)
             }
             if name is not ("sudo" or "env" or "nohup" or "exec" or "command" or "builtin" or
-                "time" or "timeout" or "nice" or "setsid" or "xargs") { return true }
+                "time" or "timeout" or "nice" or "setsid" or "xargs") {
+                if name is ("for" or "case" or "select" or "function") ||
+                   words[index].Text.IndexOfAny([]char{'$', '=', '<', '>'}) >= 0 {
+                    return !MentionsKill(words, index, end, includeSingle: false)
+                }
+                return true
+            }
             if name == "xargs" { literalOperands = false }
             index += 1
             while index < end {
@@ -79,20 +131,51 @@ internal shared class ShellKillGuard {
         default: false
     }
 
-    private func AllowsShell(words List[ShellKillToken], start int32, end int32, name string) bool {
+    private func AllowsShell(words List[ShellKillToken], start int32, end int32, pipeline int32, name string, depth int32) bool {
         let powershell = name is ("pwsh" or "powershell")
+        var checked = false
         for index in start ... end {
             let word = words[index].Text
-            if !word.StartsWith("-", StringComparison.Ordinal) || word == "--" { break }
             let command = if powershell { word.Equals("-c", StringComparison.OrdinalIgnoreCase) ||
                                          word.Equals("-command", StringComparison.OrdinalIgnoreCase) }
-                          else { !word.StartsWith("--", StringComparison.Ordinal) && word.Contains('c') }
+                          else { PosixCommandFlag(word) }
             if command && index + 1 < end {
-                let payload = words[index + 1].Text
-                return Allows(payload, if powershell { ShellKind.PowerShell } else { ShellKind.Bash })
+                checked = true
+                let payload = words[index + 1]
+                if !AllowsText(payload.Text, if powershell { ShellKind.PowerShell } else { ShellKind.Bash }, depth + 1) {
+                    return false
+                }
             }
         }
-        return true
+        return checked || !MentionsKill(words, pipeline, end, includeSingle: true)
+    }
+
+    private func PosixCommandFlag(word string) bool {
+        if !word.StartsWith("-", StringComparison.Ordinal) { return false }
+        for index in 1 ... word.Length {
+            let option = word[index]
+            if option == 'c' { return true }
+            if !"abefhiklmnprstuvxBCDEHPT".Contains(option) { return false }
+        }
+        return false
+    }
+
+    private func IsKillName(name string) bool -> name is ("kill" or "pkill" or "killall" or "taskkill" or
+                                                          "stop-process" or "spps")
+
+    private func MentionsKill(words List[ShellKillToken], start int32, end int32, includeSingle bool) bool {
+        for index in start ... end {
+            let token = words[index]
+            if token.SingleQuoted && !includeSingle { continue }
+            let text = token.Text
+            var first = 0
+            for offset in 0 ... (text.Length + 1) {
+                if offset < text.Length && (char.IsLetterOrDigit(text[offset]) || text[offset] is ('-' or '_')) { continue }
+                if offset > first && IsKillName(Name(text.Substring(first, offset - first))) { return true }
+                first = offset + 1
+            }
+        }
+        return false
     }
 
     private func ProtectedPids() HashSet[int32]? {
@@ -145,32 +228,89 @@ internal shared class ShellKillGuard {
     }
 
     // This guard only admits literal PID forms; shell permission analysis is a separate boundary.
-    private func Tokenize(command string) List[ShellKillToken] {
+    private func Tokenize(command string, kind ShellKind, ref offset int32, terminator char, depth int32) ShellKillInput {
         let tokens = List[ShellKillToken]()
+        let substitutions = List[ShellKillInput]()
+        if depth >= MaxDepth { return ShellKillInput(tokens, substitutions, false, true) }
         let word = StringBuilder()
         var quote = '\0'
-        var quoted = false
-        for ch in command {
-            if quote != '\0' {
-                if ch == quote { quote = '\0' }
+        var literal = false
+        var single = false
+        var visible = false
+        var parentheses = 0
+        var closed = terminator == '\0'
+        var uncertain = false
+        while offset < command.Length {
+            let ch = command[offset]
+            offset += 1
+            if quote == '\0' && terminator != '\0' && ch == terminator && parentheses == 0 {
+                closed = true
+                break
+            }
+            if quote == '\'' {
+                if ch == '\'' { quote = '\0' }
+                else { let _ = word.Append(ch) }
+                continue
+            }
+            let next = if offset < command.Length { command[offset] } else { '\0' }
+            let backslash = ch == '\\' && kind == ShellKind.Bash &&
+                (quote == '\0' || next is ('"' or '\\' or '$' or '`' or '\n'))
+            if backslash || (ch == '`' && kind == ShellKind.PowerShell) {
+                if next == '\0' {
+                    uncertain = true
+                } else {
+                    offset += 1
+                    if next != '\n' {
+                        let _ = word.Append(next)
+                        literal = true
+                        visible = true
+                    }
+                }
+                continue
+            }
+            if (ch == '$' && next == '(') || (ch == '`' && kind == ShellKind.Bash) {
+                if ch == '$' { offset += 1 }
+                let nested = Tokenize(command, kind, ref offset, if ch == '$' { ')' } else { '`' }, depth + 1)
+                if nested.TooDeep { return nested }
+                substitutions.Add(nested)
+                let _ = word.Append('$')
+                visible = true
+                literal = true
+                continue
+            }
+            if quote == '"' {
+                if ch == '"' { quote = '\0' }
                 else { let _ = word.Append(ch) }
                 continue
             }
             if ch is ('\'' or '"') {
                 quote = ch
-                quoted = true
+                literal = true
+                single = single || ch == '\''
+                visible = visible || ch == '"'
                 continue
             }
-            if char.IsWhiteSpace(ch) || ch is (';' or '|' or '&' or '(' or ')' or '`' or ',') {
-                if word.Length != 0 || quoted {
-                    tokens.Add(ShellKillToken(word.ToString(), quoted))
-                    let _ = word.Clear()
-                    quoted = false
-                }
+            if ch == '(' { parentheses += 1 }
+            else if ch == ')' { parentheses -= 1 }
+            if char.IsWhiteSpace(ch) || ch is (';' or '|' or '&' or '(' or ')' or '{' or '}' or ',') {
+                FlushWord(tokens, word, literal, single && !visible)
+                literal = false
+                single = false
+                visible = false
                 if !char.IsWhiteSpace(ch) || ch is ('\r' or '\n') { tokens.Add(ShellKillToken(ch.ToString(), false)) }
-            } else { let _ = word.Append(ch) }
+            } else {
+                let _ = word.Append(ch)
+                visible = true
+            }
         }
-        if word.Length != 0 || quoted { tokens.Add(ShellKillToken(word.ToString(), quoted)) }
-        return tokens
+        FlushWord(tokens, word, literal, single && !visible && quote == '\0')
+        return ShellKillInput(tokens, substitutions, uncertain || quote != '\0' || parentheses != 0 || !closed, false)
+    }
+
+    private func FlushWord(tokens List[ShellKillToken], word StringBuilder, literal bool, single bool) {
+        if word.Length != 0 || literal {
+            tokens.Add(ShellKillToken(word.ToString(), literal, single))
+            let _ = word.Clear()
+        }
     }
 }

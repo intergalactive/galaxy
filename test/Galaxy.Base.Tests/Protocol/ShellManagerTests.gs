@@ -132,7 +132,8 @@ public class ShellManagerTests {
 
     @Fact
     public func KillNamesInOrdinaryArgumentsAreAllowed() {
-        for command in []string{"grep -r kill src", "rg taskkill", "rg \"Stop-Process\"", "echo \"don't kill it; kill 1\""} {
+        for command in []string{"grep -r kill src", "rg taskkill", "rg \"Stop-Process\"", "grep 'kill'",
+                                "echo \"don't kill it; kill 1\"", "bash -lc \"grep 'kill' src\""} {
             Assert.True(ShellKillGuard.Allows(command, ShellKind.Bash), command)
         }
     }
@@ -155,7 +156,21 @@ public class ShellManagerTests {
             Assert.True(ShellKillGuard.Allows("kill -TERM 2147483647", ShellKind.Bash))
             for command in []string{"pkill node", "kill ${Environment.ProcessId}", "kill $parent",
                                     "taskkill /IM node.exe", "Stop-Process -Name node", "echo ready; kill 1",
-                                    "sudo -u nobody kill 1", "bash -c \"kill 1\"", "xargs kill 2147483647"} {
+                                    "sudo -u nobody kill 1", "bash -c \"kill 1\"", "xargs kill 2147483647",
+                                    "if true; then pkill node; fi", "for p in x; do kill -9 $$PPID; done",
+                                    "{ pkill node; }", "! killall node", "echo \"$$(kill -9 $$PPID)\"",
+                                    "x=\"$$(pkill node)\"", "echo \"`pkill node`\"",
+                                    "echo it\\'s; pkill node", "echo \\\"; kill -9 $$PPID",
+                                    "bash -o pipefail -c 'pkill node'", "bash -euo pipefail -c 'pkill node'",
+                                    "bash --rcfile x -c 'pkill node'", "bash +e -c 'pkill node'",
+                                    "pwsh -NoProfile -ExecutionPolicy Bypass -Command \"Stop-Process -Name node\"",
+                                    "echo 'pkill node' | sh", "powershell \"Stop-Process -Name node\"", "eval pkill node",
+                                    "find . -exec kill {} +", "find . -execdir kill {} +", "find . -ok kill {} \\;",
+                                    "doas pkill node", "stdbuf -oL pkill node", "ionice -c 3 pkill node",
+                                    "chrt -i 0 pkill node", "taskset 1 pkill node", "watch 'pkill node'",
+                                    "parallel pkill node", "flock lockfile pkill node", "busybox pkill node",
+                                    "Get-Process node | ForEach-Object { Stop-Process -Id $$_.Id }",
+                                    "& { Stop-Process -Name node }", "iex 'Stop-Process -Name node'", "echo \"pkill node"} {
                 let _ = await Assert.ThrowsAsync[StructuredRequestException](() ->
                     manager.StartAsync(command, AppContext.BaseDirectory, Empty(), CancellationToken.None))
             }

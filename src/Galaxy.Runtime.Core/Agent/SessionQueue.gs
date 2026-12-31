@@ -88,7 +88,7 @@ internal sealed class FifoItem {
 
 internal data class FifoWork(Item FifoItem, TurnOptions SendTurnOptions? = nil, Submission SendSubmission? = nil,
                              Waiter SendDrainWait? = nil, BackgroundDeferred bool = false,
-                             SetupToken CancellationToken = default(CancellationToken))
+                             SetupToken CancellationToken = default(CancellationToken), Notification bool = false)
 internal data struct FifoStart(Work FifoWork? = nil, PauseBlocked bool = false)
 internal data class ImmediateEntry(Order int64, MessageId string, Options ValidatedSend,
     Class ImmediateClass, Delivery ImmediateDelivery?, Interrupt bool, WaitForNextTurn bool,
@@ -516,9 +516,10 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     // Late steering: user entries go to the FIFO front in lane order; system entries queue behind other work.
     internal func SalvageSteeringAsync(token CancellationToken = default(CancellationToken)) Task[int64?] ->
         events.ChangePendingMessagesAsync[int64?](() -> {
-            let salvaged = MatchingNodes(immediate, entry -> entry.Delivery == ImmediateDelivery.Steering &&
+            let candidates = MatchingNodes(immediate, entry -> entry.Delivery == ImmediateDelivery.Steering &&
                 entry.Class is (ImmediateClass.Visible or ImmediateClass.Hidden) && !entry.WaitForNextTurn)
-            if salvaged.Count == 0 && inFlight.Count == 0 { return PendingMessageChange[int64?](nil) }
+            if candidates.Count == 0 && inFlight.Count == 0 { return PendingMessageChange[int64?](nil) }
+            let salvaged = candidates.OrderByDescending(node -> node.Value.SendNow && !IsSystemSourced(node.Value)).ToArray()
             let first = (salvaged.FirstOrDefault(node -> !IsSystemSourced(node.Value)) ?? salvaged.FirstOrDefault())?.Value.Order
             return PendingMessageChange[int64?](first, () -> {
                 var anchor LinkedListNode[FifoWork]? = nil
@@ -535,9 +536,10 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
 
     private func SalvagedWork(entry ImmediateEntry) FifoWork {
         let request = entry.Options
+        let notification = IsSystemSourced(entry)
         let item = FifoItem.Message(entry.Order, entry.MessageId, request.ParamsJson, request.Message.DisplayText,
-            entry.Class == ImmediateClass.Visible, FifoDelivery.Queued, nil)
-        return FifoWork(item, request.Options, entry.Submission, entry.Waiter)
+            !notification, FifoDelivery.Queued, nil)
+        return FifoWork(item, request.Options, entry.Submission, entry.Waiter, Notification: notification)
     }
 
     private func IsUserSteering(entry ImmediateEntry) bool ->

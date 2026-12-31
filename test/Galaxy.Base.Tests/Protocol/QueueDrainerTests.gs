@@ -1021,7 +1021,7 @@ public class QueueDrainerTests {
     }
 
     @Fact
-    public async func LateSteeringStartsTheNextRunBeforeOlderQueuedItems() Task {
+    public async func LateSteeringSalvagesUsersBeforeAndNotificationsBehindOlderQueuedItems() Task {
         await using let fixture = Fixture()
         let seen = List[string]()
         let queued = Gate()
@@ -1030,11 +1030,29 @@ public class QueueDrainerTests {
             let item = Assert.IsType[FifoItem.Message](work.Item)
             seen.Add(item.DisplayText)
             if item.DisplayText == "older" { done.SetResult() }
-            if item.DisplayText == "late steer" { Assert.Equal(FifoDelivery.Queued, item.Delivery) }
+            if item.DisplayText.StartsWith("late ", StringComparison.Ordinal) {
+                Assert.Equal(FifoDelivery.Queued, item.Delivery)
+            }
+            if item.DisplayText == "late priority" {
+                let pending = await fixture.Queue.SnapshotAsync()
+                Assert.Equal[string]([]string{"late one", "late two", "older", "system", "hidden"},
+                    pending.Items.Select(work -> Assert.IsType[FifoItem.Message](work.Item).DisplayText))
+            }
             if item.DisplayText == "first" {
                 await queued.Task.WaitAsync(timeout)
+                let system = await fixture.Queue.EnqueueImmediateAsync(Send("system", ",\"source\":\"system\""),
+                    ImmediateClass.Visible)
+                let consumed = await fixture.Queue.EnqueueImmediateAsync(Send("consumed"), ImmediateClass.Visible)
+                let hidden = await fixture.Queue.EnqueueImmediateAsync(Send("hidden"), ImmediateClass.Hidden)
+                Assert.Equal(consumed.Order, Assert.Single(await fixture.Queue.TakeSteeringAsync()).Order)
+                Assert.Empty(await fixture.Queue.TakeSteeringAsync())
+                let pending = await fixture.Queue.SnapshotAsync()
+                Assert.Equal[int64]([]int64{system.Order, hidden.Order}, pending.Immediate.Select(entry -> entry.Order))
+                Assert.Equal(consumed.Order, Assert.Single(pending.InFlight).Order)
                 // The final model call has returned; this steering is not consumed by the run.
-                let _ = await fixture.Queue.EnqueueImmediateAsync(Send("late steer"), ImmediateClass.Visible)
+                let _ = await fixture.Queue.EnqueueImmediateAsync(Send("late one"), ImmediateClass.Visible)
+                let _ = await fixture.Queue.EnqueueImmediateAsync(Send("late two"), ImmediateClass.Visible)
+                let _ = await fixture.Queue.EnqueueImmediateAsync(Send("late priority"), ImmediateClass.Visible, sendNow: true)
                 let snapshot = await fixture.Queue.SnapshotAsync()
                 Assert.Equal("older", Assert.IsType[FifoItem.Message](Assert.Single(snapshot.Items).Item).DisplayText)
             }
@@ -1046,9 +1064,11 @@ public class QueueDrainerTests {
         queued.SetResult()
         await done.Task.WaitAsync(timeout)
         await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
-        Assert.Equal[string]([]string{"first", "late steer", "older"}, seen)
+        Assert.Equal[string]([]string{"first", "late priority", "late one", "late two", "older"}, seen)
         let snapshot = await fixture.Queue.SnapshotAsync()
-        Assert.Empty(snapshot.Items)
+        Assert.Equal[string]([]string{"system", "hidden"},
+            snapshot.Items.Select(work -> Assert.IsType[FifoItem.Message](work.Item).DisplayText))
+        Assert.All(snapshot.Items, work -> Assert.False(Assert.IsType[FifoItem.Message](work.Item).Visible))
         Assert.Empty(snapshot.Immediate)
         Assert.Empty(fixture.Faults)
     }

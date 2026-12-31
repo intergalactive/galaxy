@@ -322,12 +322,16 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let config = provider.Configuration
         let custom = ChatThinkingControlSupport.IsCustomProvider(config.Type, config.BaseUrl,
             config.ServerKind != nil || config.Origin.Class == ProviderOriginClass.Local)
-        let budget = if Policy.Policy.ClientOptions.TryGetValue("thinkingBudget", out let value) &&
+        let suppressBudget = reasoning?.Effort == CatalogEffort.None && !Policy.Reasoning.SupportsEffort
+        let budget = if !suppressBudget && Policy.Policy.ClientOptions.TryGetValue("thinkingBudget", out let value) &&
             value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let parsed) { parsed } else { nil }
+        let openAiThinkingMode = Policy.Policy.ClientOptions.TryGetValue("thinkingMode", out let thinkingMode) &&
+            thinkingMode.ValueKind == JsonValueKind.True
+        let hostedTemperatureOne = !custom && ChatThinkingControlSupport.IsHostedOpenAi(config.Type) &&
+            (openAiThinkingMode || ChatRequestOptions.IsOSeries(Model.BehaviorId))
         let server = ThinkingServer
         return ChatCompletionFacts(ResolveEffort(reasoning), budget, turnOptions?.Temperature, turnOptions?.SamplingSeed,
-            config.ServerKind, custom, !custom && ChatThinkingControlSupport.IsHostedOpenAi(config.Type),
-            ChatThinkingControlSupport.IsOpenRouter(config.Type), Model.WireModel, stream,
+            config.ServerKind, custom, hostedTemperatureOne, ChatThinkingControlSupport.IsOpenRouter(config.Type), Model.WireModel, stream,
             chatThinking.Select(server, config.ServerKind),
             config.ServerKind == "llama-server" && chatThinking.IsRejected(server, ChatThinkingControl.TemplateKwargs))
     }

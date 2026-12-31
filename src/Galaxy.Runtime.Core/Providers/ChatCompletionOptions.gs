@@ -35,9 +35,11 @@ internal sealed class ChatThinkingControlSupport {
     shared {
         // Two providers that name the same server share its memo; the server kind keeps unrelated controls apart.
         internal func ServerIdentity(baseUrl string, serverKind string?) string {
-            let normalized = if Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out let uri) {
-                uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped).TrimEnd('/')
-            } else { baseUrl.Trim().TrimEnd('/') }
+            if !Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out let uri) || uri.Scheme is not ("http" or "https") ||
+                uri.Host.Length == 0 {
+                throw ArgumentException("Expected an absolute HTTP(S) base URL.", nameof(baseUrl))
+            }
+            let normalized = uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped).TrimEnd('/')
             return (serverKind ?? "") + " " + normalized
         }
 

@@ -181,6 +181,7 @@ internal shared class WrapperProbe {
     }
 
     internal func InputEnded() {
+        if Fails("tcp-write-stall") { Stage("input-ended") }
         if !Fails("blocked-output") { return }
         Stage("input-ended")
         // Hold the first end, a fatal fault, after its flush deadline is armed and before its final frame is queued.
@@ -320,6 +321,7 @@ internal shared class WrapperProbe {
 
     internal func TcpSendAsync(socket Socket, id int64, bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask[int32] {
         if id == 3L && Fails("tcp-peer-faults") { return ValueTask[int32](0) }
+        if id == 1L && Fails("blocked-output") { BeforeWrite() }
         if id == 1L && Fails("tcp-write-stall") {
             return ValueTask[int32](StallTcpSendAsync(token))
         }

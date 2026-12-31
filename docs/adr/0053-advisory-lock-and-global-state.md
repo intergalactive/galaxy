@@ -89,9 +89,12 @@ token. The token does not change lock ownership, permissions, or lifetime.
 Reads try once to lock an existing sidecar for the observation without
 creating it or waiting for another process. A busy, unreadable, or malformed
 sidecar still permits reading values but does not yield a usable mutation
-receipt. A missing or empty sidecar falls back to the identity and bytes of
-the observed target until a revision-aware write populates it. Older writers
-can still acquire the lease but do not participate in the token protocol.
+receipt. A missing or empty sidecar has no token, so observations rely on
+the identity and bytes of the target. Observations also check identity when
+a token is present: an older writer can acquire the lease and atomically
+replace the target without changing the token. On publication, the cache
+records the identity of the staged file that became the destination rather
+than reopening the path after commit.
 
 ## Open items
 

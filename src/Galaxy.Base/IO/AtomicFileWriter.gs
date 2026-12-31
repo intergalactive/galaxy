@@ -17,10 +17,13 @@ public shared class AtomicFileWriter {
             (stream, toDisk) -> stream.Flush(toDisk), WaitForWindowsRetry)
     }
 
-    internal func WriteObserved(path string, expectedTarget string, baseline AtomicFileBaseline?, contents ReadOnlyMemory[uint8]) {
+    internal func WriteObserved(path string, expectedTarget string, baseline AtomicFileBaseline?,
+                                contents ReadOnlyMemory[uint8]) (int64, int64, int64) {
+        let expectation = AtomicFileExpectation(expectedTarget, baseline)
         WriteCore(path, false, stream -> stream.Write(contents.Span),
             (stream, toDisk) -> stream.Flush(toDisk), WaitForWindowsRetry,
-            expectation: AtomicFileExpectation(expectedTarget, baseline))
+            expectation: expectation)
+        return expectation.StagedIdentity
     }
 
     internal func WriteCore(path string, durable bool, write Action[FileStream],

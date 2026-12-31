@@ -48,7 +48,7 @@ internal sealed class FileState {
     internal var Snapshot JsonFileSnapshot? = nil
     internal var Revision int64 = 0L
     internal var LeaseRevision Guid? = nil
-    internal var LegacyIdentity (int64, int64, int64)? = nil
+    internal var Identity (int64, int64, int64)? = nil
 }
 
 internal shared class FileStateRegistry {
@@ -182,25 +182,23 @@ public sealed class JsonFileStore {
         // Persist the token first: an interrupted write may invalidate a receipt,
         // but must not publish the data while leaving the old token in place.
         let leaseRevision = lease.AdvanceRevision()
-        AtomicFileWriter.WriteObserved(path, file, baseline, bytes)
+        let identity = AtomicFileWriter.WriteObserved(path, file, baseline, bytes)
         // After publication there is no cancellation point before refreshing the cache.
         state.Bytes = bytes
         state.Revision = revision
         state.LeaseRevision = leaseRevision
-        state.LegacyIdentity = nil
+        state.Identity = identity
         state.Snapshot = committed
         return committed
     }
 
     private func Observe(file string, state FileState, baseline AtomicFileBaseline?, leaseRevision Guid?) JsonFileSnapshot {
         let bytes = baseline?.Bytes
-        // Until the first revision-aware write, an atomic replacement can still
-        // be detected by its changed identity even if the bytes are the same.
-        let legacyIdentity = if leaseRevision != nil && leaseRevision.Value == Guid.Empty { baseline?.Identity } else { nil }
-        let cachedIdentity = state.LegacyIdentity
-        let sameIdentity = if legacyIdentity == nil || cachedIdentity == nil {
-            legacyIdentity == nil && cachedIdentity == nil
-        } else { legacyIdentity.Value == cachedIdentity.Value }
+        let identity = baseline?.Identity
+        let cachedIdentity = state.Identity
+        let sameIdentity = if identity == nil || cachedIdentity == nil {
+            identity == nil && cachedIdentity == nil
+        } else { identity.Value == cachedIdentity.Value }
         let cachedRevision = state.LeaseRevision
         let previous = state.Snapshot
         if previous != nil && leaseRevision != nil && cachedRevision != nil && cachedRevision.Value == leaseRevision.Value &&
@@ -211,7 +209,7 @@ public sealed class JsonFileStore {
         state.Bytes = bytes
         state.Revision = revision
         state.LeaseRevision = leaseRevision
-        state.LegacyIdentity = legacyIdentity
+        state.Identity = identity
         state.Snapshot = snapshot
         return snapshot
     }

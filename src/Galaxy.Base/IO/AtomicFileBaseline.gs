@@ -14,6 +14,7 @@ internal sealed class FileReadLimitException : IOException {}
 
 internal sealed class AtomicFileExpectation(target string, baseline AtomicFileBaseline?) {
     internal let Baseline AtomicFileBaseline? = baseline
+    internal var StagedIdentity (int64, int64, int64) = (0L, 0L, 0L)
 
     internal func CheckTarget(actual string) {
         if !AdvisoryFileLock.PathComparer.Equals(target, actual) {

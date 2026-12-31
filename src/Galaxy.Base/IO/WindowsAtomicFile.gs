@@ -117,7 +117,7 @@ internal shared class WindowsAtomicFile {
                 // Legacy Windows replacement cannot overwrite an open target, even with delete sharing.
                 original?.Dispose()
             }
-            WriteStage(parent, target, exists, temporary, durable, access, write, flush, delay, validate, inspectStage, applyDacl)
+            WriteStage(parent, target, exists, temporary, durable, access, write, flush, delay, validate, inspectStage, applyDacl, expectation)
         } finally {
             for pin in directoryPins { pin.Dispose() }
         }
@@ -125,9 +125,11 @@ internal shared class WindowsAtomicFile {
 
     private func WriteStage(parent SafeFileHandle, target string, exists bool, temporary string, durable bool, access RawSecurityDescriptor?,
                             write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan], validate Action,
-                            inspectStage Action[SafeFileHandle]?, applyDacl Action[SafeFileHandle]?) {
+                            inspectStage Action[SafeFileHandle]?, applyDacl Action[SafeFileHandle]?,
+                            expectation AtomicFileExpectation?) {
         let stageRights = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.Synchronize |
-            FileSystemRights.ChangePermissions | FileSystemRights.ReadPermissions
+            FileSystemRights.ChangePermissions | FileSystemRights.ReadPermissions |
+            (if expectation != nil { FileSystemRights.ReadAttributes } else { FileSystemRights(0) })
         let rights = if exists { stageRights } else { stageRights | FileSystemRights.TakeOwnership }
         let privateAcl = PrivateStageDescriptor()
         using let handle = CreateStage(parent, temporary, uint32(rights), durable, privateAcl)
@@ -139,6 +141,7 @@ internal shared class WindowsAtomicFile {
                 throw IOException("Staged file '$temporary' was not created with its protected current-user DACL.")
             }
             inspectStage?.Invoke(handle)
+            if expectation != nil { expectation.StagedIdentity = Identity(handle, temporary) }
             {
                 using let borrowed = SafeFileHandle(handle.DangerousGetHandle(), false)
                 using let stream = FileStream(borrowed, FileAccess.Write)

@@ -56,6 +56,38 @@ public class PersistenceTests {
     }
 
     @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SameBytesRenameWithoutRevisionChangeInvalidatesGuardedDelete(legacy bool) Task {
+        using let dir = TestTempDirectory()
+        let token = CancellationToken.None
+        let clock = TimeProvider.System
+        let path = dir.ChildPath("settings.json")
+        let store = JsonFileStore(path, clock)
+        if legacy {
+            File.WriteAllText(path, "{\n  \"key\": true\n}\n")
+            using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, token)
+        } else {
+            let written = await store.WriteKeyAsync("key", JsonElement.Parse("true"), token)
+            Assert.Same(written, await store.ReadAsync(token))
+        }
+        let snapshot = await store.ReadAsync(token)
+        let sidecar = File.ReadAllBytes(path + ".lock")
+        let before = File.ReadAllText(path)
+        {
+            // An older writer holds the same lease but replaces only the target.
+            using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, token)
+            let staging = dir.ChildPath("replacement.json")
+            File.Copy(path, staging)
+            File.Move(staging, path, true)
+        }
+        Assert.Equal[uint8](sidecar, File.ReadAllBytes(path + ".lock"))
+        let _ = await Assert.ThrowsAsync[StaleConfigurationException](() ->
+            store.DeleteKeyIfUnchangedAsync("key", snapshot, token))
+        Assert.Equal(before, File.ReadAllText(path))
+    }
+
+    @Theory
     @InlineData("settings.json", false)
     @InlineData("config.json", true)
     public async func TwoProcessesDoNotLoseUpdates(fileName string, global bool) Task {

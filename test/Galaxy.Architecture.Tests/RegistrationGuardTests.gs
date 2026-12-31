@@ -17,6 +17,17 @@ public class RegistrationGuardTests {
     private data class RegistryShape(Key string, Slots Dictionary[string, Slot])
     private data class ProductType(Assembly ManagedAssembly, Definition TypeDefinition)
 
+    private class CatalogTrace {
+        internal let Registered List[Binding] = List[Binding]()
+        internal let Constructed Dictionary[string, ResolvedType] = Dictionary[string, ResolvedType](StringComparer.Ordinal)
+
+        internal func Track(type ResolvedType) {
+            if type.GenericArgs.Length > 0 {
+                let _ = Constructed.TryAdd(type.Format(), type)
+            }
+        }
+    }
+
     // Key each exception by seam and assembly-qualified provider; the value explains the omission.
     private let exceptions Dictionary[Binding, string] = Dictionary[Binding, string]()
     private let registryType string = "[Galaxy.Runtime.Core]Galaxy.Runtime.Core.SeamRegistry"
@@ -63,7 +74,7 @@ public class RegistrationGuardTests {
         IndexTypes(fixture, types)
         let registry = ReadRegistry(registryType, types[registryType])
         let catalog = FindMethod(types["[${fixture.Name}]Galaxy.Architecture.Tests.RegistrationGuardFixture"], method)
-        let error = Assert.Throws[InvalidOperationException](() -> ReadBody(fixture, catalog, types, registry, List[Binding](), Array.Empty[string](), 0))
+        let error = Assert.Throws[InvalidOperationException](() -> ReadBody(fixture, catalog, types, registry, CatalogTrace(), Array.Empty[ResolvedType](), 0))
         Assert.Contains("cannot escape an untraced catalog call", error.Message)
         Assert.Contains(escaped, error.Message)
     }
@@ -89,7 +100,8 @@ public class RegistrationGuardTests {
     @InlineData("Factory", "RegisterFactoryResult", nil, nil)
     @InlineData("Factory", "RegisterOtherFactoryResult", "FactoryHook", "IFactoryGuardHook")
     @InlineData("Struct", "RegisterBoxedStruct", nil, nil)
-    @InlineData("Struct", "RegisterNoStruct", "StructHook", "IStructGuardHook")
+    @InlineData("Struct", "RegisterOtherBoxedStruct", "StructHook", "IStructGuardHook")
+    @InlineData("Struct", "RegisterBoxedNonProvider", nil, nil)
     public func CatalogRecognizesProviderShapes(shape string, method string, missingProvider string?, missingSeam string?) {
         using let core = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.Core.dll"))
         using let fixture = OpenFixtureAssembly()
@@ -104,12 +116,20 @@ public class RegistrationGuardTests {
             Assert.Contains(seam, MissingCoreContracts(types, Array.Empty[Slot](), fixture.Name))
             Assert.DoesNotContain(seam, MissingCoreContracts(types, registry.Slots.Values, fixture.Name))
         }
-        let errors = CheckCatalog(types, registry, types["${prefix}RegistrationShapeFixture"], method)
-        if missingProvider == nil {
-            Assert.Empty(errors)
-        } else {
-            Assert.Equal([]string{"Unregistered implementation: $prefix$missingProvider for $prefix$missingSeam."}, errors)
+        let catalog = types["${prefix}RegistrationShapeFixture"]
+        if method == "RegisterBoxedNonProvider" {
+            let error = Assert.Throws[InvalidOperationException](() -> CheckCatalog(types, registry, catalog, method))
+            Assert.Equal("Cannot cast catalog value ${prefix}NonProviderStruct to ${prefix}IStructGuardHook.", error.Message)
+            return
         }
+        let expected = List[string]()
+        if shape == "Generic" {
+            expected.Add("No slot for closed seam ${prefix}IGenericGuardHook`1<Boolean> implemented by ${prefix}OtherClosedHook.")
+        }
+        if missingProvider != nil {
+            expected.Add("Unregistered implementation: $prefix$missingProvider for $prefix$missingSeam.")
+        }
+        Assert.Equal(expected, CheckCatalog(types, registry, catalog, method))
     }
 
     private func OpenFixtureAssembly() ManagedAssembly ->
@@ -190,22 +210,38 @@ public class RegistrationGuardTests {
         let slots = registry.Slots.Values
         let contracts = HashSet[string](slots.Select(slot -> slot.Contract), StringComparer.Ordinal)
         let _ = contracts.Remove(wireContract)
+        let genericSeams = HashSet[string](slots.Where(slot -> slot.Contract != slot.ContractDefinition)
+            .Select(slot -> slot.ContractDefinition), StringComparer.Ordinal)
+        let trace = CatalogTrace()
+        let catalog = FindMethod(catalogType, method)
+        Assert.Equal(registry.Key, ReadBody(catalogType.Assembly, catalog, types, registry, trace, Array.Empty[ResolvedType](), 0).Name)
+
         let required = HashSet[Binding]()
+        let missing = List[string]()
         let inherited = Dictionary[string, HashSet[string]](StringComparer.Ordinal)
-        for entry in types {
-            if (entry.Value.Definition.Attributes & (TypeAttributes.Abstract | TypeAttributes.Interface)) != 0 {
+        let providers = types.Where(entry -> entry.Value.Definition.GetGenericParameters().Count == 0)
+            .Select(entry -> ResolvedType(entry.Key)).Concat(trace.Constructed.Values)
+        for provider in providers {
+            if !types.TryGetValue(provider.Name, out let type) ||
+               (type.Definition.Attributes & (TypeAttributes.Abstract | TypeAttributes.Interface)) != 0 {
                 continue
             }
-            for contract in MatchingContracts(ResolvedType(entry.Key), types, contracts, inherited) {
-                let _ = required.Add(Binding(contract, entry.Key))
+            for contract in MatchingContracts(provider, types,
+                candidate -> contracts.Contains(candidate.Format()) ||
+                    (candidate.GenericArgs.Length > 0 && genericSeams.Contains(candidate.Name)), inherited) {
+                if contracts.Contains(contract) {
+                    let _ = required.Add(Binding(contract, provider.Format()))
+                } else {
+                    missing.Add("No slot for closed seam $contract implemented by ${provider.Format()}.")
+                }
             }
         }
 
-        let registered = List[Binding]()
-        let catalog = FindMethod(catalogType, method)
-        Assert.Equal(registry.Key, ReadBody(catalogType.Assembly, catalog, types, registry, registered, Array.Empty[string](), 0))
         let singleSeams = HashSet[string](slots.Where(slot -> slot.IsSingle).Select(slot -> slot.Contract), StringComparer.Ordinal)
-        return Check(required, registered, singleSeams, exceptions)
+        let errors = Check(required, trace.Registered, singleSeams, exceptions)
+        errors.AddRange(missing)
+        errors.Sort(StringComparer.Ordinal)
+        return errors
     }
 
     private func ReadRegistry(key string, registry ProductType) RegistryShape {
@@ -229,14 +265,13 @@ public class RegistrationGuardTests {
 
     private func MissingCoreContracts(types Dictionary[string, ProductType], slots IEnumerable[Slot], coreAssembly string) List[string] {
         let definitions = HashSet[string](slots.Select(slot -> slot.ContractDefinition), StringComparer.Ordinal)
-        let marker = HashSet[string]([]string{hookMarker}, StringComparer.Ordinal)
         let inherited = Dictionary[string, HashSet[string]](StringComparer.Ordinal)
         let missing = List[string]()
         for entry in types {
             let type = entry.Value
             if type.Assembly.Name == coreAssembly && (type.Definition.Attributes & TypeAttributes.Interface) != 0 &&
                entry.Key != hookMarker && entry.Key != flagMixin && !definitions.Contains(entry.Key) &&
-               MatchingContracts(ResolvedType(entry.Key), types, marker, inherited).Contains(hookMarker) {
+               MatchingContracts(ResolvedType(entry.Key), types, candidate -> candidate.Name == hookMarker, inherited).Contains(hookMarker) {
                 missing.Add(entry.Key)
             }
         }
@@ -244,14 +279,14 @@ public class RegistrationGuardTests {
         return missing
     }
 
-    private func MatchingContracts(resolved ResolvedType, types Dictionary[string, ProductType], contracts HashSet[string],
+    private func MatchingContracts(resolved ResolvedType, types Dictionary[string, ProductType], matches Func[ResolvedType, bool],
                                    cache Dictionary[string, HashSet[string]]) HashSet[string] {
         let key = resolved.Format()
         if cache.TryGetValue(key, out let cached) {
             return cached
         }
         let result = HashSet[string](StringComparer.Ordinal)
-        if contracts.Contains(key) {
+        if matches(resolved) {
             let _ = result.Add(key)
         }
         if types.TryGetValue(resolved.Name, out let type) {
@@ -260,11 +295,11 @@ public class RegistrationGuardTests {
             let context = GenericTypeContext(resolved.GenericArgs, ImmutableArray[ResolvedType].Empty)
             for handle in type.Definition.GetInterfaceImplementations() {
                 let parent = names.ResolveType(metadata.GetInterfaceImplementation(handle).Interface, context)
-                result.UnionWith(MatchingContracts(parent, types, contracts, cache))
+                result.UnionWith(MatchingContracts(parent, types, matches, cache))
             }
             if !type.Definition.BaseType.IsNil {
                 let parent = names.ResolveType(type.Definition.BaseType, context)
-                result.UnionWith(MatchingContracts(parent, types, contracts, cache))
+                result.UnionWith(MatchingContracts(parent, types, matches, cache))
             }
             cache.Add(key, result)
         }
@@ -281,10 +316,10 @@ public class RegistrationGuardTests {
         return names.ResolveType(owner)
     }
 
-    private func RejectEscapingRegistry(stack Stack[string], count int32, registry RegistryShape, target string) {
+    private func RejectEscapingRegistry(stack Stack[ResolvedType], count int32, registry RegistryShape, target string) {
         for value in stack.Take(count) {
-            if value == registry.Key || registry.Slots.ContainsKey(value) {
-                throw InvalidOperationException("$value cannot escape an untraced catalog call to $target.")
+            if value.Name == registry.Key || registry.Slots.ContainsKey(value.Name) {
+                throw InvalidOperationException("${value.Name} cannot escape an untraced catalog call to $target.")
             }
         }
     }
@@ -292,15 +327,15 @@ public class RegistrationGuardTests {
     // Deliberately interpret only the straight-line catalog and static provider factories.
     // Track the actual Register receiver and argument, not incidental mentions of provider types.
     private func ReadBody(assembly ManagedAssembly, method MethodDefinition, types Dictionary[string, ProductType],
-                          registry RegistryShape, registered List[Binding], args []string, depth int32) string {
+                          registry RegistryShape, trace CatalogTrace, args []ResolvedType, depth int32) ResolvedType {
         let context = "${assembly.Name}::${assembly.Metadata.GetString(method.Name)}"
         Assert.True(depth < 8, "Unexpected catalog factory recursion in $context.")
         let body = ILDecoder.Decode(assembly, method) ?? throw InvalidOperationException("No IL in $context.")
         Assert.Empty(body.ExceptionRegions)
         let names = UninstantiatedTypeNames(assembly)
         let qualified = UninstantiatedTypeNames(assembly, qualifyTypes: true)
-        let locals = Dictionary[int32, string]()
-        let stack = Stack[string]()
+        let locals = Dictionary[int32, ResolvedType]()
+        let stack = Stack[ResolvedType]()
         var created = false
         var built = false
         var localToInitialize = -1
@@ -308,11 +343,12 @@ public class RegistrationGuardTests {
             let op = instruction.OpCode
             if localToInitialize >= 0 {
                 Assert.True(op == ILOpCode.Initobj, "Unsupported local address use in $context.")
-                let value = qualified.ResolveType(instruction.Token).Name
-                var provider = ""
-                if types.TryGetValue(value, out let type) && !type.Definition.BaseType.IsNil &&
+                let value = qualified.ResolveType(instruction.Token)
+                var provider = ResolvedType("")
+                if types.TryGetValue(value.Name, out let type) && !type.Definition.BaseType.IsNil &&
                    UninstantiatedTypeNames(type.Assembly).TypeName(type.Definition.BaseType) == "System.ValueType" {
                     provider = value
+                    trace.Track(provider)
                 }
                 locals[localToInitialize] = provider
                 localToInitialize = -1
@@ -331,13 +367,20 @@ public class RegistrationGuardTests {
             } else if op == ILOpCode.Box {
                 // Boxing preserves the concrete provider already on the stack.
                 let _ = stack.Peek()
+            } else if op == ILOpCode.Castclass {
+                let value = stack.Peek()
+                let target = qualified.ResolveType(instruction.Token).Format()
+                let inherited = Dictionary[string, HashSet[string]](StringComparer.Ordinal)
+                if !MatchingContracts(value, types, candidate -> candidate.Format() == target, inherited).Contains(target) {
+                    throw InvalidOperationException("Cannot cast catalog value ${value.Format()} to $target.")
+                }
             } else if op == ILOpCode.Ldfld {
                 let field = names.ResolveFieldTarget(instruction.Token)
                     ?? throw InvalidOperationException("Unresolved field in $context.")
-                Assert.Equal(registry.Key, stack.Pop())
+                Assert.Equal(registry.Key, stack.Pop().Name)
                 Assert.Equal(registry.Key.Substring(registry.Key.IndexOf(']') + 1), field.OwnerType)
                 Assert.True(registry.Slots.ContainsKey(field.FieldName), "Unknown seam slot ${field.FieldName} in $context.")
-                stack.Push(field.FieldName)
+                stack.Push(ResolvedType(field.FieldName))
             } else if op == ILOpCode.Call || op == ILOpCode.Callvirt || op == ILOpCode.Newobj {
                 let call = names.ResolveCallInfo(op, instruction.Token)
                     ?? throw InvalidOperationException("Unresolved catalog call in $context.")
@@ -351,23 +394,25 @@ public class RegistrationGuardTests {
                         Assert.True(depth == 0 && !created, "Expected a single catalog registry in $context.")
                         created = true
                     }
-                    stack.Push(owner.Name)
+                    trace.Track(owner)
+                    stack.Push(owner)
                 } else if call.Target.MethodName == "Register" && registry.Slots.Values.Any(slot -> slot.Wrapper == owner.Format()) {
                     let provider = stack.Pop()
-                    let slot = registry.Slots[stack.Pop()]
+                    let slot = registry.Slots[stack.Pop().Name]
                     Assert.Equal(slot.Wrapper, owner.Format())
                     Assert.True(depth == 0 && !built, "Registration must be in the catalog before Build.")
                     if slot.Contract != wireContract {
-                        registered.Add(Binding(slot.Contract, provider))
+                        trace.Registered.Add(Binding(slot.Contract, provider.Format()))
                     }
                 } else if owner.Name == registry.Key && call.Target.MethodName == "Build" {
-                    Assert.Equal(registry.Key, stack.Pop())
+                    Assert.Equal(registry.Key, stack.Pop().Name)
                     Assert.True(depth == 0 && !built, "Expected a single Build in the catalog.")
                     built = true
                 } else {
                     RejectEscapingRegistry(stack, call.PopCount, registry, call.Target.FullKey())
-                    Assert.True(op == ILOpCode.Call && !call.HasReceiver && call.PushesResult, "Unsupported catalog call ${call.Target.FullKey()} in $context.")
-                    let factoryArgs = [call.PopCount]string
+                    Assert.True(op == ILOpCode.Call && !call.HasReceiver && call.PushesResult && owner.GenericArgs.Length == 0,
+                        "Unsupported catalog call ${call.Target.FullKey()} in $context.")
+                    let factoryArgs = [call.PopCount]ResolvedType
                     for i in 0 ... call.PopCount {
                         factoryArgs[call.PopCount - i - 1] = stack.Pop()
                     }
@@ -376,11 +421,11 @@ public class RegistrationGuardTests {
                     let factory = Assert.Single(factoryType.Definition.GetMethods().Select(handle -> factoryType.Assembly.Metadata.GetMethodDefinition(handle))
                         .Where(candidate -> factoryType.Assembly.Metadata.GetString(candidate.Name) == call.Target.MethodName &&
                             factoryNames.FormatMethodSignature(candidate) == call.Target.Signature))
-                    stack.Push(ReadBody(factoryType.Assembly, factory, types, registry, registered, factoryArgs, depth + 1))
+                    stack.Push(ReadBody(factoryType.Assembly, factory, types, registry, trace, factoryArgs, depth + 1))
                 }
             } else if op == ILOpCode.Ldnull || op == ILOpCode.Ldstr || instruction.Int32Constant() != nil ||
                       op == ILOpCode.Ldc_i8 || op == ILOpCode.Ldc_r4 || op == ILOpCode.Ldc_r8 {
-                stack.Push("")
+                stack.Push(ResolvedType(""))
             } else if op == ILOpCode.Ret {
                 Assert.True(depth != 0 || (created && built), "The catalog must create and build its registry before returning.")
                 Assert.Equal(body.Instructions[body.Instructions.Length - 1].Offset, instruction.Offset)
@@ -436,6 +481,7 @@ internal shared class RegistrationGuardFixture {
 
     internal class GenericHook : GenericHookBase[string], IGenericGuardHook[int32] { }
     internal class OtherClosedHook : GenericHookBase[bool] { }
+    internal class ConstructedHook[T] : GenericHookBase[T] { }
 
     internal interface IFactoryGuardHook : IFeatureHook { }
 
@@ -453,13 +499,19 @@ internal shared class RegistrationGuardFixture {
         public prop FeatureId string -> "struct"
     }
 
+    internal struct OtherStructHook : IStructGuardHook {
+        public prop FeatureId string -> "other-struct"
+    }
+
+    internal struct NonProviderStruct { }
+
     internal class GenericGuardRegistry {
         private let state RegistrationState = RegistrationState()
-        internal let Integers SingleOptional[IGenericGuardHook[int32]]
+        internal let Integers Many[IGenericGuardHook[int32]]
         internal let Strings SingleOptional[IGenericGuardHook[string]]
 
         internal init() {
-            Integers = SingleOptional[IGenericGuardHook[int32]](state, "Integers")
+            Integers = Many[IGenericGuardHook[int32]](state, "Integers", nil)
             Strings = SingleOptional[IGenericGuardHook[string]](state, "Strings")
         }
 
@@ -476,9 +528,9 @@ internal shared class RegistrationGuardFixture {
 
     internal class StructGuardRegistry {
         private let state RegistrationState = RegistrationState()
-        internal let Hook SingleOptional[IStructGuardHook]
+        internal let Hooks Many[IStructGuardHook]
 
-        internal init() { Hook = SingleOptional[IStructGuardHook](state, "Hook") }
+        internal init() { Hooks = Many[IStructGuardHook](state, "Hooks", nil) }
         internal func Build() -> state.Build()
     }
 
@@ -487,6 +539,7 @@ internal shared class RegistrationGuardFixture {
             let registry = GenericGuardRegistry()
             let hook = GenericHook()
             registry.Integers.Register(hook)
+            registry.Integers.Register(ConstructedHook[int32]())
             registry.Strings.Register(hook)
             registry.Build()
             return registry
@@ -518,16 +571,25 @@ internal shared class RegistrationGuardFixture {
 
         internal func RegisterBoxedStruct() StructGuardRegistry {
             let registry = StructGuardRegistry()
-            registry.Hook.Register(default(StructHook))
+            registry.Hooks.Register(default(StructHook))
+            registry.Hooks.Register(default(OtherStructHook))
             registry.Build()
             return registry
         }
 
-        internal func RegisterNoStruct() StructGuardRegistry {
+        internal func RegisterOtherBoxedStruct() StructGuardRegistry {
             let registry = StructGuardRegistry()
+            registry.Hooks.Register(default(OtherStructHook))
+            registry.Build()
+            return registry
+        }
+
+        internal func RegisterBoxedNonProvider() StructGuardRegistry {
+            let registry = StructGuardRegistry()
+            let boxed object = default(NonProviderStruct)
+            registry.Hooks.Register(IStructGuardHook(boxed))
             registry.Build()
             return registry
         }
     }
-
 }

@@ -43,13 +43,17 @@ internal shared class ExternalToolDispatch {
             }
             let engine = route.Scope.Engine
             let workspace = if route.WorkingDirectory.Workspace.TryGet(out let active) { active } else { nil }
-            let search = RipgrepTools((path string) -> engine.Execution.Bind(ExecutionPlacement.Workspace,
-                    workspace?.TargetForPath(path)).Files(),
-                (request ExecutionSpawn, cancellation CancellationToken) -> engine.Execution.Bind(ExecutionPlacement.Workspace,
-                    workspace?.TargetForPath(cwd)).SpawnAsync(request, cancellation),
+            guard let authorize = route.Permissions.SearchReadAuthorizer else { return RipgrepTools.Denied() }
+            let descriptor = workspace?.TargetForPath(cwd) ?? ExecutionTargetDescriptor.Local
+            if descriptor.Kind != "local" {
+                return TurnToolEffect("Search requires a local execution target.", TurnToolResult.Failure)
+            }
+            let target = engine.Execution.Bind(ExecutionPlacement.Workspace, descriptor)
+            let search = RipgrepTools((_ string) -> target.Files(), target.SpawnAsync,
                 () -> RipgrepTools.ResolveExecutable(engine.RipgrepDirectory, engine.LaunchConfiguration.BundledBinaryRoot != nil,
                     engine.Knobs.ReadExact("PATH")),
-                engine.Clock, route.Permissions.SearchReadAuthorizer, Path.GetTempPath(), ShellResolver.ProbeEnvironment(engine.Knobs))
+                engine.Clock, authorize, Path.GetTempPath(), ShellResolver.ProbeEnvironment(engine.Knobs),
+                (path string) -> workspace == nil || workspace.TargetForPath(path).Kind == "local")
             return await search.InvokeAsync(input, cwd, token).ConfigureAwait(false)
         }
         let (claim, failure) = ClaimAtCallStart(route, surface, name)

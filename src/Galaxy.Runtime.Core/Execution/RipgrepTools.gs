@@ -19,7 +19,7 @@ internal data class SearchReadRequest(Path string, Intention string, ToolCallId 
     internal prop Kind string -> "read"
 }
 
-internal data class RipgrepSearchPath(Spelling string, Read SearchReadRequest)
+internal data class RipgrepSearchPath(Spelling string, Read SearchReadRequest, Kind WorkspaceEntryKind?, Failure string? = nil)
 internal data class RipgrepSearchOptions(Pattern string, Paths []string, DefaultPath bool, Mode string,
     Filter string?, Type string?, IgnoreCase bool, LineNumbers bool, Multiline bool,
     After int32?, Before int32?, Around int32?, Head int32?)
@@ -27,7 +27,11 @@ internal data class RipgrepSearchOptions(Pattern string, Paths []string, Default
 internal sealed class RipgrepTools(filesFor Func[string, IWorkspaceFiles],
     spawn Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]],
     executable Func[string?], clock TimeProvider, authorize Func[SearchReadRequest, CancellationToken, Task[TurnToolEffect?]]?,
-    tempDirectory string, environment IEnumerable[KeyValuePair[string, string]]) {
+    tempDirectory string, environment IEnumerable[KeyValuePair[string, string]], onTarget Func[string, bool]? = nil) {
+
+    internal const OutputLimit int32 = 1024 * 1024
+    internal const DifferentTarget string = "Search paths must use the same local execution target as the working directory."
+    private const NetworkPathMessage string = "UNC and Windows device search paths are not supported."
 
     internal async func InvokeAsync(call TurnToolCall, cwd string, token CancellationToken) Task[TurnToolEffect] {
         token.ThrowIfCancellationRequested()
@@ -42,58 +46,34 @@ internal sealed class RipgrepTools(filesFor Func[string, IWorkspaceFiles],
 
         guard let gate = authorize else { return Denied() }
         let paths = List[RipgrepSearchPath]()
-        let missing = List[string]()
         try {
             for path in options.Paths {
                 let spelling = ExpandTemp(path)
-                if OperatingSystem.IsWindows() && WindowsWorkspacePath.IsNetworkOrDevice(spelling) { return NetworkFailure() }
+                if OperatingSystem.IsWindows() && WindowsWorkspacePath.IsNetworkOrDevice(spelling) { return Failure(NetworkPathMessage) }
                 let absolute = if Path.IsPathFullyQualified(spelling) { spelling }
                     else if Path.IsPathRooted(spelling) { Path.GetFullPath(spelling, cwd) }
                     else { Path.Combine(cwd, spelling) }
-                if OperatingSystem.IsWindows() && WindowsWorkspacePath.IsNetworkOrDevice(absolute) { return NetworkFailure() }
-                let files = filesFor(absolute)
-                var canonical string?
-                try {
-                    if let local = files as IWorkspaceLocalPaths {
-                        canonical = await local.RealPathWithoutNetworkAsync(absolute, token).ConfigureAwait(false)
-                    } else { canonical = await files.RealPathAsync(absolute, token).ConfigureAwait(false) }
-                } catch (FileNotFoundException) {
-                    missing.Add(spelling)
-                    continue
-                } catch (DirectoryNotFoundException) {
-                    missing.Add(spelling)
-                    continue
-                }
-                if canonical == nil || (OperatingSystem.IsWindows() && WindowsWorkspacePath.IsNetworkOrDevice(canonical)) {
-                    return NetworkFailure()
-                }
-                let stat = await files.StatAsync(canonical, token).ConfigureAwait(false)
-                if stat == nil {
-                    missing.Add(spelling)
-                    continue
-                }
-                if stat.Kind is not (WorkspaceEntryKind.Directory or WorkspaceEntryKind.File) {
-                    return Failure("Search paths must be regular files or directories.")
-                }
-                let intention = if glob { "Search for files matching pattern in: $canonical" }
-                    else if stat.Kind == WorkspaceEntryKind.Directory { "Search in directory: $canonical" }
-                    else { "Search in file: $canonical" }
-                paths.Add(RipgrepSearchPath(if spelling == "-" { "./-" } else { spelling },
-                    SearchReadRequest(canonical, intention, call.Id)))
+                if OperatingSystem.IsWindows() && WindowsWorkspacePath.IsNetworkOrDevice(absolute) { return Failure(NetworkPathMessage) }
+                if !OnTarget(Path.GetFullPath(absolute)) { return Failure(DifferentTarget) }
+                let prepared = await PreparePathAsync(spelling, absolute, call.Id, glob, token).ConfigureAwait(false)
+                if let denial = await gate.Invoke(prepared.Read, token).ConfigureAwait(false) { return denial }
+                paths.Add(prepared)
             }
         } catch (ArgumentException) { return Failure("Invalid search path.") }
-          catch (WorkspaceNetworkPathException) { return NetworkFailure() }
-          catch (IOException) { return Failure("Could not resolve a search path.") }
-          catch (UnauthorizedAccessException) { return Failure("Could not resolve a search path.") }
 
+        token.ThrowIfCancellationRequested()
+        let missing = List[string]()
+        for path in paths {
+            if let error = path.Failure { return Failure(error) }
+            if path.Kind == nil { missing.Add(path.Spelling) }
+            else if path.Kind is not (WorkspaceEntryKind.Directory or WorkspaceEntryKind.File) {
+                return Failure("Search paths must be regular files or directories.")
+            }
+        }
         let warning = if missing.Count == 0 { "" } else { InterfaceStrings.Format("S08-061",
             []StringSlot{StringSlot("joined paths", string.Join(", ", missing))}) }
+        let _ = paths.RemoveAll(path -> path.Kind == nil)
         if paths.Count == 0 { return Failure("No search paths exist." + warning) }
-        for path in paths {
-            token.ThrowIfCancellationRequested()
-            if let denial = await gate.Invoke(path.Read, token).ConfigureAwait(false) { return denial }
-        }
-        token.ThrowIfCancellationRequested()
         // Ripgrep's overrides do not filter explicitly named files or roots.
         let _ = paths.RemoveAll(path -> IsGitMetadata(path.Read.Path))
         if paths.Count == 0 { return Shape(glob, 1, "", "", nil, warning) }
@@ -128,16 +108,20 @@ internal sealed class RipgrepTools(filesFor Func[string, IWorkspaceFiles],
         if OperatingSystem.IsWindows() && options.DefaultPath { argv.AddRange([]string{"--path-separator", "/"}) }
         argv.Add("--")
         if !glob { argv.Add(options.Pattern) }
-        for path in paths { argv.Add(path.Spelling) }
+        for path in paths { argv.Add(if path.Spelling == "-" { "./-" } else { path.Spelling }) }
 
         using let timer = CancellationTokenSource(TimeSpan.FromSeconds(20), clock)
-        using let deadline = CancellationTokenSource.CreateLinkedTokenSource(token, timer.Token)
+        using let limit = CancellationTokenSource()
+        using let deadline = CancellationTokenSource.CreateLinkedTokenSource(token, timer.Token, limit.Token)
         try {
-            let (exit, stdout, stderr) = await RunAsync(ExecutionSpawn(argv, cwd, environment), deadline.Token).ConfigureAwait(false)
+            let (exit, stdout, stderr) = await RunAsync(ExecutionSpawn(argv, cwd, environment), limit, deadline.Token).ConfigureAwait(false)
             deadline.Token.ThrowIfCancellationRequested()
             return Shape(glob, exit, stdout, stderr, if options.Mode == "content" { nil } else { options.Head }, warning)
         } catch (OperationCanceledException) {
             token.ThrowIfCancellationRequested()
+            if limit.IsCancellationRequested {
+                return Failure("Ripgrep search exceeded its output limit. Narrow the search and try again." + warning)
+            }
             if !timer.IsCancellationRequested { rethrow }
             return TurnToolEffect("Ripgrep search timed out after 20 seconds." + warning, TurnToolResult.Timeout)
         } catch (IOException) {
@@ -149,6 +133,39 @@ internal sealed class RipgrepTools(filesFor Func[string, IWorkspaceFiles],
         } catch (PlatformNotSupportedException) { return Failure("Ripgrep execution is unavailable." + warning) }
     }
 
+    private func OnTarget(path string) bool -> onTarget?.Invoke(path) ?? true
+
+    private async func PreparePathAsync(spelling string, absolute string, callId string, glob bool,
+                                       token CancellationToken) Task[RipgrepSearchPath] {
+        var path = absolute
+        var kind WorkspaceEntryKind? = nil
+        var failure string? = nil
+        try {
+            let files = filesFor(absolute)
+            let canonical = if let local = files as IWorkspaceLocalPaths {
+                await local.RealPathWithoutNetworkAsync(absolute, token).ConfigureAwait(false)
+            } else { await files.RealPathAsync(absolute, token).ConfigureAwait(false) }
+            if canonical == nil || (OperatingSystem.IsWindows() && WindowsWorkspacePath.IsNetworkOrDevice(canonical)) {
+                failure = NetworkPathMessage
+            } else if !OnTarget(canonical) { failure = DifferentTarget }
+            else {
+                path = canonical
+                let stat = await files.StatAsync(path, token).ConfigureAwait(false)
+                kind = stat?.Kind
+            }
+        } catch (FileNotFoundException) { }
+          catch (DirectoryNotFoundException) { }
+          catch (ArgumentException) { failure = "Invalid search path." }
+          catch (WorkspaceNetworkPathException) { failure = NetworkPathMessage }
+          catch (IOException) { failure = "Could not resolve a search path." }
+          catch (UnauthorizedAccessException) { failure = "Could not resolve a search path." }
+        let intention = if glob { "Search for files matching pattern in: $path" }
+            else if kind == WorkspaceEntryKind.Directory { "Search in directory: $path" }
+            else if kind == WorkspaceEntryKind.File { "Search in file: $path" }
+            else { "Search in path: $path" }
+        return RipgrepSearchPath(spelling, SearchReadRequest(path, intention, callId), kind, failure)
+    }
+
     private func ExpandTemp(path string) string {
         if path == "$$TMPDIR" { return tempDirectory }
         if path.StartsWith("$$TMPDIR/", StringComparison.Ordinal) ||
@@ -158,20 +175,22 @@ internal sealed class RipgrepTools(filesFor Func[string, IWorkspaceFiles],
         return path
     }
 
-    private async func RunAsync(request ExecutionSpawn, token CancellationToken) Task[(int32, string, string)] {
+    private async func RunAsync(request ExecutionSpawn, limit CancellationTokenSource,
+                                token CancellationToken) Task[(int32, string, string)] {
         let process = await spawn(request, token).ConfigureAwait(false)
         let drains = List[Task]()
         try {
             process.StandardInput.Dispose()
             using let output = StreamReader(process.StandardOutput, Encoding.UTF8, false, leaveOpen: true)
             using let error = StreamReader(process.StandardError, Encoding.UTF8, false, leaveOpen: true)
-            let stdout = output.ReadToEndAsync(token)
+            let stdout = ReadBoundedAsync(output, limit, token)
             drains.Add(stdout)
-            let stderr = error.ReadToEndAsync(token)
+            let stderr = ReadBoundedAsync(error, limit, token)
             drains.Add(stderr)
             let exit = process.WaitForExitAsync(token)
             drains.Add(exit)
             await Task.WhenAll(drains).WaitAsync(token).ConfigureAwait(false)
+            token.ThrowIfCancellationRequested()
             return (await exit.ConfigureAwait(false), await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false))
         } finally {
             try {
@@ -186,13 +205,26 @@ internal sealed class RipgrepTools(filesFor Func[string, IWorkspaceFiles],
         }
     }
 
+    private async func ReadBoundedAsync(reader StreamReader, limit CancellationTokenSource, token CancellationToken) Task[string] {
+        let buffer = [4096]char
+        let output = StringBuilder()
+        for {
+            let count = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)
+            if count == 0 { return output.ToString() }
+            if count > OutputLimit - output.Length {
+                limit.Cancel()
+                return ""
+            }
+            let _ = output.Append(buffer, 0, count)
+        }
+    }
+
     shared {
         internal func Handles(name string?) bool -> name is ("grep" or "rg" or "glob")
 
         internal func Denied() TurnToolEffect -> TurnToolEffect(InterfaceStrings.Format("S09-003"), TurnToolResult.Denied)
 
         private func Failure(text string) TurnToolEffect -> TurnToolEffect(text, TurnToolResult.Failure)
-        private func NetworkFailure() TurnToolEffect -> Failure("UNC and Windows device search paths are not supported.")
 
         private func IsGitMetadata(path string) bool {
             let comparison = if OperatingSystem.IsWindows() { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }

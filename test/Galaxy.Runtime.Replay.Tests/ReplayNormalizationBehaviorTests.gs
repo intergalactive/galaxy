@@ -178,7 +178,8 @@ public class ReplayNormalizationBehaviorTests {
         let malformed = "{\"resultType\":\"success\",\"textResultForLlm\":\"src\\My Dir\\App.gs\"}"
         let inner = "{\"metadata\":\"keep me\",\"resultType\":\"success\",\"textResultForLlm\":\"payload\"}"
         let outer = "{\"resultType\":\"success\",\"textResultForLlm\":" + JsonValue.Create(inner).ToJsonString() + "}"
-        for (raw, expected) in [](string, string){(malformed, malformed), (outer, inner)} {
+        let objectPayload = "{\"resultType\":\"success\",\"textResultForLlm\":$inner}"
+        for (raw, expected) in [](string, string){(malformed, malformed), (outer, inner), (objectPayload, inner)} {
             let encoded = JsonValue.Create(raw).ToJsonString()
             for multipart in []bool{false, true} {
                 let content = if multipart { "[{\"type\":\"text\",\"text\":$encoded}]" } else { encoded }
@@ -189,6 +190,19 @@ public class ReplayNormalizationBehaviorTests {
                 ReplayRequestNormalizer.AssertFixedPoint(normalized, ReplayNormalizationOptions(), "Transport classification")
             }
         }
+    }
+
+    @Fact
+    public func BareToolTextPartsUnwrapSuccessEnvelopesAndSortJson() {
+        let envelope = "{\"resultType\":\"success\",\"metadata\":\"discard\",\"textResultForLlm\":{\"z\":2,\"a\":1}}"
+        let unordered = "{\"z\":4,\"a\":3}"
+        let parts = JsonArray(JsonValue.Create(envelope), JsonValue.Create(unordered), JsonValue.Create("Keep this part"))
+        let normalized = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"tool\",\"content\":$parts}]}")
+        let content = normalized.Messages[0]!!["content"]!!
+        Assert.Equal("{\"a\":1,\"z\":2}", content[0]!!.GetValue[string]())
+        Assert.Equal("{\"a\":3,\"z\":4}", content[1]!!.GetValue[string]())
+        Assert.Equal("Keep this part", content[2]!!.GetValue[string]())
+        ReplayRequestNormalizer.AssertFixedPoint(normalized, ReplayNormalizationOptions(), "Bare tool text parts")
     }
 
     private func TypedPathFixture(tool string, path string) string {
@@ -436,6 +450,38 @@ public class ReplayNormalizationBehaviorTests {
         Assert.True(ReplayRequestComparer.Compare(
             ReplayRequestNormalizer.NormalizeJson(UserTextFixture("Working directory: \"/\""), root),
             ReplayRequestNormalizer.NormalizeJson(UserTextFixture("Working directory: \"/repo\""), other)).IsEqual)
+    }
+
+    @Theory
+    @InlineData("//usr/include/file.gs", false)
+    @InlineData("/usr/include/file.gs", true)
+    @InlineData("/-repo/file.gs", true)
+    public func UnixRootUsesConsistentPrefixesInTextAndTypedPaths(path string, alias bool) {
+        let root = ReplayNormalizationOptions(workingDirectory: "/")
+        AssertTextAndTypedPath(path, if alias { ReplayPlaceholders.Workdir + path } else { path }, root)
+    }
+
+    @Fact
+    public func UnixWorkingDirectoryWhitespaceIsPartOfThePath() {
+        let options = ReplayNormalizationOptions(workingDirectory: "/repo ")
+        AssertTextAndTypedPath("/repo /file.gs", ReplayPlaceholders.Workdir + "/file.gs", options)
+        AssertTextAndTypedPath("/repo/file.gs", "/repo/file.gs", options)
+    }
+
+    @Fact
+    public func WindowsSeparatorsDoNotMatchAUnixWorkdir() {
+        let options = ReplayNormalizationOptions(workingDirectory: "/repo")
+        AssertTextAndTypedPath("\\repo\\file.gs", "\\repo\\file.gs", options)
+    }
+
+    private func AssertTextAndTypedPath(path string, expected string, options ReplayNormalizationOptions) {
+        let quoted = ReplayRequestNormalizer.NormalizeJson(UserTextFixture("Open \"$path\""), options)
+        let typed = ReplayRequestNormalizer.NormalizeJson(TypedPathFixture("view", path), options)
+        Assert.Equal("Open \"$expected\"", quoted.Messages[0]!!["content"]!!.GetValue[string]())
+        let args = typed.Messages[0]!!["tool_calls"]!![0]!!["function"]!!["arguments"]!!.GetValue[string]()
+        Assert.Equal(expected, JsonNode.Parse(args)!!["path"]!!.GetValue[string]())
+        ReplayRequestNormalizer.AssertFixedPoint(quoted, options, path)
+        ReplayRequestNormalizer.AssertFixedPoint(typed, options, path)
     }
 
     @Fact

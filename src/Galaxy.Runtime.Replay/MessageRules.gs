@@ -912,10 +912,9 @@ internal class ToolJsonEnvelopeRule : IReplayNormalizationRule {
                     continue
                 }
                 if ReplayJson.TryGetString(content, out let text) {
-                    if !ReplayJson.TryParseJsonContainer(text, out let parsed) || parsed == nil {
-                        continue
+                    if let normalized = NormalizeToolJsonText(text) {
+                        msg["content"] = normalized
                     }
-                    msg["content"] = JsonValue.Create(NormalizeParsedToolJson(parsed))
                 } else if content is JsonObject obj {
                     if TryUnwrapSuccessEnvelope(obj, out let unwrapped) {
                         msg["content"] = JsonValue.Create(unwrapped)
@@ -926,13 +925,17 @@ internal class ToolJsonEnvelopeRule : IReplayNormalizationRule {
                     let canonical = ReplayJson.CanonicalizeSorted(parts)
                     if canonical is JsonArray sortedParts {
                         for idx in 0 ... sortedParts.Count {
-                            if sortedParts[idx] is JsonObject partObj &&
-                               ReplayJson.GetStringOrEmpty(partObj, "type") == "text" &&
-                               partObj.TryGetPropertyValue("text", out let textNode) &&
-                               ReplayJson.TryGetString(textNode, out let partText) &&
-                               ReplayJson.TryParseJsonContainer(partText, out let parsedPart) &&
-                               parsedPart != nil {
-                                partObj["text"] = JsonValue.Create(NormalizeParsedToolJson(parsedPart))
+                            let part = sortedParts[idx]
+                            if ReplayJson.TryGetString(part, out let bareText) {
+                                if let normalized = NormalizeToolJsonText(bareText) {
+                                    sortedParts[idx] = normalized
+                                }
+                            } else if part is JsonObject partObj &&
+                                      ReplayJson.GetStringOrEmpty(partObj, "type") == "text" &&
+                                      ReplayJson.TryGetString(partObj["text"], out let partText) {
+                                if let normalized = NormalizeToolJsonText(partText) {
+                                    partObj["text"] = normalized
+                                }
                             }
                         }
                         msg["content"] = sortedParts
@@ -942,11 +945,14 @@ internal class ToolJsonEnvelopeRule : IReplayNormalizationRule {
         }
     }
 
-    private func NormalizeParsedToolJson(parsed JsonNode) string {
-        if parsed is JsonObject obj && TryUnwrapSuccessEnvelope(obj, out let unwrapped) {
-            return unwrapped
+    private func NormalizeToolJsonText(text string) JsonNode? {
+        if !ReplayJson.TryParseJsonContainer(text, out let parsed) || parsed == nil {
+            return nil
         }
-        return ReplayJson.WriteSortedCompact(parsed)
+        if parsed is JsonObject obj && TryUnwrapSuccessEnvelope(obj, out let unwrapped) {
+            return JsonValue.Create(unwrapped)
+        }
+        return JsonValue.Create(ReplayJson.WriteSortedCompact(parsed))
     }
 
     private func TryUnwrapSuccessEnvelope(obj JsonObject, out value string) bool {

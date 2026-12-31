@@ -74,15 +74,17 @@ reflection.
      matchers exclude tag and identifier prefixes. Relative-path
      rules leave absolute paths and canonical workdir tokens alone. Match
      Windows drive and backslash UNC paths case-insensitively and Unix paths
-     case-sensitively, with literal backslashes, on every host. With an
-     explicit Unix workdir this also applies to relative typed paths. A bare drive
+     case-sensitively, with literal backslashes and directory whitespace, on
+     every host. With an explicit Unix workdir this also applies to relative
+     typed paths. A bare drive
      designator (`C:`) is relative, not the drive root. Treat a
      `//host/share` prefix as UNC only
      when the caller sets `ReplayNormalizationOptions.WindowsPathFlavor` from
      explicit recording metadata; otherwise it is Unix. The unqualified
      “case-insensitive” wording needs clarification. Workdir rewriting
      leaves canonical spill and cleared-result paths unchanged for any workdir.
-     With a `/` workdir it also leaves protocol closing tags alone.
+     With a `/` workdir it also leaves protocol closing tags alone and
+     preserves paths starting with `//` in both text and typed arguments.
      Cleared-result notices recognize a
      configured session directory whether or not its workdir prefix is
      already aliased. In a cleared-result path slot, prefer the configured
@@ -135,7 +137,9 @@ reflection.
      the original result, before rewriting. Comparison preserves that
      classification even when a rewrite produces identical text.
      `ToReplayInput()` carries the original classification separately
-     from the wire JSON. It also marks tool content as already processed
+     from the wire JSON. Transport envelopes and JSON sorting are applied to
+     scalar tool text and to both bare strings and typed text in tool result
+     parts. `ToReplayInput()` marks tool content as already processed
      by the transport-envelope rule, so nested or newly JSON-shaped
      payloads are not interpreted as transport envelopes on replay.
      Normalized messages and replay-input bodies are

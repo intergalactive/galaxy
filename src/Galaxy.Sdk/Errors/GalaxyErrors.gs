@@ -84,3 +84,23 @@ public class ExperimentalNotEnabledException : GalaxyError {
         Fields = Array.AsReadOnly(fields)
     }
 }
+
+public class GalaxyRunAbortedException : GalaxyError {
+    public init() : base(SdkErrorMessages.S16013()) { }
+}
+
+public class StructuredOutputException : GalaxyError {
+    public prop RawContent string? { get; }
+    public prop Problems IReadOnlyList[string] { get; }
+
+    internal convenience init(rawContent string?, problem string, innerException Exception? = nil) {
+        init(rawContent, []string{problem}, innerException)
+    }
+
+    // The message carries the first problem; Problems lists all of them in order.
+    internal init(rawContent string?, problems []string, innerException Exception? = nil) :
+        base(SdkErrorMessages.S16023(problems[0]), innerException) {
+        RawContent = rawContent
+        Problems = Array.AsReadOnly(problems)
+    }
+}

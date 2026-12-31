@@ -31,6 +31,8 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         driver.Errors.Register[GalaxyStartupException]("startupFailed")
         driver.Errors.Register[GalaxyRpcException]("rpcError", error -> error.Code, nil)
         driver.Errors.Register[GalaxyProtocolException]("disconnected")
+        driver.Errors.Register[GalaxyRunAbortedException]("aborted")
+        driver.Errors.Register[StructuredOutputException]("structuredOutput", nil, error -> error.Problems.ToArray())
         driver.Errors.Register[SessionDisconnectedException]("disconnected")
         driver.Ops.Register("client.new", (args, token) -> NewAsync(driver, args, token))
         driver.Ops.Register("client.createSession", (args, token) -> CreateSessionAsync(driver, args, token))
@@ -42,6 +44,7 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
                 .ConfigureAwait(false)
             return JsonElement()
         })
+        driver.Ops.Register("session.sendAndWait", SendAndWaitAsync)
         driver.Ops.Register("client.start", async (_, token) -> {
             await Client().StartAsync(token)
             return JsonElement()
@@ -151,6 +154,22 @@ internal class SdkWire(stdio StdioRuntimeWire) : IAsyncDisposable {
         return ObjectValue(writer -> {
             writer.WriteString("sessionId", session.Id)
             if let directory = session.SessionDirectory { writer.WriteString("sessionDirectory", directory) }
+        })
+    }
+
+    private async func SendAndWaitAsync(args JsonElement, token CancellationToken) Task[JsonElement] {
+        let session = sessions.GetValueOrDefault(SuiteJson.Text(args, "session")) ??
+            throw InvalidOperationException("unknown session alias")
+        let timeout = if args.TryGetProperty("timeoutMs", out let ms) { TimeSpan.FromMilliseconds(ms.GetInt32()) } else { nil as TimeSpan? }
+        let reply = await session.SendAndWaitAsync(SuiteJson.Text(args, "prompt"), timeout, token).ConfigureAwait(false)
+        return ObjectValue(writer -> {
+            writer.WritePropertyName("response")
+            if let message = reply {
+                writer.WriteStartObject()
+                writer.WriteString("type", "assistant.message")
+                writer.WriteString("content", message.Data.Content)
+                writer.WriteEndObject()
+            } else { writer.WriteNullValue() }
         })
     }
 

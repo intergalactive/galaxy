@@ -1,0 +1,4 @@
+[
+  {"messages":[{"role":"system","content":"Stable system block"},{"role":"system","content":"Session system block"},{"role":"user","content":"What is the weather in Paris?"}]},
+  {"messages":[{"role":"system","content":"Stable system block"},{"role":"system","content":"Session system block"},{"role":"user","content":"What is the weather in Paris?"},{"role":"assistant","content":null,"tool_calls":[{"id":"toolcall_0","type":"function","function":{"name":"lookup_weather","arguments":"{\"city\":\"Paris\"}"}}]},{"role":"tool","tool_call_id":"toolcall_0","content":"Sunny and 21 degrees."}]}
+]

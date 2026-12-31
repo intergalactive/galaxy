@@ -6,6 +6,7 @@ import Galaxy.Conformance
 import Galaxy.Testing.Common
 import System
 import System.IO
+import System.Linq
 import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Tasks
@@ -96,6 +97,52 @@ public class RuntimeTierIntegrationTests {
         let payload = error.GetProperty("data")
         Assert.Equal("replay", payload.GetProperty("errorType").GetString())
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_001), payload.GetProperty("message").GetString())
+    }
+
+    @Fact
+    @Trait("Scenario", "p03-sdk-tool")
+    public async func SdkToolRunsThroughTheDotnetDriverAndRealRuntime() Task {
+        let recording = "external-tool-anthropic.galaxy-replay.yaml"
+        Assert.Equal(File.ReadAllBytes(Path.Combine(root, "recordings", "p03", recording)),
+            File.ReadAllBytes(Path.Combine(root, "conformance", "recordings", recording)))
+        let result = await RunSdkToolAsync("p03-sdk-tool", scenario -> {})
+        Assert.Null(result.Error)
+        Assert.Null(result.Failure)
+        let events = result.RuntimeEvents!!
+        let requested = Assert.Single(events, event -> event.GetProperty("type").ValueEquals("external_tool.requested"))
+        let completed = Assert.Single(events, event -> event.GetProperty("type").ValueEquals("tool.execution_complete"))
+        Assert.Equal(requested.GetProperty("data").GetProperty("toolCallId").GetString(),
+            completed.GetProperty("data").GetProperty("toolCallId").GetString())
+        Assert.True(completed.GetProperty("data").GetProperty("success").GetBoolean())
+        Assert.Equal(2, events.Count(event -> event.GetProperty("type").ValueEquals("assistant.usage")))
+    }
+
+    @Fact
+    @Trait("Scenario", "p03-sdk-tool")
+    public async func SdkToolFailsTheScenarioWhenTheToolResultChanges() Task {
+        let result = await RunSdkToolAsync("p03-sdk-tool-miss", scenario -> {
+            scenario["steps"]!![2]!!["args"]!!["tools"]!![0]!!["handler"] = JsonNode.Parse("{\"return\":\"Cloudy.\"}")
+        })
+        Assert.Null(result.Error)
+        Assert.True(result.Failure?.Contains("expected success, got rpcError", StringComparison.Ordinal) == true, result.Failure)
+        let error = Assert.Single(result.RuntimeEvents!!, event -> event.GetProperty("type").ValueEquals("session.error"))
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_001), error.GetProperty("data").GetProperty("message").GetString())
+    }
+
+    private async func RunSdkToolAsync(name string, edit Action[JsonNode]) Task[ScenarioResult] {
+        let conformance = Path.Combine(root, "conformance")
+        let scenario = JsonNode.Parse(File.ReadAllBytes(Path.Combine(conformance, "scenarios", "replay", "replay-003.json")))!!
+        edit(scenario)
+        using let dir = TestTempDirectory(name, Artifacts())
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let supervisor = ContainmentLaunch(RepoPaths.ResolveDotnetPath(), []string{RunnerPath()})
+        let runtime = RuntimeLaunchOptions(Executable("galaxy-runtime"), Path.Combine(conformance, "recordings"),
+                                           Path.Combine(conformance, "goldens"))
+        let data = dir.ChildPath("data")
+        ScenarioDataDirectory.Create(data)
+        return await ScenarioRunner("dotnet", TimeProvider.System, runtime: runtime)
+            .RunDriverAsync(Executable("galaxy-conformance-dotnet"), supervisor, SuiteJson.Parse(scenario.ToJsonString()),
+                            data, watchdog.Token)
     }
 
     @Fact

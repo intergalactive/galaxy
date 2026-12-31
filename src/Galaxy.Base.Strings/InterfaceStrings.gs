@@ -74,12 +74,15 @@ public shared class StringKeys {
     public let S16_009 string = "S16-009"
     public let S16_011 string = "S16-011"
     public let S16_012 string = "S16-012"
+    public let S16_013 string = "S16-013"
+    public let S16_014 string = "S16-014"
     public let S16_015 string = "S16-015"
     public let S16_016 string = "S16-016"
     public let S16_017 string = "S16-017"
     public let S16_018 string = "S16-018"
     public let S16_021 string = "S16-021"
     public let S16_022 string = "S16-022"
+    public let S16_023 string = "S16-023"
     public let S16_024 string = "S16-024"
     public let S16_025 string = "S16-025"
     public let S16_026 string = "S16-026"
@@ -386,12 +389,16 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_011, "Cannot re-enter session initialization for <id> from its callback",
             "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S16_012, "Timeout after <n>ms waiting for a response", "", []SlotBinding{SlotBinding("n", "n")}),
+        StringEntry(StringKeys.S16_013, "The requested run was aborted before completion."),
+        StringEntry(StringKeys.S16_014, "Autopilot request failed"),
         StringEntry(StringKeys.S16_015, "Session disconnected while waiting for a response"),
         StringEntry(StringKeys.S16_016, "Session disconnected while waiting for a structured response"),
         StringEntry(StringKeys.S16_017, "Session not found: <id>", "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S16_018, "User input requested but no handler registered"),
         StringEntry(StringKeys.S16_021, "Feature '<feature>' is not available on this runtime", "", []SlotBinding{SlotBinding("feature", "feature")}),
         StringEntry(StringKeys.S16_022, "Experimental surfaces need the client option experimental: <fields>", "", []SlotBinding{SlotBinding("fields", "fields")}),
+        StringEntry(StringKeys.S16_023, "The response is not valid structured output: <first problem>", "",
+            []SlotBinding{SlotBinding("first problem", "first problem")}),
         StringEntry(StringKeys.S16_024, "Runtime exited with code <n>", "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry(StringKeys.S16_025, "Timeout waiting for the runtime to start"),
         StringEntry(StringKeys.S16_026, "Timeout connecting to the runtime"),

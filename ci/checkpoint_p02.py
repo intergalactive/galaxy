@@ -45,13 +45,26 @@ P03A_CASES = {
         ("TagIndexLintTests", "LintRejectsAnIndexRowMarkedBothDirectAndNested"),
     },
 }
+# The p03-sdk-tool checkpoint: one offline turn in which an SDK custom tool runs through sendAndWait,
+# in process against both request goldens and through the .NET driver and the real runtime.
+P03_SDK_TOOL_CASES = {
+    "Galaxy.Base.Tests": {
+        ("Protocol.SendRpcTests", "SdkToolTurnMatchesBothRequestGoldensOffline"),
+    },
+    "Galaxy.Conformance.Tests": {
+        ("RuntimeTierIntegrationTests", "SdkToolRunsThroughTheDotnetDriverAndRealRuntime"),
+        ("RuntimeTierIntegrationTests", "SdkToolFailsTheScenarioWhenTheToolResultChanges"),
+    },
+}
 CASES = {
     "Galaxy.Base.Tests": {
         ("WrapperArgumentTests", "ArgumentFailuresUseExactCatalogText"),
-    } | A0_CASES["Galaxy.Base.Tests"] | P03A_CASES["Galaxy.Base.Tests"],
+    } | A0_CASES["Galaxy.Base.Tests"] | P03A_CASES["Galaxy.Base.Tests"] |
+        P03_SDK_TOOL_CASES["Galaxy.Base.Tests"],
     "Galaxy.Conformance.Tests": {
         ("WireTierIntegrationTests", "CheckedInWireScenariosRunAgainstDotnetDriver"),
-    } | A0_CASES["Galaxy.Conformance.Tests"] | P03A_CASES["Galaxy.Conformance.Tests"],
+    } | A0_CASES["Galaxy.Conformance.Tests"] | P03A_CASES["Galaxy.Conformance.Tests"] |
+        P03_SDK_TOOL_CASES["Galaxy.Conformance.Tests"],
     "Galaxy.Architecture.Tests": P03A_CASES["Galaxy.Architecture.Tests"],
     "Galaxy.Sdk.Tests": {
         ("SdkLifecycleTests", "BuiltRuntimeConnectsAndSurvivesUnknownRawCall"),
@@ -130,7 +143,7 @@ def verify(directory, rids):
         wire = ET.parse(evidence / "wire.xml").getroot()
         verify_wire(wire, rid)
         verify_wire(wire, rid, SESSION_LIFECYCLE_SCENARIOS, "p03-session-lifecycle")
-        print(f"{rid}: {len(cases)} checkpoint tests (including p03-a0 and p03-a), "
+        print(f"{rid}: {len(cases)} checkpoint tests (including p03-a0, p03-a and p03-sdk-tool), "
               f"{len(WIRE_SCENARIOS)} P02 wire scenarios, and p03-session-lifecycle passed")
 
 

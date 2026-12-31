@@ -173,6 +173,43 @@ public class ReplayMatcherTests {
     }
 
     @Fact
+    public func UsageOnANonFinalTurnStillMatchesTheLiveHistory() {
+        let matcher = Create(
+            "  - messages:\n" +
+            "      - {role: user, content: weather}\n" +
+            "      - role: assistant\n" +
+            "        toolCalls: [{id: toolcall_0, name: lookup, arguments: '{}'}]\n" +
+            "        usage: {inputTokens: 20, outputTokens: 7}\n" +
+            "      - {role: tool, toolCallId: toolcall_0, content: sunny}\n" +
+            "      - {role: assistant, content: done, usage: {inputTokens: 30, outputTokens: 4}}\n")
+        // Canonical history stamps runtime-only fields that the model never sees.
+        let body = "{\"role\":\"user\",\"content\":\"weather\",\"apiCallId\":\"call-1\",\"synthetic\":false}," +
+            "{\"role\":\"assistant\",\"content\":null,\"apiCallId\":\"call-1\",\"outputTokens\":7,\"tool_calls\":[{\"id\":\"live-1\"," +
+            "\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]}," +
+            "{\"role\":\"tool\",\"tool_call_id\":\"live-1\",\"content\":\"sunny\",\"truncatorLatestUserPrompt\":\"weather\"}"
+        let reply = Assert.IsType[ReplayMatchedReply](Match(matcher, body))
+        Assert.Equal("done", reply.Reply.Content)
+        for name in RuntimeMessageFields.Names {
+            let extra = "{\"role\":\"user\",\"content\":\"weather\",\"$name\":1}"
+            Assert.IsType[ReplayMatchedReply](Match(Create("  - messages: [{role: user, content: weather}, {role: assistant, content: ok}]\n"), extra))
+        }
+    }
+
+    @Fact
+    public func AnInterruptedTurnSeparatorStillMatchesTheLiveHistory() {
+        let matcher = Create(
+            "  - messages:\n" +
+            "      - {role: user, content: first}\n" +
+            "      - {role: assistant, content: Only three}\n" +
+            "      - {role: user, content: continue}\n" +
+            "      - {role: assistant, content: done}\n")
+        let body = "{\"role\":\"user\",\"content\":\"first\"}," +
+            "{\"role\":\"assistant\",\"content\":\"Only three\",\"galaxyInterruptedSeparator\":\"  \\n\"}," +
+            "{\"role\":\"user\",\"content\":\"continue\"}"
+        Assert.Equal("done", Assert.IsType[ReplayMatchedReply](Match(matcher, body)).Reply.Content)
+    }
+
+    @Fact
     public func KeepsRelocationAtTheSameOriginAndComparesNormalizedContent() {
         let matcher = Create(ViewRecording(
             "      - {role: user, content: \"A picture\\n\\n\\nMore detail\\n[image]\", relocatedImage: {resultIndex: 0, imageIndex: 2}}\n"))

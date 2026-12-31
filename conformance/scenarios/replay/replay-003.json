@@ -1,0 +1,52 @@
+{
+  "id": "replay-003",
+  "title": "p03-sdk-tool: an offline SDK sendAndWait turn calls one custom tool",
+  "tier": "runtime",
+  "covers": ["16 §9.2", "16 §12.6", "16a-U032"],
+  "tags": ["p03-sdk-tool"],
+  "recording": "external-tool-anthropic.galaxy-replay.yaml",
+  "eventGolden": {
+    "file": "p03-sdk-tool.events.golden.json",
+    "through": "session.run_settled",
+    "afterStep": "send",
+    "sessionFrom": "create"
+  },
+  "steps": [
+    { "op": "client.new" },
+    { "op": "client.start" },
+    {
+      "id": "create",
+      "op": "client.createSession",
+      "args": {
+        "as": "fixture",
+        "sessionId": "fixture",
+        "provider": { "type": "anthropic", "baseUrl": "https://provider.invalid", "apiKey": "test-only" },
+        "model": "claude-sonnet-4.6",
+        "availableTools": ["custom:*"],
+        "streaming": true,
+        "tools": [
+          {
+            "name": "lookup_weather",
+            "description": "Look up the weather for a city",
+            "parameters": {
+              "type": "object",
+              "properties": { "city": { "type": "string" } },
+              "required": ["city"]
+            },
+            "handler": { "sequence": [ { "return": "Sunny and 21 degrees." }, { "throw": "the handler ran twice" } ] }
+          }
+        ]
+      },
+      "expect": { "result": { "sessionId": "fixture" } }
+    },
+    {
+      "id": "send",
+      "op": "session.sendAndWait",
+      "args": { "session": "fixture", "prompt": "What is the weather in Paris?" },
+      "expect": {
+        "result": { "response": { "type": "assistant.message", "content": "It is sunny and 21 degrees in Paris." } }
+      }
+    },
+    { "op": "client.stop", "expect": { "result": [] } }
+  ]
+}

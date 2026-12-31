@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Replay
 
+import Galaxy.Base.Replay
 import System
 import System.Collections.Generic
 import System.Linq
@@ -1190,12 +1191,18 @@ internal class AssistantReasoningIgnoreRule : IReplayNormalizationRule {
     private let ignoredFields []string = []string{
         "reasoning_text", "reasoning_content", "reasoning_opaque", "reasoningBlocks",
         "reasoning", "thinking", "thinking_blocks", "reasoning_details",
-        "apiCallId", "providerId", "phase", "responses_message_status", "encrypted_content",
+        "providerId", "phase", "responses_message_status", "encrypted_content",
         "cache_control"
     }
 
     public func Apply(state ReplayNormalizationState) {
         for item in state.Messages {
+            // Runtime-only fields never reach the model, so they never decide a match on any message.
+            if item is JsonObject message {
+                for key in RuntimeMessageFields.Names {
+                    let _ = message.Remove(key)
+                }
+            }
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "assistant" {
                 for key in ignoredFields {
                     let _ = msg.Remove(key)

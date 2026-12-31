@@ -327,6 +327,37 @@ public class RewindCaptureTests {
         Assert.Empty(Directory.GetFileSystemEntries(elsewhere))
     }
 
+    @OsFact(TestOs.Unix, "Checks capture through a Unix directory symlink.")
+    public func BackupsAreCapturedThroughASymlinkedSessionAncestor() {
+        using let directory = TestTempDirectory("rewind-ancestor-link")
+        let session = directory.ChildPath(Path.Combine("real", "session"))
+        let privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        let _ = Directory.CreateDirectory(session, privateMode)
+        let alias = directory.ChildPath("alias")
+        let _ = Directory.CreateSymbolicLink(alias, "real")
+        using let store = RewindBackupStore(Path.Combine(alias, "session"))
+
+        store.Write("image", []uint8{1})
+
+        Assert.Equal([]uint8{1}, File.ReadAllBytes(Path.Combine(session, "rewind-file-snapshots", "backups", "image")))
+        Assert.Equal([]uint8{1}, store.TryRead("image", 1))
+    }
+
+    @OsFact(TestOs.Unix, "Checks rejection of a symlink at the Unix session directory.")
+    public func ASymlinkedSessionDirectoryRejectsBackupWrites() {
+        using let directory = TestTempDirectory("rewind-session-link")
+        let target = directory.ChildPath("target")
+        let privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        let _ = Directory.CreateDirectory(target, privateMode)
+        File.SetUnixFileMode(target, privateMode)
+        let session = directory.ChildPath("session")
+        let _ = Directory.CreateSymbolicLink(session, "target")
+        using let files = RewindBackupFiles(session, []string{"backups"})
+
+        let _ = Assert.ThrowsAny[IOException](() -> files.Write("image", []uint8{1}))
+        Assert.Empty(Directory.GetFileSystemEntries(target))
+    }
+
     @OsFact(TestOs.Unix, "Unix permits renaming a pinned directory.")
     public async func AReplacedAncestorCannotRedirectBackups() Task {
         using let directory = TestTempDirectory("rewind-ancestor")

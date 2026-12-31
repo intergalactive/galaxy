@@ -60,15 +60,25 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
         return if serverStopped && hostStopped { nil } else { WrapperDiagnostic.ShutdownFailure(serverStopped, hostStopped) }
     }
 
-    internal func ReportFailure(failure WrapperDiagnostic, stderr TextWriter?) int32 {
-        if !reply.HasArrived {
-            // The exit status is decided. A full stderr pipe must not hold the process past the exit budget.
-            if !failure.ReportWithin(stderr, clock, ShutdownReply.ExitBudget) { StandalonePlatform.ExitImmediately(1) }
+    internal func Finish(failure WrapperDiagnostic?, stderr TextWriter?, cleanup Action) int32 {
+        if failure != nil && reply.HasArrived {
+            // Close can still ask for cleanup, but the reply's hard exit must never wait for the filesystem.
+            let _ = signals.CloseArrival.ContinueWith(_ -> CompleteShutdown(cleanup), TaskScheduler.Default)
+            failure.ReportUntil(stderr, clock, reply.Timestamp, ShutdownReply.ExitBudget)
+            StandalonePlatform.ExitImmediately(1)
             return 1
         }
-        failure.ReportUntil(stderr, clock, reply.Timestamp, ShutdownReply.ExitBudget)
-        StandalonePlatform.ExitImmediately(1)
+        CompleteShutdown(cleanup)
+        if failure == nil { return 0 }
+        // The exit status is decided. A full stderr pipe must not hold the process past the exit budget.
+        if !failure.ReportWithin(stderr, clock, ShutdownReply.ExitBudget) { StandalonePlatform.ExitImmediately(1) }
         return 1
+    }
+
+    private func CompleteShutdown(cleanup Action) {
+        // Windows may terminate the process as soon as the Close callback returns.
+        cleanup()
+        WrapperProbe.CompleteShutdown(signals)
     }
 
     private func Supervise() WrapperDiagnostic? {

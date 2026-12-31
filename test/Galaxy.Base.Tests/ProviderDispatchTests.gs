@@ -806,7 +806,7 @@ public class ProviderDispatchTests {
         let id = "refusal-descriptor"
         await using let session = SessionScope(engine, defaults.FeatureFlags, CancellationToken.None, JsonElement(),
             nil, id, id, nil, defaults.Settings, defaults.Repository, defaults.TurnLoop, registry, selection)
-        let route = engine.Routes.Reserve(session, clock.GetUtcNow(), SessionRouteMetadata(), nil, nil)
+        let route = engine.Routes.Reserve(session, clock.GetUtcNow(), SessionRouteMetadata(), nil, nil, LargeOutputConfig())
         session.Route = route
         let descriptor = SessionCreatePlan.Describe(route)
         Assert.Equal(id, descriptor.GetProperty("sessionId").GetString())

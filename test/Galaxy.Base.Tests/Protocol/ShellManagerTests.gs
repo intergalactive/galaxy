@@ -131,6 +131,13 @@ public class ShellManagerTests {
     }
 
     @Fact
+    public func KillNamesInOrdinaryArgumentsAreAllowed() {
+        for command in []string{"grep -r kill src", "rg taskkill", "rg \"Stop-Process\"", "echo \"don't kill it; kill 1\""} {
+            Assert.True(ShellKillGuard.Allows(command, ShellKind.Bash), command)
+        }
+    }
+
+    @Fact
     public async func NameBasedAndProtectedPidKillsNeverReachTheTarget() Task {
         let manager = Manager(Recorded(RecordingExecutionTarget(spawn: (_ ExecutionSpawn) -> throw InvalidOperationException())),
             TimeProvider.System)
@@ -147,7 +154,8 @@ public class ShellManagerTests {
             Assert.True(parent > 1)
             Assert.True(ShellKillGuard.Allows("kill -TERM 2147483647", ShellKind.Bash))
             for command in []string{"pkill node", "kill ${Environment.ProcessId}", "kill $parent",
-                                    "taskkill /IM node.exe", "Stop-Process -Name node"} {
+                                    "taskkill /IM node.exe", "Stop-Process -Name node", "echo ready; kill 1",
+                                    "sudo -u nobody kill 1", "bash -c \"kill 1\"", "xargs kill 2147483647"} {
                 let _ = await Assert.ThrowsAsync[StructuredRequestException](() ->
                     manager.StartAsync(command, AppContext.BaseDirectory, Empty(), CancellationToken.None))
             }

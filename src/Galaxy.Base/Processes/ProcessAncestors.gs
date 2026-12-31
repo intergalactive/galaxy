@@ -8,18 +8,18 @@ import System.Runtime.InteropServices
 internal shared class ProcessAncestors {
     internal func Capture() HashSet[int32]? {
         let windows = if OperatingSystem.IsWindows() { WindowsParents() } else { nil }
+        if OperatingSystem.IsWindows() && windows == nil { return nil }
         let seen = HashSet[int32]()
         var pid = Environment.ProcessId
         while pid > 1 {
-            if !seen.Add(pid) { return nil }
-            if OperatingSystem.IsWindows() {
-                if windows == nil { return nil }
+            if !seen.Add(pid) { break }
+            if windows != nil {
                 if !windows.TryGetValue(pid, out let parent) { break }
                 pid = parent
             } else {
                 let identity = if OperatingSystem.IsMacOS() { UnixTree.ReadMacIdentity(pid).Identity }
                                else { UnixTree.ReadLinuxIdentity(pid) }
-                if identity == nil { return nil }
+                if identity == nil { break }
                 pid = identity.Parent
             }
         }

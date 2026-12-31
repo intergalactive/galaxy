@@ -54,9 +54,10 @@ lifecycle and confirmed tree cleanup.
 
 [intergalactive/galaxy#793](https://github.com/intergalactive/galaxy/issues/793)
 tracks acceptable kill-command forms and Windows job ordering. Until decided,
-the guard only accepts standalone, recognizable kill commands with literal
-PID operands, refuses name-based forms and the cached runtime ancestor chain,
-and does not substitute for shell permission analysis. Keeping the job
+the guard checks recognizable kill commands in command position, including
+after known prefixes and in shell command payloads. It requires literal PID
+operands, refuses name-based forms and observed runtime ancestors, and does
+not substitute for shell permission analysis. Keeping the job
 accounting handle after requesting termination avoids treating job close
 alone as proof.
 

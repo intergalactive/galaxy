@@ -100,7 +100,7 @@ public class ApiSchemaValidator {
                 if File.Exists(candidateBundle) {
                     file = candidateBundle
                 } else if File.Exists(candidateApi) {
-                    file = candidateApi
+                    return FromBundleElement(PeerJson.ParseBytes(File.ReadAllBytes(candidateApi)), path)
                 } else {
                     throw FileNotFoundException("No bundle.json or api.schema.json found in '$path'.")
                 }
@@ -109,7 +109,9 @@ public class ApiSchemaValidator {
             return FromBundleElement(root)
         }
 
-        public func FromBundleElement(root JsonElement) ApiSchemaValidator {
+        public func FromBundleElement(root JsonElement) ApiSchemaValidator -> FromBundleElement(root, nil)
+
+        private func FromBundleElement(root JsonElement, rawDirectory string?) ApiSchemaValidator {
             if root.ValueKind != JsonValueKind.Object {
                 throw InvalidDataException("Schema bundle must be a JSON object.")
             }
@@ -120,9 +122,18 @@ public class ApiSchemaValidator {
             }
             if root.TryGetProperty("server", out _) && root.TryGetProperty("session", out _) &&
                root.TryGetProperty("clientSession", out _) && root.TryGetProperty("clientGlobal", out _) {
+                if rawDirectory != nil {
+                    return ApiSchemaValidator(root, ReadSibling(rawDirectory, "session-events.schema.json"),
+                        ReadSibling(rawDirectory, "lifecycle-diagnostics.schema.json"))
+                }
                 return ApiSchemaValidator(root)
             }
             throw InvalidDataException("Schema bundle does not contain an 'api' schema object.")
+        }
+
+        private func ReadSibling(directory string, file string) JsonElement {
+            let path = Path.Combine(directory, file)
+            return if File.Exists(path) { PeerJson.ParseBytes(File.ReadAllBytes(path)) } else { default(JsonElement) }
         }
 
         public func RequestIdKey(id JsonElement) string {

@@ -83,8 +83,10 @@ internal data class ShellOptions(NonInteractive bool? = nil,
             return result.ToImmutable()
         }
 
-        internal func Invalid(name string) StructuredRequestException ->
-            SessionCreate.Invalid(InterfaceStrings.Format(StringKeys.S08_181, []StringSlot{StringSlot("name value", name)}))
+        internal func Invalid(name string) StructuredRequestException -> SessionCreate.Invalid(InvalidMessage(name))
+
+        internal func InvalidMessage(name string) string ->
+            InterfaceStrings.Format(StringKeys.S08_181, []StringSlot{StringSlot("name value", name)})
     }
 }
 

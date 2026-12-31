@@ -67,6 +67,17 @@ public class ShellManagerTests {
         let input = JsonElement.Parse("{\"shellProcessFlags\":" + bad + ",\"shellToolProcessFlags\":[]}")
         let failure = Assert.Throws[StructuredRequestException](() -> { let _ = ShellOptions.Read(input, kind) })
         Assert.Equal("Invalid shell option: shellProcessFlags.", failure.Message)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S08_181,
+            []StringSlot{StringSlot("name value", "shellProcessFlags")}), failure.Message)
+    }
+
+    @Fact
+    public func MissingBashUsesCatalogDiagnostic() {
+        let failure = Assert.Throws[FileNotFoundException](() -> {
+            let _ = ShellResolver().Bash(EnvironmentKnobRegistry.Process, _ -> false)
+        })
+        Assert.Equal("Could not locate an executable for bash.", failure.Message)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S08_184), failure.Message)
     }
 
     @OsFact(TestOs.Unix, "Uses the native Bash executable.")
@@ -94,6 +105,7 @@ public class ShellManagerTests {
             let busy = await Assert.ThrowsAsync[InvalidOperationException](() ->
                 manager.StartAsync("not launched", cwd, Empty(), signal, id: current.ShellId))
             Assert.Equal("This shell already has a running execution.", busy.Message)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S08_182), busy.Message)
             Assert.Equal(2, recording.Requests.Count)
             Assert.True(await manager.StopAsync(current.ShellId, current.Id).WaitAsync(signal))
             Assert.Equal(ShellStatus.Cancelled, manager.Inspect(current.ShellId).Item2!!.Status)
@@ -414,6 +426,7 @@ public class ShellManagerTests {
         let failure = await Assert.ThrowsAsync[DirectoryNotFoundException](() ->
             Local().SpawnAsync(ExecutionSpawn.ForShell([]string{ExecutionTests.Dotnet()}, cwd, Empty()), watchdog.Token))
         Assert.Equal("Shell working directory does not exist: $cwd", failure.Message)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S08_183, []StringSlot{StringSlot("cwd", cwd)}), failure.Message)
     }
 
     @Fact

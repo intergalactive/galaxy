@@ -98,7 +98,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
                                   output Action[ShellOutputChunk]? = nil, toolCallId string? = nil,
                                   agentId string? = nil) Task[ShellExecution] {
         token.ThrowIfCancellationRequested()
-        if command.Contains('\0') { throw SessionCreate.Invalid("Invalid shell option: command.") }
+        if command.Contains('\0') { throw ShellOptions.Invalid("command") }
         var execution ShellExecution
         var shell ShellRecord
         var logStamp int64? = nil
@@ -108,7 +108,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
             if records.TryGetValue(shellId, out let existing) {
                 if let current = existing.Last {
                     if current.State.Status == ShellStatus.Running || current.Done.Task.IsFaulted {
-                        throw InvalidOperationException("This shell already has a running execution.")
+                        throw InvalidOperationException(InterfaceStrings.Format(StringKeys.S08_182))
                     }
                 }
                 shell = existing

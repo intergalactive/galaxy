@@ -5675,6 +5675,46 @@
       ]
     },
     {
+      "id": "S08-181",
+      "slots": {
+        "name": "name value"
+      },
+      "parts": [
+        {
+          "text": "Invalid shell option: <name>."
+        }
+      ]
+    },
+    {
+      "id": "S08-182",
+      "slots": {},
+      "parts": [
+        {
+          "text": "This shell already has a running execution."
+        }
+      ]
+    },
+    {
+      "id": "S08-183",
+      "slots": {
+        "cwd": "cwd"
+      },
+      "parts": [
+        {
+          "text": "Shell working directory does not exist: <cwd>"
+        }
+      ]
+    },
+    {
+      "id": "S08-184",
+      "slots": {},
+      "parts": [
+        {
+          "text": "Could not locate an executable for bash."
+        }
+      ]
+    },
+    {
       "id": "S09-001",
       "slots": {
         "rules": "rules"

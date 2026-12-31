@@ -827,6 +827,30 @@
     "testType": "Galaxy.Base.Tests.Protocol.ShellManagerTests",
     "testMethod": "MissingOrLegacyOnlyPowerShellFailsBeforeSpawn"
   },
+  "S08-181": {
+    "sliceId": "P03.107",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellManagerTests",
+    "testMethod": "InvalidShadowedFlagsAreRejected"
+  },
+  "S08-182": {
+    "sliceId": "P03.107",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellManagerTests",
+    "testMethod": "RestoredIdsStaleStopsAndRingUseTheExecutionSeam"
+  },
+  "S08-183": {
+    "sliceId": "P03.107",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellManagerTests",
+    "testMethod": "MissingCwdNamesTheDirectory"
+  },
+  "S08-184": {
+    "sliceId": "P03.107",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ShellManagerTests",
+    "testMethod": "MissingBashUsesCatalogDiagnostic"
+  },
   "S09-003": {
     "sliceId": "P03.75",
     "testAssembly": "Galaxy.Base.Tests",

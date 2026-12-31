@@ -13,6 +13,7 @@ import System.Threading
 import System.Threading.Tasks
 
 internal shared class EmbeddedHostStart {
+    private const DisablePowerShellPrewarmOption uint32 = 2U
     internal const FileLoggingOption uint32 = 4U
     private const KnownOptions uint32 = 15U
     private let strictUtf8 UTF8Encoding = UTF8Encoding(false, true)
@@ -180,6 +181,7 @@ internal shared class EmbeddedHostStart {
                 effectiveLaunch.IgnoredSessionIdleTimeout = launch.IgnoredSessionIdleTimeout
                 effectiveLaunch.ModelFamily = launch.ModelFamily
                 effectiveLaunch.BundledBinaryRoot = launch.BundledBinaryRoot
+                effectiveLaunch.DisablePowerShellPrewarm = launch.DisablePowerShellPrewarm
                 return effectiveLaunch
             })
         if fileFailure != nil {
@@ -193,6 +195,9 @@ internal shared class EmbeddedHostStart {
             logging.Write(RuntimeLogLevel.Debug, "network",
                 "Proxy environment: HTTP_PROXY=$http HTTPS_PROXY=$https NO_PROXY=$bypass GALAXY_SYSTEM_PROXY=$discovery",
                 engine: engine)
+        }
+        if windows && !launch.DisablePowerShellPrewarm && (options & DisablePowerShellPrewarmOption) == 0U {
+            engine.StartPowerShellPrewarm()
         }
         return engine.ServerId
     }

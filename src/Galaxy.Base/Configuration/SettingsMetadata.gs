@@ -15,8 +15,17 @@ internal sealed class SettingLeaf(path string, kind SettingKind, description str
                                   options ([]string)? = nil, audience SettingAudience = SettingAudience.Public,
                                   managedOnly bool = false, clampMin int32? = nil, clampMax int32? = nil,
                                   zeroOrAtLeast int32? = nil, required bool = false, absolutePath bool = false) {
-    // The portable schema covers Unix roots and Windows drive and UNC paths.
-    internal const AbsolutePathPattern string = "^(?![\\s\\S]*\\u0000)(?:/|[A-Za-z]:[\\\\/]|[\\\\/]{2}[^\\\\/]+[\\\\/][^\\\\/]+)"
+    private const NoNulPattern string = "^(?![\\s\\S]*\\u0000)"
+    private const WindowsDrivePattern string = "[A-Za-z]:[\\\\/]"
+    private const UncSharePattern string = "[^\\\\/]+[\\\\/][^\\\\/]+"
+    private const VerbatimPrefixPattern string = "\\\\(?:\\\\\\?|\\?\\?)\\\\"
+    private const DevicePrefixPattern string = "[\\\\/]{2}[?.][\\\\/]"
+    private const WindowsPathPattern string = "(?:" + VerbatimPrefixPattern +
+        "(?:[A-Za-z]:\\\\|[Uu][Nn][Cc]\\\\[^\\\\/]+\\\\[^\\\\/]+)|" +
+        "(?!" + VerbatimPrefixPattern + ")" + DevicePrefixPattern +
+        "(?:" + WindowsDrivePattern + "|[Uu][Nn][Cc][\\\\/]" + UncSharePattern + ")|" +
+        WindowsDrivePattern + "|(?!" + DevicePrefixPattern + ")[\\\\/]{2}" + UncSharePattern + ")"
+    internal const AbsolutePathPattern string = NoNulPattern + "(?:/|" + WindowsPathPattern + ")"
 
     internal let Path string = path
     internal let Kind SettingKind = kind
@@ -78,23 +87,14 @@ internal sealed class SettingLeaf(path string, kind SettingKind, description str
     }
 
     private func IsAbsolutePath(value string) bool {
-        if !System.IO.Path.IsPathFullyQualified(value) || value.Contains('\0') { return false }
-        return !OperatingSystem.IsWindows() || !IsWindowsSeparator(value[0]) || HasUncShare(value)
+        return if OperatingSystem.IsWindows() { IsAbsoluteWindowsPath(value) }
+            else { System.IO.Path.IsPathFullyQualified(value) && !value.Contains('\0') }
     }
 
-    private func HasUncShare(value string) bool {
-        let separators = []char{'/', '\\'}
-        var start = 2
-        if value.Length >= 7 && (value[2] == '?' || value[2] == '.') && IsWindowsSeparator(value[3]) &&
-            value.AsSpan(4, 3).Equals("UNC".AsSpan(), StringComparison.OrdinalIgnoreCase) {
-            if value.Length == 7 { return false }
-            if IsWindowsSeparator(value[7]) { start = 8 }
-        }
-        let shareSeparator = value.IndexOfAny(separators, start)
-        return shareSeparator > start && shareSeparator + 1 < value.Length && !IsWindowsSeparator(value[shareSeparator + 1])
+    shared {
+        internal func IsAbsoluteWindowsPath(value string) bool ->
+            Regex.IsMatch(value, NoNulPattern + WindowsPathPattern)
     }
-
-    private func IsWindowsSeparator(ch char) bool -> ch == '/' || ch == '\\'
 
     private func Number(value int32) JsonElement ->
         JsonElement.Parse(value.ToString(System.Globalization.CultureInfo.InvariantCulture))

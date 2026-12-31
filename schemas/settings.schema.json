@@ -218,7 +218,7 @@
               "description": "Absolute path to the headers provider executable.",
               "default": null,
               "type": "string",
-              "pattern": "^(?![\\s\\S]*\\u0000)(?:/|[A-Za-z]:[\\\\/]|[\\\\/]{2}[^\\\\/]\u002B[\\\\/][^\\\\/]\u002B)"
+              "pattern": "^(?![\\s\\S]*\\u0000)(?:/|(?:\\\\(?:\\\\\\?|\\?\\?)\\\\(?:[A-Za-z]:\\\\|[Uu][Nn][Cc]\\\\[^\\\\/]\u002B\\\\[^\\\\/]\u002B)|(?!\\\\(?:\\\\\\?|\\?\\?)\\\\)[\\\\/]{2}[?.][\\\\/](?:[A-Za-z]:[\\\\/]|[Uu][Nn][Cc][\\\\/][^\\\\/]\u002B[\\\\/][^\\\\/]\u002B)|[A-Za-z]:[\\\\/]|(?![\\\\/]{2}[?.][\\\\/])[\\\\/]{2}[^\\\\/]\u002B[\\\\/][^\\\\/]\u002B))"
             },
             "refreshIntervalMs": {
               "description": "Headers refresh interval in milliseconds.",

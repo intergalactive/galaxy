@@ -133,7 +133,8 @@ public class ShellManagerTests {
     @Fact
     public func KillNamesInOrdinaryArgumentsAreAllowed() {
         for command in []string{"grep -r kill src", "rg taskkill", "rg \"Stop-Process\"", "grep 'kill'",
-                                "echo \"don't kill it; kill 1\"", "bash -lc \"grep 'kill' src\""} {
+                                "echo \"don't kill it; kill 1\"", "bash -lc \"grep 'kill' src\"",
+                                "GIT_PAGER=cat git log -S killall"} {
             Assert.True(ShellKillGuard.Allows(command, ShellKind.Bash), command)
         }
     }
@@ -164,7 +165,9 @@ public class ShellManagerTests {
                                     "bash -o pipefail -c 'pkill node'", "bash -euo pipefail -c 'pkill node'",
                                     "bash --rcfile x -c 'pkill node'", "bash +e -c 'pkill node'",
                                     "pwsh -NoProfile -ExecutionPolicy Bypass -Command \"Stop-Process -Name node\"",
-                                    "echo 'pkill node' | sh", "powershell \"Stop-Process -Name node\"", "eval pkill node",
+                                    "X=1 pkill node", "echo 'pkill node' | sh", "echo 'pkill node' |& sh",
+                                    "(echo 'pkill node') | sh", "echo 'pkill node' | (sh)",
+                                    "powershell \"Stop-Process -Name node\"", "eval pkill node",
                                     "find . -exec kill {} +", "find . -execdir kill {} +", "find . -ok kill {} \\;",
                                     "doas pkill node", "stdbuf -oL pkill node", "ionice -c 3 pkill node",
                                     "chrt -i 0 pkill node", "taskset 1 pkill node", "watch 'pkill node'",

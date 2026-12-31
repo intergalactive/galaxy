@@ -7,7 +7,7 @@ import System.Globalization
 import System.Text
 
 internal data class ShellKillToken(Text string, Literal bool = false, SingleQuoted bool = false) {
-    internal prop Separator bool -> !Literal && Text is (";" or "|" or "&" or "(" or ")" or "{" or "}" or "\r" or "\n")
+    internal prop Separator bool -> !Literal && Text is (";" or "|" or "|&" or "||" or "&" or "(" or ")" or "{" or "}" or "\r" or "\n")
 }
 
 internal data class ShellKillInput(Words List[ShellKillToken], Substitutions List[ShellKillInput], Uncertain bool,
@@ -35,13 +35,26 @@ internal shared class ShellKillGuard {
         if input.Uncertain && MentionsKill(words, 0, count, includeSingle: false) { return false }
         var start = 0
         var pipeline = 0
+        var inherited int32? = nil
+        let subshells = Stack[(int32, int32?)]()
         for end in 0 ... count {
             if words[end].Separator {
-                if words[end].Text == "&" && end + 1 < count && words[end + 1].Separator && words[end + 1].Text == "{" &&
+                let separator = words[end].Text
+                if separator == "&" && end + 1 < count && words[end + 1].Separator && words[end + 1].Text == "{" &&
                    MentionsKill(words, 0, count, includeSingle: false) { return false }
                 if !AllowsCommand(words, start, end, pipeline, kind, depth) { return false }
+                if separator == "(" && kind == ShellKind.Bash {
+                    // Shells inside a subshell still receive its pipeline input.
+                    subshells.Push((pipeline, inherited))
+                    if pipeline < start { inherited = pipeline }
+                } else if separator == ")" && subshells.TryPop(out let enclosing) {
+                    let (savedPipeline, savedInherited) = enclosing
+                    pipeline = savedPipeline
+                    inherited = savedInherited
+                } else if separator is not ("|" or "|&") {
+                    pipeline = inherited ?? (end + 1)
+                }
                 start = end + 1
-                if words[end].Text != "|" { pipeline = start }
             }
         }
         return AllowsCommand(words, start, count, pipeline, kind, depth)
@@ -53,7 +66,12 @@ internal shared class ShellKillGuard {
         var index = start
         var literalOperands = fixedOperands
         while index < end {
-            let name = Name(words[index].Text)
+            let word = words[index]
+            if kind == ShellKind.Bash && !word.Literal && IsAssignment(word.Text) {
+                index += 1
+                continue
+            }
+            let name = Name(word.Text)
             if IsKillName(name) {
                 if name is ("pkill" or "killall") || !literalOperands { return false }
                 guard let protectedPids = ProtectedPids() else { return false }
@@ -90,7 +108,7 @@ internal shared class ShellKillGuard {
             if name is not ("sudo" or "env" or "nohup" or "exec" or "command" or "builtin" or
                 "time" or "timeout" or "nice" or "setsid" or "xargs") {
                 if name is ("for" or "case" or "select" or "function") ||
-                   words[index].Text.IndexOfAny([]char{'$', '=', '<', '>'}) >= 0 {
+                   word.Text.IndexOfAny([]char{'$', '=', '<', '>'}) >= 0 {
                     return !MentionsKill(words, index, end, includeSingle: false)
                 }
                 return true
@@ -112,6 +130,15 @@ internal shared class ShellKillGuard {
                 while index < end && words[index].Text.IndexOf('=') > 0 { index += 1 }
             }
             if name == "timeout" { index += 1 }
+        }
+        return true
+    }
+
+    private func IsAssignment(word string) bool {
+        let equals = word.IndexOf('=')
+        if equals <= 0 || !(char.IsAsciiLetter(word[0]) || word[0] == '_') { return false }
+        for index in 1 ... equals {
+            if !(char.IsAsciiLetterOrDigit(word[index]) || word[index] == '_') { return false }
         }
         return true
     }
@@ -297,7 +324,12 @@ internal shared class ShellKillGuard {
                 literal = false
                 single = false
                 visible = false
-                if !char.IsWhiteSpace(ch) || ch is ('\r' or '\n') { tokens.Add(ShellKillToken(ch.ToString(), false)) }
+                if ch == '|' && (next == '|' || (next == '&' && kind == ShellKind.Bash)) {
+                    tokens.Add(ShellKillToken(if next == '|' { "||" } else { "|&" }))
+                    offset += 1
+                } else if !char.IsWhiteSpace(ch) || ch is ('\r' or '\n') {
+                    tokens.Add(ShellKillToken(ch.ToString()))
+                }
             } else {
                 let _ = word.Append(ch)
                 visible = true

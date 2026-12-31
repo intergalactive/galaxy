@@ -181,6 +181,7 @@ internal shared class WrapperProbe {
     }
 
     internal func InputEnded() {
+        if Fails("tcp-write-stall") { Stage("input-ended") }
         if !Fails("blocked-output") { return }
         Stage("input-ended")
         // Hold the first end, a fatal fault, after its flush deadline is armed and before its final frame is queued.

@@ -39,7 +39,10 @@ authentication, subscriptions, callbacks, budgets and server shutdown
   open and peer I/O/drain failures to stderr. Its bounded queue drops new
   diagnostics on overflow, and teardown never waits for delivery.
   When a fatal framing error's final `-32700` frame is discarded, report
-  S01-024 through the same queue using the shared writer's flush tracking.
+  S01-024 through the same queue using the shared writer's flush tracking,
+  unless teardown already has a more specific peer failure to report.
+  The peer worker offers at most one diagnostic, even if the writer ends
+  after the drain deadline.
   This ends only that peer's connection and does not change the listener's
   exit status.
   S01-022 is transport-neutral as decided in

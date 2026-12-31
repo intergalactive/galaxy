@@ -389,6 +389,31 @@ public class StandaloneTcpTests {
         await tcp.AssertExitAsync(0, "")
     }
 
+    @Fact
+    public async func FatalFramingDuringStalledWriteReportsOnlyTheWriteDeadline() Task {
+        using let dir = TestTempDirectory("tcp-fatal-write-stall")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = await StdioChild.StartAsync([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-write-stall"},
+            observe: true, drainStderr: false, connectionToken: nil)
+        let port = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        using let stalled = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await stalled.SendAsync(1, "ping")
+        await tcp.ExpectStageAsync("tcp-send-pending")
+        await stalled.SendWireAsync("Content-Length: abc\r\n\r\n")
+        await tcp.ExpectStageAsync("input-ended")
+        let flushBudget = Limits.ParseErrorAndPostShutdownFlushTimeout
+        await tcp.AdvanceAsync(flushBudget)
+        await tcp.AdvanceAsync(TimeSpan.FromSeconds(15) - flushBudget)
+
+        await stalled.AssertNoBytesAsync()
+        await tcp.AssertDiagnosticLineAsync("S01-024",
+            "TCP connection ended with an error: The write exceeded its 15-second deadline.")
+        using let other = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await AssertPongAsync(other, 1)
+        await ShutdownAndExitAsync(tcp, other)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

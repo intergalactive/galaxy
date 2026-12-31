@@ -4,8 +4,11 @@ import Galaxy.Architecture.Metadata
 import Galaxy.Runtime
 import Galaxy.Testing.Common
 import System
+import System.ComponentModel
 import System.IO
 import System.Linq
+import System.Reflection.Metadata
+import System.Reflection.PortableExecutable
 import System.Text.Json
 import System.Text.RegularExpressions
 import System.Threading.Tasks
@@ -55,12 +58,8 @@ public class NativeCatalogTests {
         using let directory = TestTempDirectory("seam-host")
         let sdk = RepoPaths.ResolveDotnetPath()
         let builtHost = Path.Combine(AppContext.BaseDirectory, "seam-host-path.txt")
-        let image = if File.Exists(builtHost) {
-            Assert.Single(File.ReadAllLines(builtHost))
-        } else {
-            let managed = await FixtureTools.Build("SeamHost", directory.ChildPath("jit"))
-            Path.Combine(managed, "SeamHost.dll")
-        }
+        let candidate = await FindStagedSeamHost(builtHost)
+        let image = await SelectJitImage(candidate, () -> FixtureTools.Build("SeamHost", directory.ChildPath("jit")))
         let jit = await FixtureTools.Run(sdk, []string{image})
         let registrations = FeatureRegistrationCatalog.CreateRegistry().Registrations()
         Assert.NotEmpty(registrations)
@@ -100,6 +99,64 @@ public class NativeCatalogTests {
         Assert.Equal(regexJit, regexNative)
 
         await CompareDispatch(image, nativePath, sdk)
+    }
+
+    @Fact
+    public async func StagedSeamHostWithDifferentRuntimeUsesFreshBuild() Task {
+        using let directory = TestTempDirectory("seam-host-mismatch")
+        let image = directory.ChildPath("SeamHost.dll")
+        let stagedRuntime = directory.ChildPath("Galaxy.Runtime.dll")
+        File.Copy(typeof(NativeCatalogTests).Assembly.Location, image)
+        File.Copy(typeof(FeatureRegistrationCatalog).Assembly.Location, stagedRuntime)
+        let fresh = directory.ChildPath("fresh")
+        Assert.Equal(image, await SelectJitImage(image, () -> Task.FromResult(fresh)))
+        File.Copy(image, stagedRuntime, true)
+        Assert.Equal(Path.Combine(fresh, "SeamHost.dll"), await SelectJitImage(image, () -> Task.FromResult(fresh)))
+    }
+
+    private async func FindStagedSeamHost(manifest string) Task[string?] {
+        try {
+            if !File.Exists(manifest) { return nil }
+            let lines = File.ReadAllLines(manifest)
+            if lines.Length != 2 || !Path.IsPathFullyQualified(lines[0]) { return nil }
+            let git = await FixtureTools.RunAllowFailure("git", []string{"status", "--porcelain=v2", "--branch", "--untracked-files=normal"})
+            if git.ExitCode != 0 { return nil }
+            let status = git.StdoutUtf8.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            return if status.Contains(lines[1]) &&
+                lines[1].StartsWith("# branch.oid ", StringComparison.Ordinal) &&
+                status.All(line -> line.StartsWith("# ", StringComparison.Ordinal)) { lines[0] } else { nil }
+        } catch (IOException) {
+            return nil
+        } catch (UnauthorizedAccessException) {
+            return nil
+        } catch (Win32Exception) {
+            return nil
+        }
+    }
+
+    private async func SelectJitImage(candidate string?, build Func[Task[string]]) Task[string] {
+        if let image = candidate {
+            if HasMatchingRuntime(image) { return image }
+        }
+        return Path.Combine(await build(), "SeamHost.dll")
+    }
+
+    private func HasMatchingRuntime(image string) bool {
+        if !File.Exists(image) { return false }
+        try {
+            using let stream = File.OpenRead(Path.Combine(Path.GetDirectoryName(image)!!, "Galaxy.Runtime.dll"))
+            using let reader = PEReader(stream, PEStreamOptions.LeaveOpen)
+            if !reader.HasMetadata { return false }
+            let metadata = reader.GetMetadataReader()
+            let mvid = metadata.GetGuid(metadata.GetModuleDefinition().Mvid)
+            return mvid == typeof(FeatureRegistrationCatalog).Assembly.ManifestModule.ModuleVersionId
+        } catch (IOException) {
+            return false
+        } catch (UnauthorizedAccessException) {
+            return false
+        } catch (BadImageFormatException) {
+            return false
+        }
     }
 
     private async func CompareDispatch(image string, nativePath string, sdk string) Task {

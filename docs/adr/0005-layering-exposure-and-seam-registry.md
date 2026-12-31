@@ -83,9 +83,10 @@ Adding a new hook requires an explicit contract, slot, exposure review, and
 registration in the composition root when available. The negative assembly
 graph and [seam probe](../../test/Fixtures/Architecture/SeamHost/Program.gs)
 are test fixtures, not product dependencies. The Release architecture suite
-uses the JIT seam probe from the solution build so it does not rebuild the
-same product dependencies. Other configurations still build the JIT probe
-in isolated outputs. The suite independently publishes the probe to isolated
+can reuse the JIT seam probe from the solution build after the
+[checkout and Runtime identity checks](0143-share-compatible-test-build-graphs.md#update-2026-12-31-verify-the-release-jit-fixture-before-reuse).
+Without verified reuse it builds the JIT probe in isolated outputs.
+The suite independently publishes the probe to isolated
 outputs for fully trimmed NativeAOT (`PublishAot=true`, `TrimMode=full`),
 compares actual registration output, and rejects `IL2xxx` and `IL3xxx`
 diagnostics. Native build prerequisites are required.

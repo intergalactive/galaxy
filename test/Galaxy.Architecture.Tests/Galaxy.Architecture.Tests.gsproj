@@ -28,12 +28,28 @@
   </ItemGroup>
 
   <Target Name="WriteSeamHostOutput" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(Configuration)' == 'Release'">
-    <Error Condition="'@(SeamHostOutput->Count())' != '1' or !Exists('@(SeamHostOutput)')"
-           Text="Expected the Release SeamHost executable assembly from the solution build." />
-    <WriteLinesToFile File="$(TargetDir)seam-host-path.txt" Lines="@(SeamHostOutput->'%(FullPath)')"
-                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <PropertyGroup>
+      <_SeamHostManifest>$(TargetDir)seam-host-path.txt</_SeamHostManifest>
+    </PropertyGroup>
+    <Exec Condition="'$(BuildProjectReferences)' == 'true' and '$(RuntimeIdentifier)' == '' and '$(PublishAot)' != 'true'
+                     and '@(SeamHostOutput->Count())' == '1' and Exists('@(SeamHostOutput)')"
+          Command="git status --porcelain=v2 --branch --untracked-files=normal" ConsoleToMSBuild="true"
+          IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardErrorImportance="Low">
+      <Output TaskParameter="ConsoleOutput" ItemName="_SeamHostGitStatus" />
+      <Output TaskParameter="ExitCode" PropertyName="_SeamHostGitExitCode" />
+    </Exec>
     <ItemGroup>
-      <FileWrites Include="$(TargetDir)seam-host-path.txt" />
+      <_SeamHostCheckout Include="@(_SeamHostGitStatus)" Condition="$([System.String]::Copy('%(_SeamHostGitStatus.Identity)').StartsWith('# branch.oid '))" />
+      <_SeamHostChanges Include="@(_SeamHostGitStatus)" Condition="!$([System.String]::Copy('%(_SeamHostGitStatus.Identity)').StartsWith('# '))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_CanRecordSeamHost Condition="'$(_SeamHostGitExitCode)' == '0' and '@(_SeamHostCheckout->Count())' == '1' and '@(_SeamHostChanges)' == ''">true</_CanRecordSeamHost>
+    </PropertyGroup>
+    <WriteLinesToFile Condition="'$(_CanRecordSeamHost)' == 'true'" File="$(_SeamHostManifest)"
+                      Lines="@(SeamHostOutput->'%(FullPath)');@(_SeamHostCheckout)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <Delete Condition="'$(_CanRecordSeamHost)' != 'true'" Files="$(_SeamHostManifest)" />
+    <ItemGroup>
+      <FileWrites Include="$(_SeamHostManifest)" Condition="'$(_CanRecordSeamHost)' == 'true'" />
     </ItemGroup>
   </Target>
 

@@ -126,21 +126,28 @@ internal sealed class StartupTempDirectory : IDisposable {
             return child
         }
 
-        internal func RestoreLinuxOwnerMode(pinned SafeFileHandle, procfsRepair Action[SafeFileHandle, int32]? = nil) {
-            // x64 and arm64 use syscall 452 for fchmodat2. AT_EMPTY_PATH allows an O_PATH fd.
-            if LinuxChangeMode(nint(452), pinned, "", uint32(OwnerMode), 0x1000) == 0 { return }
-            let error = Marshal.GetLastPInvokeError()
+        internal func RestoreLinuxOwnerMode(pinned SafeFileHandle,
+                                           procfsRepair Action[SafeFileHandle, int32]? = nil,
+                                           descriptorRepair Func[SafeFileHandle, int32]? = nil) {
+            let error = descriptorRepair?.Invoke(pinned) ?? TryChangeLinuxMode(pinned)
+            if error == 0 { return }
             // Older kernels return ENOSYS or EINVAL; a syscall filter may also deny the call.
-            if procfsRepair != nil {
-                procfsRepair(pinned, error)
-                return
-            }
             try {
-                // This procfs link still refers to the pinned inode, not the original name.
-                File.SetUnixFileMode("/proc/self/fd/${pinned.DangerousGetHandle()}", OwnerMode)
+                if procfsRepair != nil {
+                    procfsRepair(pinned, error)
+                } else {
+                    // This procfs link still refers to the pinned inode, not the original name.
+                    File.SetUnixFileMode("/proc/self/fd/${pinned.DangerousGetHandle()}", OwnerMode)
+                }
             } catch (cause Exception) when (cause is IOException or UnauthorizedAccessException) {
                 throw IOException("Cannot restore the temporary directory's owner permissions: fchmodat2 failed (errno $error) and the procfs fallback failed.", cause)
             }
+        }
+
+        private func TryChangeLinuxMode(pinned SafeFileHandle) int32 {
+            // x64 and arm64 use syscall 452 for fchmodat2. AT_EMPTY_PATH allows an O_PATH fd.
+            if LinuxChangeMode(nint(452), pinned, "", uint32(OwnerMode), 0x1000) == 0 { return 0 }
+            return Marshal.GetLastPInvokeError()
         }
 
         private func RequirePrivateUnixDirectory(status UnixFileStatus) {

@@ -58,8 +58,9 @@ not become in-flight user input or approval evidence. Retirement salvages
 them in lane order behind queued work. With no notification consumer, they
 stay pending but do not prevent `session.idle`, keep processing active, or
 force later sends to queue. Their send waiters settle at idle without
-delivering the notification. P07.90–P07.91 will deliver eligible notifications
-through `system.notification`.
+delivering the notification. Parked notifications are not abortable work:
+abort leaves them pending, even when it clears queued user work.
+P07.90–P07.91 will deliver eligible notifications through `system.notification`.
 
 The queue-item and steering-entry state machines are explicit transition
 tables. They are memory-only. Lane membership implies an entry's state, and

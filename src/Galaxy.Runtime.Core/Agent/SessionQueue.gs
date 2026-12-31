@@ -134,7 +134,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     internal prop HasAbortableWork bool -> runningOrder != nil || HasAbortablePending
     internal prop HasReservedItem bool -> runningOrder != nil
     // The in-flight steering display is abortable too: abort clears it before the run unwinds.
-    private prop HasAbortablePending bool -> fifo.Count != 0 || inFlight.Count != 0 ||
+    private prop HasAbortablePending bool -> HasRunnableFifo || inFlight.Count != 0 ||
         immediate.Any(entry -> entry.Class != ImmediateClass.Memory)
 
     internal func ClearForAbortLocked() bool {
@@ -153,8 +153,15 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
         } else { PendingMessageChange[bool](false) }, token)
 
     private func RemoveAbortablePendingLocked() {
-        for work in fifo { work.Waiter?.Clear() }
-        fifo.Clear()
+        var queued = fifo.First
+        while queued != nil {
+            let next = queued.Next
+            if !queued.Value.Notification {
+                queued.Value.Waiter?.Clear()
+                fifo.Remove(queued)
+            }
+            queued = next
+        }
         restoreAfter = nil
         inFlight.Clear()
         var node = immediate.First

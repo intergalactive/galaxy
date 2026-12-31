@@ -348,6 +348,35 @@ public class SendRpcTests {
         Assert.Empty(fixture.Capture.Calls)
     }
 
+    @Fact
+    public async func AbortLeavesParkedNotificationsPending() Task {
+        await using let fixture = Fixture(oneTurn)
+        let session = await fixture.ConnectAsync()
+        let route = session.Route!!
+        let queue = route.QueueAndTurn.Queue
+        let system = await queue.EnqueueImmediateAsync(SendRequests.ReadBoundSingle(JsonElement.Parse(
+            "{\"prompt\":\"system notice\",\"source\":\"system\"}"), "fixture", false), ImmediateClass.Visible)
+        let hidden = await queue.EnqueueImmediateAsync(SendRequests.ReadBoundSingle(JsonElement.Parse(
+            "{\"prompt\":\"hidden notice\"}"), "fixture", false), ImmediateClass.Hidden)
+        let _ = await queue.SalvageSteeringAsync()
+        await route.Events.DrainAsync()
+        let (_, feed) = route.Events.SubscribeForGoldenTest()
+        using let subscription = feed
+        let arguments = "{\"sessionId\":\"fixture\"}"
+        Assert.True((await fixture.SendAsync("session.abort", arguments)).GetProperty("result").GetProperty("success").GetBoolean())
+        await route.Events.DrainAsync()
+        Assert.False(feed.Reader.TryRead(out _))
+        let expected = []int64{system.Order, hidden.Order}
+        Assert.Equal[int64](expected, (await queue.SnapshotAsync()).Items.Select(work -> work.Item.Order))
+
+        let _ = await queue.SetPauseAsync(QueuePause.Suspend, true)
+        let _ = await queue.EnqueueMessageAsync(SendRequests.ReadBoundSingle(JsonElement.Parse(
+            "{\"prompt\":\"queued user work\"}"), "fixture", false))
+        Assert.True((await fixture.SendAsync("session.abort", arguments)).GetProperty("result").GetProperty("success").GetBoolean())
+        Assert.Equal[int64](expected, (await queue.SnapshotAsync()).Items.Select(work -> work.Item.Order))
+        Assert.Single(route.Events.Read(nil, 100), record -> record.Type == "abort")
+    }
+
     private sealed class AbortRetryClock : TimeProvider {
         private let inner ManualTimeProvider = ManualTimeProvider()
         internal let BackoffArmed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

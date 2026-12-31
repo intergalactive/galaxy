@@ -229,45 +229,34 @@ func Main(args[]string) int32 {
             PrintUsage()
             return 0
         }
-        if arg == "--repo-root" {
+        if arg == "--repo-root" || arg == "--runners-file" || arg == "--spikes-dir" ||
+            arg == "--check-result" || arg == "--check-workflow" {
             if i + 1 >= args.Length {
-                Console.Error.WriteLine("Missing value for '--repo-root'.")
+                Console.Error.WriteLine("Missing value for '$arg'.")
                 return 2
             }
-            repoRoot = args[i + 1]
-            i += 2
-            continue
-        }
-        if arg == "--runners-file" {
-            if i + 1 >= args.Length {
-                Console.Error.WriteLine("Missing value for '--runners-file'.")
+            let path = args[i + 1]
+            if path == "" {
+                Console.Error.WriteLine("Empty value for '$arg'.")
                 return 2
             }
-            runnersFile = args[i + 1]
-            i += 2
-            continue
-        }
-        if arg == "--spikes-dir" {
-            if i + 1 >= args.Length {
-                Console.Error.WriteLine("Missing value for '--spikes-dir'.")
-                return 2
+            if arg == "--repo-root" {
+                repoRoot = path
+            } else if arg == "--runners-file" {
+                runnersFile = path
+            } else if arg == "--spikes-dir" {
+                spikesDir = path
+            } else if arg == "--check-result" {
+                resultFiles.Add(path)
+            } else {
+                workflowFiles.Add(path)
             }
-            spikesDir = args[i + 1]
             i += 2
             continue
         }
         if arg == "--p00-exit" {
             p00Exit = true
             i += 1
-            continue
-        }
-        if arg == "--check-result" {
-            if i + 1 >= args.Length {
-                Console.Error.WriteLine("Missing value for '--check-result'.")
-                return 2
-            }
-            resultFiles.Add(args[i + 1])
-            i += 2
             continue
         }
         if arg == "--require-complete-spike" {
@@ -288,15 +277,6 @@ func Main(args[]string) int32 {
             i += 2
             continue
         }
-        if arg == "--check-workflow" {
-            if i + 1 >= args.Length {
-                Console.Error.WriteLine("Missing value for '--check-workflow'.")
-                return 2
-            }
-            workflowFiles.Add(args[i + 1])
-            i += 2
-            continue
-        }
         Console.Error.WriteLine("Unknown argument: '$arg'.")
         PrintUsage()
         return 2
@@ -314,7 +294,7 @@ func Main(args[]string) int32 {
 
     let effectiveRoot = repoRoot ?? Directory.GetCurrentDirectory()
     let verdictRoot = if repoRoot == nil && runnersFile != nil && spikesDir != nil {
-        InferVerdictRoot(runnersFile, spikesDir)
+        InferVerdictRoot(runnersFile, spikesDir, effectiveRoot)
     } else {
         effectiveRoot
     }
@@ -352,15 +332,20 @@ func Main(args[]string) int32 {
     return 1
 }
 
-func InferVerdictRoot(runnersFile string, spikesDir string) string? {
+func InferVerdictRoot(runnersFile string, spikesDir string, workingDirectory string) string? {
     let runnersPath = Path.GetFullPath(runnersFile)
     let ciDir = Path.GetDirectoryName(runnersPath) ?? ""
     let root = Path.GetDirectoryName(ciDir)
-    if root == nil || Path.GetFileName(ciDir) != "ci" || Path.GetFileName(runnersPath) != "runners.md" {
-        return nil
+    if root != nil && Path.GetFileName(ciDir) == "ci" && Path.GetFileName(runnersPath) == "runners.md" &&
+        IsUnderSpikes(root, spikesDir) {
+        return root
     }
+    return if IsUnderSpikes(workingDirectory, spikesDir) { workingDirectory } else { nil }
+}
+
+func IsUnderSpikes(root string, spikesDir string) bool {
     let relativeSpikes = Path.GetRelativePath(root, Path.GetFullPath(spikesDir)).Replace(Path.DirectorySeparatorChar, '/')
-    return if relativeSpikes == "spikes" || relativeSpikes.StartsWith("spikes/", StringComparison.Ordinal) { root } else { nil }
+    return relativeSpikes == "spikes" || relativeSpikes.StartsWith("spikes/", StringComparison.Ordinal)
 }
 
 func PrintUsage() {
@@ -368,4 +353,9 @@ func PrintUsage() {
         "Usage: galaxy-spikecheck [--repo-root <dir>] [--runners-file <file>] [--spikes-dir <dir>] [--require-complete-spike <spikeId> [--os-scope <all|unix|windows>]] [--check-result <file.json>]... [--check-workflow <file.yml>]..."
     )
     Console.Error.WriteLine("       galaxy-spikecheck --p00-exit [--repo-root <dir>]")
+    Console.Error.WriteLine(
+        "With both --runners-file and --spikes-dir and no --repo-root, " +
+        "use the root containing ci/runners.md if --spikes-dir is at or under its spikes/ directory. " +
+        "Otherwise use the working directory if the same spikes/ check passes."
+    )
 }

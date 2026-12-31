@@ -69,15 +69,16 @@ A reason states why the site is safe: for example, the input is JSON Galaxy
 just wrote from scalars, a single string token, an embedded asset, a replay
 fixture, or settings input outside ADR-0026. A known violation keeps a
 `tracked by #<number>: <reason>` reason until it is fixed. The test rejects
-placeholder reasons such as `TODO` or `#issue-N`. The seeded file tracks
-three known violations:
+placeholder reasons such as `TODO` or `#issue-N`. The original violations
+and their follow-ups are tracked below:
 
 | Issue | Finding |
 |---|---|
-| #708 | Fixed. External tool definitions, tool metadata (`ExternalToolRpc`, `ToolMetadata.FromRuntimeSurface`) and the response-format schema were re-serialized with `WriteTo`, which throws on escaped lone surrogates. They now copy the original bytes, and the suppressions are removed. `ToolSchemas` resolves a `$ref` or `$anchor` that cannot be decoded by its raw token instead of throwing. |
+| #708 | Fixed. External tool definitions, tool metadata (`ExternalToolRpc`, `ToolMetadata.FromRuntimeSurface`) and the response-format schema were re-serialized with `WriteTo`, which throws on escaped lone surrogates. They now copy the original bytes, and the suppressions are removed. |
 | #709 | Fixed. Generated contract helpers (`ContractWire`, `EventDataTransform`) read opaque params and event data at the default depth of 64. They now parse at the wire nesting limit, and the suppressions are removed. |
 | #710 | Fixed. `NamedProviderRows` and `ModelQueries` round-tripped client JSON through `JsonNode` at the default depth. They now copy opaque members as raw bytes at the wire limit, and the suppressions are removed. |
 | #713 | Fixed. The tool phase (`SessionEventCore` tool-call rewrite and the `RuntimeTurnToolPhase` validator) parsed model tool-call arguments at the default depth. Both now parse at the wire nesting limit, and the suppressions are removed. |
+| #781 | Fixed. Tool snapshots compare identical raw UTF-8 directly. `ToolSchemas` resolves local references by decoded UTF-16 code units, including lone surrogates, while preserving the original JSON tokens on the wire. |
 
 The fixture
 `test/Fixtures/Architecture/OpaqueJsonFixture` covers each flagged pattern

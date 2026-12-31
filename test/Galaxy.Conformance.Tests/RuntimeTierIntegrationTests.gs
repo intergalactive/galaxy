@@ -23,9 +23,6 @@ public class RuntimeTierIntegrationTests {
         private async func RunRuntimeTierAsync() Task[string] {
             let root = RepoPaths.FindRepoRoot()
             let conformance = Path.Combine(root, "conformance")
-            let recording = "one-turn-anthropic.galaxy-replay.yaml"
-            Assert.Equal(File.ReadAllBytes(Path.Combine(root, "recordings", "p03", recording)),
-                File.ReadAllBytes(Path.Combine(conformance, "recordings", recording)))
             using let dir = TestTempDirectory("p03-a", Artifacts(root))
             let report = dir.ChildPath("runtime.xml")
             let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
@@ -59,6 +56,14 @@ public class RuntimeTierIntegrationTests {
     @Trait("Scenario", "p03-a")
     public async func P03aRunsTheShutdownSequenceThroughTheDotnetDriverAndRealRuntime() Task {
         AssertPassed(await runtimeTier.Value, "replay-002: p03-a:")
+    }
+
+    @Fact
+    @Trait("Scenario", "p03-a0")
+    public func A0RecordingMatchesTheSharedRecording() {
+        let recording = "a0-anthropic.galaxy-replay.yaml"
+        Assert.Equal(File.ReadAllBytes(Path.Combine(root, "recordings", "p03", recording)),
+            File.ReadAllBytes(Path.Combine(root, "conformance", "recordings", recording)))
     }
 
     private func AssertPassed(xml string, prefix string) {
@@ -138,6 +143,59 @@ public class RuntimeTierIntegrationTests {
         return await ScenarioRunner("dotnet", TimeProvider.System, runtime: runtime)
             .RunDriverAsync(Executable("galaxy-conformance-dotnet"), supervisor, SuiteJson.Parse(scenario.ToJsonString()),
                             data, watchdog.Token)
+    }
+
+    @Fact
+    @Trait("Scenario", "p03-a0")
+    public async func A0FailsTheScenarioWhenARecordedReplyIsUnused() Task {
+        let conformance = Path.Combine(root, "conformance")
+        let scenario = JsonNode.Parse(File.ReadAllBytes(Path.Combine(conformance, "scenarios", "replay", "replay-001.json")))!!.AsObject()
+        let _ = scenario.Remove("eventGolden")
+        scenario["steps"]!!.AsArray().RemoveAt(3)
+        using let dir = TestTempDirectory("p03-a0-unused", Artifacts())
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let supervisor = ContainmentLaunch(RepoPaths.ResolveDotnetPath(), []string{RunnerPath()})
+        let runtime = RuntimeLaunchOptions(Executable("galaxy-runtime"), Path.Combine(conformance, "recordings"),
+                                           Path.Combine(conformance, "goldens"))
+        let data = dir.ChildPath("data")
+        ScenarioDataDirectory.Create(data)
+        let result = await ScenarioRunner("dotnet", TimeProvider.System, runtime: runtime)
+            .RunDriverAsync(Executable("galaxy-conformance-dotnet"), supervisor, SuiteJson.Parse(scenario.ToJsonString()),
+                            data, watchdog.Token)
+        Assert.Null(result.Error)
+        Assert.Equal("#replay.finish (replay report): replay.finish reported 0 missed model calls and 1 unused recorded replies",
+            result.Failure)
+    }
+
+    @Fact
+    @Trait("Scenario", "p03-a0")
+    public async func ForceStopReleasesADeferredRecordedHoldAfterReplayFinish() Task {
+        let conformance = Path.Combine(root, "conformance")
+        let scenario = JsonNode.Parse(File.ReadAllBytes(Path.Combine(conformance, "scenarios", "replay", "replay-001.json")))!!.AsObject()
+        let _ = scenario.Remove("eventGolden")
+        let steps = scenario["steps"]!!.AsArray()
+        let send = steps[3]!!.AsObject()
+        send["async"] = JsonValue.Create(true)
+        send["args"]!!["method"] = JsonValue.Create("session.sendAndWait")
+        send["expect"] = JsonNode.Parse("{\"error\":{\"kind\":\"disconnected\"}}")
+        steps[4] = JsonNode.Parse("{\"op\":\"client.forceStop\"}")
+
+        using let dir = TestTempDirectory("p03-a0-hold", Artifacts())
+        let recorded = File.ReadAllText(Path.Combine(conformance, "recordings", "a0-anthropic.galaxy-replay.yaml"))
+        let answer = recorded.IndexOf("      - role: assistant", StringComparison.Ordinal)
+        Assert.True(answer >= 0)
+        File.WriteAllText(dir.ChildPath("hold.galaxy-replay.yaml"), recorded.Substring(0, answer) + "    hold: true\n")
+        scenario["recording"] = JsonValue.Create("hold.galaxy-replay.yaml")
+        let data = dir.ChildPath("data")
+        ScenarioDataDirectory.Create(data)
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let supervisor = ContainmentLaunch(RepoPaths.ResolveDotnetPath(), []string{RunnerPath()})
+        let runtime = RuntimeLaunchOptions(Executable("galaxy-runtime"), dir.Path, Path.Combine(conformance, "goldens"))
+        let result = await ScenarioRunner("dotnet", TimeProvider.System, runtime: runtime)
+            .RunDriverAsync(Executable("galaxy-conformance-dotnet"), supervisor, SuiteJson.Parse(scenario.ToJsonString()),
+                            data, watchdog.Token)
+        Assert.Null(result.Error)
+        Assert.Null(result.Failure)
     }
 
     private func Artifacts() string -> Artifacts(root)

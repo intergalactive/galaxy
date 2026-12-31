@@ -809,6 +809,12 @@
     "testType": "Galaxy.Base.Tests.ToolPhaseTests",
     "testMethod": "BusyShellFailsBeforeDispatchAndGenericTimeoutUsesOnlyInjectedClock"
   },
+  "S08-178": {
+    "sliceId": "P03.102",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.LargeOutputSpillTests",
+    "testMethod": "LongLogWithoutSpillUsesHeadBlankLineAndCatalogSuffix"
+  },
   "S08-179": {
     "sliceId": "P03.89",
     "testAssembly": "Galaxy.Base.Tests",
@@ -1000,6 +1006,12 @@
     "testAssembly": "Galaxy.Sdk.Tests",
     "testType": "Galaxy.Sdk.Tests.SdkTcpTests",
     "testMethod": "PendingConnectTimesOut"
+  },
+  "S16-027": {
+    "sliceId": "P03.125",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkClientMethodsTests",
+    "testMethod": "DisconnectedSessionRejectsSubscriptionsAndRpc"
   },
   "S16-029": {
     "sliceId": "P02.19",

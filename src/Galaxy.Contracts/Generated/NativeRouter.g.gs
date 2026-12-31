@@ -72,6 +72,7 @@ public shared class NativeRouterTable {
         NativeContractRoute("host.event", "clientGlobal", "host.event", true, nil, ContractAccess(false, false, false), "experimental", "host", "public", true),
         NativeContractRoute("models.list", "server", "models.list", true, nil, ContractAccess(false, false, false), "stable", "core", "public", false),
         NativeContractRoute("ping", "server", "ping", true, nil, ContractAccess(false, false, false), "stable", "core", "public", false),
+        NativeContractRoute("replay.finish", "server", "replay.finish", true, nil, ContractAccess(false, false, false), "stable", "replay", "public", false),
         NativeContractRoute("runtime.getSchema", "server", "runtime.getSchema", true, nil, ContractAccess(false, false, false), "stable", "core", "public", false),
         NativeContractRoute("runtime.shutdown", "server", "runtime.shutdown", true, nil, ContractAccess(false, true, false), "stable", "core", "public", false),
         NativeContractRoute("secrets.addFilterValues", "server", "secrets.addFilterValues", true, nil, ContractAccess(false, false, false), "experimental", "secrets", "public", false),

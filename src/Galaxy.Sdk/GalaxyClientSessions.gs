@@ -52,7 +52,8 @@ public partial class GalaxyClient {
         lock gate {
             rpc = InitializationRpc(expectedGeneration)
             let _ = sessions.TryGetValue(id, out prior)
-            session = GalaxySession(id, sessionEventLog, nil, supplied.OnUserInputRequest, rpc, FeatureCall())
+            session = GalaxySession(id, sessionEventLog, nil, supplied.OnUserInputRequest, rpc, FeatureCall(), ReleaseSession,
+                sessionInitialization)
             if let subscriber = supplied.OnEvent { let _ = session.On[SessionEvent](subscriber) }
             // Handlers are live before session.create, so the earliest external_tool.requested finds them.
             let _ = session.InstallTools(supplied.ToolHandlers())
@@ -71,10 +72,10 @@ public partial class GalaxyClient {
         } catch (Exception) {
             let restored = restoredOnSettlement ?? RestoreSessionMapping(session, prior)
             session.MarkDisconnected()
-            if !restored { prior?.MarkDisconnected() }
+            if !restored { prior?.MarkDisconnected(drainDetached: true) }
             rethrow
         }
-        prior?.MarkDisconnected()
+        prior?.MarkDisconnected(drainDetached: true)
         return session
     }
 
@@ -103,7 +104,7 @@ public partial class GalaxyClient {
     private func RestoreSessionMapping(session GalaxySession, prior GalaxySession?) bool {
         lock gate {
             if sessions.TryGetValue(session.Id, out let current) && Object.ReferenceEquals(current, session) {
-                if prior != nil && activeEpoch != 0 {
+                if prior != nil && !prior.RoutingClosed && activeEpoch != 0 {
                     sessions[session.Id] = prior
                     return true
                 } else {

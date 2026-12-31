@@ -71,6 +71,16 @@ async func Main(args []string) Task[int32] {
                 continue
             }
             if options.TryGetProperty("echo", out let echo) {
+                if options.TryGetProperty("holdStdout", out let holdFile) {
+                    // Descendants inherit and hold stdout after this process replies and exits.
+                    let ready = holdFile.GetString()!!
+                    using let holder = Spawn([]string{"tree-parent", ready, Environment.ProcessId.ToString()})
+                    let gate = if options.TryGetProperty("exitGate", out let path) { path.GetString()!! } else { ready }
+                    using let timer = PeriodicTimer(TimeSpan.FromMilliseconds(20))
+                    while !File.Exists(gate) {
+                        let _ = await timer.WaitForNextTickAsync()
+                    }
+                }
                 let exit = options.TryGetProperty("exitWithReply", out let reply)
                 if exit && !reply.GetBoolean() {
                     return 0

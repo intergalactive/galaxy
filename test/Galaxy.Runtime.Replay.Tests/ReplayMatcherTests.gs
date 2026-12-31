@@ -35,6 +35,18 @@ public class ReplayMatcherTests {
     }
 
     @Fact
+    public func UnnormalizableLiveRequestMissesWithNoCountOrCandidate() {
+        let matcher = Create("  - messages: [{role: user, content: first}, {role: assistant, content: done}]\n")
+        for body in []string{"{\"model\":\"no-messages\"}", "{\"messages\":\"not an array\"}"} {
+            let miss = Assert.IsType[ReplayMatchMiss](matcher.Match(JsonNode.Parse(body)!!.AsObject(),
+                ReplayNormalizationOptions(workingDirectory: ""), "bash"))
+            Assert.Equal(0, miss.Messages)
+            Assert.Null(miss.Closest)
+        }
+        Assert.IsType[ReplayMatchedReply](Match(matcher, "{\"role\":\"user\",\"content\":\"first\"}"))
+    }
+
+    @Fact
     public func FormatsPreferCanonicalEqualityAndDoNotMatchWhenOmitted() {
         let matcher = Create(
             "  - messages: [{role: user, content: prompt}, {role: assistant, content: plain}]\n" +
@@ -81,7 +93,9 @@ public class ReplayMatcherTests {
             "{\"role\":\"user\",\"content\":\"one\\n\\n\\ntwo\"}")).Reply.Content)
         Assert.Equal("joined", Assert.IsType[ReplayMatchedReply](Match(matcher,
             "{\"role\":\"user\",\"content\":\"three\"},{\"role\":\"user\",\"content\":\"four\"}")).Reply.Content)
-        let miss = Assert.IsType[ReplayMatchMiss](Match(matcher, "{\"role\":\"user\",\"content\":\"one\\n\\ntwo\"}"))
+        let miss = Assert.IsType[ReplayMatchMiss](Match(matcher,
+            "{\"role\":\"user\",\"content\":\"three\"},{\"role\":\"user\",\"content\":\"different\"}"))
+        Assert.Equal(2, miss.Messages)
         Assert.Equal(0, miss.Closest!!.Position)
     }
 
@@ -125,11 +139,14 @@ public class ReplayMatcherTests {
         Assert.Equal(2, miss.Closest!!.Position)
         Assert.Null(miss.Closest!!.Expected)
         Assert.Equal("continuation", miss.Closest!!.Actual!!["content"]!!.GetValue[string]())
+        let filter = RedactionFilter(TimeProvider.System)
+        let secret = "synthetic-recorded-canary"
+        using let lease = filter.Register(secret)
         let shorter = Assert.IsType[ReplayMatchMiss](Match(Create(
-            "  - messages: [{role: user, content: prompt}, {role: assistant, content: previous}]\n" +
-            "    responseFormat: {type: json_object}\n"), first))
+            "  - messages: [{role: user, content: prompt}, {role: assistant, content: 'previous $secret'}]\n" +
+            "    responseFormat: {type: json_object}\n", filter), first))
         Assert.Null(shorter.Closest!!.Actual)
-        Assert.Equal("previous", shorter.Closest!!.Expected!!["content"]!!.GetValue[string]())
+        Assert.Equal("previous ******", shorter.Closest!!.Expected!!["content"]!!.GetValue[string]())
         Assert.Null(Assert.IsType[ReplayMatchMiss](Match(Create(""), first)).Closest)
     }
 

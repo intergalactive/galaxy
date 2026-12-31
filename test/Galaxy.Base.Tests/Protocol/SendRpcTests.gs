@@ -976,6 +976,137 @@ public class SendRpcTests {
         }
     }
 
+    private const ThreeReplies string = "  - messages:\n" +
+        "      - {role: system, content: Stable system block}\n      - {role: system, content: Session system block}\n" +
+        "      - {role: user, content: first}\n      - {role: assistant, content: Reply one.}\n" +
+        "      - {role: user, content: second}\n      - {role: assistant, content: Reply two.}\n" +
+        "      - {role: user, content: third}\n      - {role: assistant, content: Reply three.}\n"
+
+    private func WriteRecording(directory TestTempDirectory, conversations string) string {
+        let path = directory.ChildPath("report.galaxy-replay.yaml")
+        File.WriteAllText(path, "format: 1\nruntimeVersion: fixture\n" +
+            (if conversations == "" { "conversations: []\n" } else { "conversations:\n" + conversations }))
+        return path
+    }
+
+    private async func AskAsync(fixture Fixture, session string, prompt string, matched bool = true) Task {
+        let reply = await fixture.SendAsync("session.sendAndWait", "{\"sessionId\":\"$session\",\"prompt\":\"$prompt\"}")
+        if matched { Assert.True(reply.TryGetProperty("result", out _), reply.GetRawText()) }
+        else { Assert.Equal(InterfaceStrings.Format(StringKeys.S16_001), reply.GetProperty("error").GetProperty("message").GetString()) }
+    }
+
+    private async func FinishAsync(fixture Fixture) Task[JsonElement] {
+        let reply = await fixture.SendAsync("replay.finish", "{}")
+        Assert.True(reply.TryGetProperty("result", out let report), reply.GetRawText())
+        return report
+    }
+
+    @Fact
+    public async func ReplayFinishCountsARepeatedReplyEachTimeButItsPositionOnce() Task {
+        using let directory = TestTempDirectory("replay-report")
+        let recording = WriteRecording(directory, ThreeReplies)
+        await using let fixture = Fixture(recording)
+        let session = await fixture.ConnectAsync()
+        using let other = fixture.OpenPeer()
+        let connected = await other.SendAsync("connect", "{}")
+        Assert.Contains(connected.GetProperty("result").GetProperty("features").EnumerateArray(), item -> item.ValueEquals("replay"))
+        let created = await fixture.SendAsync("session.create", "{\"sessionId\":\"again\",\"availableTools\":[]," +
+            "\"streaming\":true,\"model\":\"claude-sonnet-4.6\",\"provider\":{\"type\":\"anthropic\"," +
+            "\"baseUrl\":\"https://provider.invalid\",\"apiKey\":\"test-only\"}}")
+        Assert.True(created.TryGetProperty("result", out _), created.GetRawText())
+        await AskAsync(fixture, "fixture", "first")
+        await AskAsync(fixture, "again", "first")
+        let first = await FinishAsync(fixture)
+        Assert.Equal("replay", first.GetProperty("mode").GetString())
+        Assert.Equal(recording, first.GetProperty("file").GetString())
+        Assert.Equal(2, first.GetProperty("matched").GetInt64())
+        Assert.Equal(2, first.GetProperty("unused").GetInt64())
+        Assert.Equal(0, first.GetProperty("misses").GetArrayLength())
+        Assert.Equal(0, first.GetProperty("stale").GetArrayLength())
+        Assert.False(first.GetProperty("written").GetBoolean())
+        // Fields owned by later slices are always present; creating eligible provider turns refuses nothing.
+        Assert.Equal(0, first.GetProperty("captured").GetInt64())
+        Assert.Equal(0, first.GetProperty("scripted").GetInt64())
+        Assert.Equal(0, first.GetProperty("refused").GetInt64())
+        // A finished run fails every model call with S16-001, even one the recording would answer.
+        let route = session.Route!!
+        await AskAsync(fixture, "fixture", "second", matched: false)
+        let error = Assert.Single(route.Events.Read(nil, 100), item -> item.Type == "session.error").Snapshot().Data
+        Assert.Equal("replay", error.GetProperty("errorType").GetString())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_001), error.GetProperty("message").GetString())
+        Assert.Equal(first.GetRawText(), (await FinishAsync(fixture)).GetRawText())
+        Assert.Equal(2, fixture.Capture.Calls.Count)
+    }
+
+    @Fact
+    public async func ReplayFinishReportsEveryPositionUsedAndAMissAtTheRecordingEnd() Task {
+        using let directory = TestTempDirectory("replay-report")
+        await using let fixture = Fixture(WriteRecording(directory, ThreeReplies))
+        let _ = await fixture.ConnectAsync()
+        await AskAsync(fixture, "fixture", "first")
+        await AskAsync(fixture, "fixture", "second")
+        await AskAsync(fixture, "fixture", "third")
+        await AskAsync(fixture, "fixture", "fourth", matched: false)
+        let report = await FinishAsync(fixture)
+        Assert.Equal(3, report.GetProperty("matched").GetInt64())
+        Assert.Equal(0, report.GetProperty("unused").GetInt64())
+        let miss = Assert.Single(report.GetProperty("misses").EnumerateArray())
+        Assert.Equal("fixture", miss.GetProperty("sessionId").GetString())
+        Assert.Equal("anthropic", miss.GetProperty("wire").GetString())
+        Assert.Equal(JsonValueKind.Number, miss.GetProperty("messages").ValueKind)
+        Assert.Equal(9, miss.GetProperty("messages").GetInt64())
+        let closest = miss.GetProperty("closest")
+        Assert.Equal(0, closest.GetProperty("conversation").GetInt64())
+        Assert.Equal(8, closest.GetProperty("position").GetInt64())
+        Assert.Equal(JsonValueKind.Null, closest.GetProperty("expected").ValueKind)
+        Assert.Equal("fourth", closest.GetProperty("actual").GetProperty("content").GetString())
+    }
+
+    @Fact
+    public async func ReplayMissReportRedactsTheClosestRecordedAndLiveMessages() Task {
+        let canary = "galaxy-canary-7f3c9d"
+        using let directory = TestTempDirectory("replay-report")
+        await using let fixture = Fixture(WriteRecording(directory, "  - messages:\n" +
+            "      - {role: system, content: Stable system block}\n      - {role: system, content: Session system block}\n" +
+            "      - {role: user, content: 'recorded $canary'}\n      - {role: assistant, content: Reply one.}\n"))
+        let session = await fixture.ConnectAsync()
+        using let mask = session.Engine.Process.Redaction.Register(canary)
+        await AskAsync(fixture, "fixture", "live $canary", matched: false)
+        let report = await FinishAsync(fixture)
+        let miss = Assert.Single(report.GetProperty("misses").EnumerateArray())
+        Assert.Equal(3, miss.GetProperty("messages").GetInt64())
+        let closest = miss.GetProperty("closest")
+        Assert.Equal(2, closest.GetProperty("position").GetInt64())
+        Assert.Equal("recorded ******", closest.GetProperty("expected").GetProperty("content").GetString())
+        Assert.Equal("live ******", closest.GetProperty("actual").GetProperty("content").GetString())
+        Assert.DoesNotContain(canary, report.GetRawText(), StringComparison.Ordinal)
+        Assert.Equal(1, report.GetProperty("unused").GetInt64())
+    }
+
+    @Fact
+    public async func ReplayMissAgainstAnEmptyRecordingHasNoClosest() Task {
+        using let directory = TestTempDirectory("replay-report")
+        await using let fixture = Fixture(WriteRecording(directory, ""))
+        let _ = await fixture.ConnectAsync()
+        await AskAsync(fixture, "fixture", "first", matched: false)
+        let report = await FinishAsync(fixture)
+        let miss = Assert.Single(report.GetProperty("misses").EnumerateArray())
+        Assert.Equal(3, miss.GetProperty("messages").GetInt64())
+        Assert.False(miss.TryGetProperty("closest", out _))
+        Assert.Equal(0, report.GetProperty("matched").GetInt64())
+        Assert.Equal(0, report.GetProperty("unused").GetInt64())
+    }
+
+    @Fact
+    public async func ReplayFinishIsUnavailableWithoutReplay() Task {
+        await using let fixture = Fixture(nil)
+        let connected = await fixture.SendAsync("connect", "{}")
+        Assert.DoesNotContain(connected.GetProperty("result").GetProperty("features").EnumerateArray(),
+            item -> item.ValueEquals("replay"))
+        let reply = await fixture.SendAsync("replay.finish", "{}")
+        Assert.Equal(-32601, reply.GetProperty("error").GetProperty("code").GetInt32())
+    }
+
     private sealed class ReplayCapture(beforeReply Action[int32]?, transformReply Func[int32, ModelReplayReply?, ModelReplayReply?]?) : IModelReplayFactory {
         public prop FeatureId string -> "replay"
         internal let Requests RequestGoldenHarness = RequestGoldenHarness()

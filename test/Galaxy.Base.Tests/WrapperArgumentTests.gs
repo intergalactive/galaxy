@@ -418,11 +418,32 @@ public class WrapperArgumentTests {
         Assert.Equal(valid, LaunchDirectory.WindowsOwnedAndPrivate(descriptor, user.User))
     }
 
-    @OsFact(TestOs.Windows, "Checks a directory whose empty DACL does not grant attribute access.")
-    public func WindowsLaunchSecurityAcceptsAnEmptyDirectoryDacl() {
+    @OsTheory(TestOs.Windows, "Checks entries whose empty DACL does not grant attribute access.")
+    @InlineData(true)
+    @InlineData(false)
+    public func WindowsLaunchSecurityChecksEntryWithEmptyDacl(directory bool) {
         if !OperatingSystem.IsWindows() { return }
         using let temp = TestTempDirectory("wrapper-directory")
         let data = PrivateDataDirectory(temp)
+        if !directory {
+            using let user = WindowsIdentity.GetCurrent()
+            let path = Path.Combine(data, "file")
+            File.WriteAllText(path, "")
+            let file = FileInfo(path)
+            let original = FileSystemAclExtensions.GetAccessControl(file, AccessControlSections.Access)
+            let empty = FileSecurity()
+            empty.SetSecurityDescriptorSddlForm("D:P", AccessControlSections.Access)
+            empty.SetOwner(user.User!!)
+            FileSystemAclExtensions.SetAccessControl(file, empty)
+            try {
+                let escaped = path.Replace("\\", "\\\\")
+                AssertError("S01-036", []string{"--data-dir", path},
+                    "data directory '$escaped' does not exist or is not a directory")
+            } finally {
+                FileSystemAclExtensions.SetAccessControl(file, original)
+            }
+            return
+        }
         let dir = DirectoryInfo(data)
         let original = FileSystemAclExtensions.GetAccessControl(dir, AccessControlSections.Access)
         let empty = DirectorySecurity()

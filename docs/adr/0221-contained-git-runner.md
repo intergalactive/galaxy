@@ -26,8 +26,10 @@ directories and workspace members.
 - The runner reads registered environment knobs at launch. Explicit caller
   additions can set `GIT_DIR`, temporary index or store variables, but
   cannot replace prompt settings or supersede the final hardening entries
-  with `GIT_CONFIG_PARAMETERS`. Every call points `core.hooksPath` at an
-  empty directory; `commit` also uses `--no-verify`. Where Git is old or its
+  with `GIT_CONFIG_PARAMETERS`. Git gets EOF on stdin and no-op editors.
+  Every call points `core.hooksPath` at an empty directory; `commit`
+  uses `--no-verify` and `--no-gpg-sign` so runtime commits do not start a
+  signing agent. Where Git is old or its
   version is still unknown, the runner uses empty `core.fsmonitor` (disabled
   on old and current Git); it also passes hardening as `-c` options when
   `GIT_CONFIG_COUNT` might not be supported.

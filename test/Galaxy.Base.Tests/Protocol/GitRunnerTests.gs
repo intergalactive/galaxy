@@ -33,12 +33,18 @@ public class GitRunnerTests {
             if !OperatingSystem.IsWindows() {
                 File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
             }
-            // Prove the hook is runnable on this platform before checking the hardened invocation.
-            let control = await local.SpawnAsync(ExecutionSpawn(
-                []string{git, "-c", "core.hooksPath=.git/hooks", "commit", "--allow-empty", "-m", "control"},
-                temp.Path, env), token)
-            try { Assert.Equal(0, await control.WaitForExitAsync(token)) }
-            finally { await control.DisposeAsync() }
+            // Prove the hook is runnable without an unhardened commit or an open stdin pipe.
+            let control = ChildProcessOptions(git){WorkingDirectory: temp.Path, Timeout: TestWatchdog.Timeout}
+            control.Arguments.AddRange([]string{"--no-pager", "-c", "core.hooksPath=.git/hooks", "hook", "run", "pre-commit"})
+            for entry in env { control.EnvironmentVariables[entry.Key] = entry.Value }
+            control.EnvironmentVariables["GIT_DIR"] = temp.ChildPath(".git")
+            control.EnvironmentVariables["GIT_WORK_TREE"] = temp.Path
+            for name in []string{"GIT_COMMON_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"} {
+                control.EnvironmentVariables[name] = nil
+            }
+            let result = await ChildProcessRunner.RunAsync(control).WaitAsync(token)
+            Assert.False(result.TimedOut, result.StderrUtf8)
+            Assert.True(result.ExitCode == 0, "Control hook exited ${result.ExitCode}: ${result.StderrUtf8}")
             let marker = temp.ChildPath("hook-marker")
             Assert.Equal("ran", File.ReadAllText(marker))
             File.Delete(marker)
@@ -53,7 +59,11 @@ public class GitRunnerTests {
             let staged = await runner.RunAsync(temp.Path, "diff", token, []string{"--cached", "--name-only", "-z"}, environment: env)
             staged.EnsureSuccess()
             Assert.Equal([]string{"app/[id]/p", "file with spaces"}, staged.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
-            (await runner.RunAsync(temp.Path, "commit", token, []string{"-m", "without hooks"}, environment: env)).EnsureSuccess()
+            let signing = env.Concat([]KeyValuePair[string, string]{
+                Pair("GIT_CONFIG_COUNT", "2"), Pair("GIT_CONFIG_KEY_0", "commit.gpgsign"),
+                Pair("GIT_CONFIG_VALUE_0", "true"), Pair("GIT_CONFIG_KEY_1", "gpg.program"),
+                Pair("GIT_CONFIG_VALUE_1", temp.ChildPath("missing-signer"))})
+            (await runner.RunAsync(temp.Path, "commit", token, []string{"-m", "without hooks"}, environment: signing)).EnsureSuccess()
             Assert.False(File.Exists(marker))
         } finally { await router.CloseAsync().WaitAsync(TestWatchdog.Timeout) }
     }
@@ -152,7 +162,8 @@ public class GitRunnerTests {
                 []GitOperand{GitOperand(GitOperandKind.Path, "hello world")}, []KeyValuePair[string, string]{
                 Pair("GIT_DIR", "/overridden"), Pair("GIT_CONFIG_COUNT", "1"), Pair("GIT_CONFIG_KEY_0", "user.name"),
                 Pair("GIT_CONFIG_VALUE_0", "Test"), Pair("GIT_ASKPASS", "must-not-run"), Pair("GIT_INDEX_FILE", "/index"),
-                Pair("GIT_LITERAL_PATHSPECS", "0")})
+                Pair("GIT_LITERAL_PATHSPECS", "0"), Pair("GIT_EDITOR", "must-not-run"),
+                Pair("GIT_SEQUENCE_EDITOR", "must-not-run")})
         } finally {
             Environment.SetEnvironmentVariable("GIT_DIR", previous)
             await router.CloseAsync()
@@ -164,7 +175,7 @@ public class GitRunnerTests {
         let second = target.Requests[2]
         Assert.Equal("/workspace/member-b", second.Cwd)
         Assert.Equal([]string{"/tools/git", "--no-pager", "-c", "core.hooksPath=/private/empty", "commit", "-m",
-            "literal ; message", "--no-verify", "--", "hello world"}, second.Argv.ToArray())
+            "literal ; message", "--no-verify", "--no-gpg-sign", "--", "hello world"}, second.Argv.ToArray())
         let expected = Dictionary[string, string]{
             ["PATH"] = "/second/bin", ["GIT_DIR"] = "/overridden", ["GIT_INDEX_FILE"] = "/index",
             ["GIT_CONFIG_COUNT"] = "4", ["GIT_CONFIG_KEY_0"] = "user.name", ["GIT_CONFIG_VALUE_0"] = "Test",
@@ -172,7 +183,7 @@ public class GitRunnerTests {
             ["GIT_CONFIG_KEY_2"] = "credential.interactive", ["GIT_CONFIG_VALUE_2"] = "never",
             ["GIT_CONFIG_KEY_3"] = "core.fsmonitor", ["GIT_CONFIG_VALUE_3"] = "false",
             ["GIT_LITERAL_PATHSPECS"] = "1", ["GIT_OPTIONAL_LOCKS"] = "0", ["GIT_TERMINAL_PROMPT"] = "0", ["GCM_INTERACTIVE"] = "Never",
-            ["GIT_ASKPASS"] = "", ["SSH_ASKPASS"] = ""}
+            ["GIT_ASKPASS"] = "", ["SSH_ASKPASS"] = "", ["GIT_EDITOR"] = ":", ["GIT_SEQUENCE_EDITOR"] = ":"}
         Assert.Equal(expected.OrderBy(pair -> pair.Key), second.Environment.OrderBy(pair -> pair.Key))
         Assert.All(target.Descriptors, descriptor -> Assert.Equal("container", descriptor.Kind))
     }

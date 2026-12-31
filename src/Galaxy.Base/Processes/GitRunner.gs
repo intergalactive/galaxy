@@ -71,7 +71,10 @@ internal sealed class GitRunner(executable string, emptyHooksDirectory string, k
                 args.Add(arg)
             }
         }
-        if command == "commit" { args.Add("--no-verify") }
+        if command == "commit" {
+            args.Add("--no-verify")
+            args.Add("--no-gpg-sign")
+        }
         if operands != nil {
             var separated = false
             for operand in operands {
@@ -286,6 +289,9 @@ internal sealed class GitRunner(executable string, emptyHooksDirectory string, k
             Set(env, "GIT_LITERAL_PATHSPECS", "1")
             Set(env, "GIT_OPTIONAL_LOCKS", "0")
             Set(env, "GIT_TERMINAL_PROMPT", "0")
+            // Git treats ":" as a no-op editor without starting another process.
+            Set(env, "GIT_EDITOR", ":")
+            Set(env, "GIT_SEQUENCE_EDITOR", ":")
             Set(env, "GCM_INTERACTIVE", "Never")
             Set(env, "GIT_ASKPASS", "")
             Set(env, "SSH_ASKPASS", "")

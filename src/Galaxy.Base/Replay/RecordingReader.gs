@@ -20,7 +20,10 @@ internal shared class RecordingReader {
     internal func Read(path string) RecordingIndex? {
         try {
             var source = path
-            if !OperatingSystem.IsWindows() {
+            if OperatingSystem.IsWindows() {
+                let (resolved, _) = AtomicFileWriter.ResolveWindowsTarget(path)
+                source = resolved
+            } else {
                 guard let resolved = AtomicFileWriter.ResolveUnixReadTarget(path) else { return nil }
                 source = resolved
             }

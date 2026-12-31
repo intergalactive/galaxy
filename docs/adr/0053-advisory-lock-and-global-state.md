@@ -96,11 +96,27 @@ replace the target without changing the token. On publication, the cache
 records the identity of the staged file that became the destination rather
 than reopening the path after commit.
 
+## Update — Windows fresh reads (2026-12-31)
+
+Windows first opens the resolved file with `FILE_FLAG_OPEN_REPARSE_POINT`
+and checks its attributes and tag before reading any bytes. It rejects
+directories and name-surrogate reparse points (such as symbolic links and
+junctions). Commit-time baseline checks report a name surrogate as a changed
+destination. For ordinary files, identity and bytes come from the one
+handle, so an atomic replacement after the open does not invalidate the read.
+For other reparse tags, Windows reopens the file without that flag to let
+the owning filter handle the read. It reads from the second handle only
+if its volume and file ID match the first; a mismatch or disappearance is
+reported as a changed destination. An initially missing file returns no
+baseline.
+Callers such as the replay reader still resolve intentional symlinks before
+opening the resolved file. This hardens the read within the existing
+[ADR-0032 threat model](0032-shared-atomic-file-writer.md#threat-model);
+hostile same-user namespace changes remain out of scope.
+
 ## Open items
 
-- Windows 8.3 aliases and
-  binding Windows fresh reads to the inspected entry without following a
-  substituted reparse point are tracked in [#148](https://github.com/intergalactive/galaxy/issues/148).
+- Windows 8.3 aliases are tracked in [#148](https://github.com/intergalactive/galaxy/issues/148).
 - Socket ownership and temporary-directory fallback belong with the listener.
 
 ## Alternatives considered

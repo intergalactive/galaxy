@@ -228,6 +228,20 @@ public class PersistenceTests {
         Assert.Equal(newer, File.ReadAllText(path))
     }
 
+    @WindowsAtomicFact
+    public func WindowsCaptureRejectsAnUnresolvedSymlink() {
+        using let dir = TestTempDirectory()
+        let target = dir.ChildPath("settings.json")
+        let link = dir.ChildPath("link.json")
+        File.WriteAllText(target, "{}")
+        WindowsAtomicTestPaths.CreateSymlinkOrSkip(link, "settings.json")
+        let rejected = Assert.ThrowsAny[IOException](() -> AtomicFileRead.Capture(link))
+        Assert.Equal("Cannot read through a name-surrogate reparse point: '$link'.", rejected.Message)
+        let expectation = AtomicFileExpectation(link, AtomicFileRead.Capture(target))
+        let changed = Assert.Throws[IOException](() -> expectation.CheckBaseline(link))
+        Assert.Equal(AtomicFileWriter.DestinationChanged(link).Message, changed.Message)
+    }
+
     @OsFact(TestOs.Windows, "Windows enforces read sharing modes.")
     public async func SharingViolationRetriesOnInjectedClock() Task {
         using let dir = TestTempDirectory()

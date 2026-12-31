@@ -759,6 +759,57 @@ internal shared class WindowsAtomicFile {
         }
     }
 
+    internal func CaptureBaseline(path string, maxBytes int32?) AtomicFileBaseline? {
+        using let handle = OpenReadFile(path, noFollow: true)
+        if handle == nil { return nil }
+        let needsFilterOpen = RequiresFilterOpen(handle, path)
+        let identity = Identity(handle, path)
+        using let reopened = if needsFilterOpen { OpenReadFile(path, noFollow: false) } else { nil }
+        if needsFilterOpen && (reopened == nil || Identity(reopened, path) != identity) {
+            throw AtomicFileWriter.DestinationChanged(path)
+        }
+        using let stream = FileStream(reopened ?? handle, FileAccess.Read)
+        return AtomicFileBaseline(AtomicFileRead.ReadBytes(stream, maxBytes), identity)
+    }
+
+    private func OpenReadFile(path string, noFollow bool) SafeFileHandle? {
+        let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
+        try {
+            // GENERIC_READ, share read/write/delete, and anonymous SECURITY_SQOS_PRESENT.
+            let flags = (if noFollow { OpenReparsePoint } else { 0u }) | 0x00100000u
+            let handle = CreateFile(name, 0x80000000u, 7, IntPtr.Zero, 3, flags, IntPtr.Zero)
+            if !handle.IsInvalid { return handle }
+            let error = Marshal.GetLastPInvokeError()
+            handle.Dispose()
+            if error == 2 || error == 3 { return nil }
+            let failure = Win32Failure("Cannot open the file for reading", path, error)
+            if error == 5 { throw UnauthorizedAccessException(failure.Message, failure) }
+            throw failure
+        } finally {
+            Marshal.FreeHGlobal(name)
+        }
+    }
+
+    private func RequiresFilterOpen(handle SafeFileHandle, path string) bool {
+        let buffer = Marshal.AllocHGlobal(8)
+        try {
+            if GetFileInfo(handle, 9, buffer, 8) == 0 { // FileAttributeTagInfo
+                throw Win32Failure("Cannot inspect the file for reading", path, Marshal.GetLastPInvokeError())
+            }
+            let attributes = FileAttributes(Marshal.ReadInt32(buffer))
+            if (attributes & FileAttributes.Directory) != FileAttributes.None {
+                throw IOException("Cannot read a directory as a file: '$path'.")
+            }
+            if (attributes & FileAttributes.ReparsePoint) == FileAttributes.None { return false }
+            if (Marshal.ReadInt32(buffer, 4) & 0x20000000) != 0 { // IsReparseTagNameSurrogate
+                throw FileReadNameSurrogateException(path)
+            }
+            return true
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+    }
+
     private func OpenFile(path string, readDacl bool) SafeFileHandle? {
         let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {

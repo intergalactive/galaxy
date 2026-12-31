@@ -5,11 +5,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from xml.etree import ElementTree as ET
 
-from checkpoint_p02 import A0_CASES, CASES, P03A_CASES, RIDS, SESSION_LIFECYCLE_SCENARIOS, TRX, WIRE_SCENARIOS, collect, verify_wire
+from checkpoint_p02 import A0_CASES, CASES, P03A_CASES, P03_SDK_TOOL_CASES, RIDS, SESSION_LIFECYCLE_SCENARIOS, TRX, WIRE_SCENARIOS, collect, verify_wire
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECKPOINT_FACTS = (*A0_CASES.items(), *P03A_CASES.items())
+CHECKPOINT_FACTS = (*A0_CASES.items(), *P03A_CASES.items(), *P03_SDK_TOOL_CASES.items())
 
 
 class CheckpointGateTests(unittest.TestCase):
@@ -63,7 +63,7 @@ class CheckpointGateTests(unittest.TestCase):
         self.assertEqual(1, result.returncode, result.stdout)
         self.assertIn(f"{self.rid}: missing p03-session-lifecycle wire scenarios: sessions-003", result.stderr)
 
-    def test_requires_each_a0_and_p03a_fact_on_the_selected_rid(self):
+    def test_requires_each_a0_p03a_and_sdk_tool_fact_on_the_selected_rid(self):
         original = self.checkpoint.read_bytes()
         for project, cases in CHECKPOINT_FACTS:
             for cls, method in sorted(cases):
@@ -76,7 +76,7 @@ class CheckpointGateTests(unittest.TestCase):
                     self.assertEqual(1, result.returncode, result.stdout)
                     self.assertIn(f"{self.rid}: incomplete or failing checkpoint-p02 evidence", result.stderr)
 
-    def test_collector_requires_one_pass_per_a0_and_p03a_fact(self):
+    def test_collector_requires_one_pass_per_a0_p03a_and_sdk_tool_fact(self):
         namespace = f"{{{TRX['t']}}}"
         scenarios = ("undiscovered", "missing result", "NotExecuted", "Failed", "duplicate")
         for project, cases in CHECKPOINT_FACTS:

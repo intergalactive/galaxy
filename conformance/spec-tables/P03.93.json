@@ -1,0 +1,19 @@
+{
+  "testCoverage": {
+    "16a-U032": [
+      "xunit:Galaxy.Base.Tests.Protocol.SendRpcTests.SdkToolTurnMatchesBothRequestGoldensOffline",
+      "xunit:Galaxy.Conformance.Tests.RuntimeTierIntegrationTests.SdkToolFailsTheScenarioWhenTheToolResultChanges",
+      "xunit:Galaxy.Conformance.Tests.RuntimeTierIntegrationTests.SdkToolRunsThroughTheDotnetDriverAndRealRuntime",
+      "xunit:Galaxy.Sdk.Tests.SdkSendAndWaitTests.AbortedRunThrowsTheExactAbortText",
+      "xunit:Galaxy.Sdk.Tests.SdkSendAndWaitTests.InvalidStructuredOutputThrowsTheExactTextWithTheRawContent",
+      "xunit:Galaxy.Sdk.Tests.SdkSendAndWaitTests.MethodNotFoundFallsBackToPathBWithinTheRemainingTimeout",
+      "xunit:Galaxy.Sdk.Tests.SdkSendAndWaitTests.PathAErrorIsSurfacedAfterItsCompletionEventIsDispatched",
+      "xunit:Galaxy.Sdk.Tests.SdkSendAndWaitTests.PathAReturnsOnlyAfterSubscribersSawTheCompletionEvent",
+      "xunit:Galaxy.Sdk.Tests.SdkSendAndWaitTests.PathBAutopilotErrorThrowsTheExactText",
+      "xunit:Galaxy.Sdk.Tests.SdkSendAndWaitTests.PeerWithoutTheFeatureUsesPathBWithoutACompletionFrame",
+      "xunit:Galaxy.Sdk.Tests.SdkSendAndWaitTests.SubagentAssistantMessageNeverCompletesTheWait",
+      "xunit:Galaxy.Sdk.Tests.SdkSendAndWaitTests.TimeoutThrowsTheExactTextAndNeverAborts",
+      "xunit:Galaxy.Sdk.Tests.SdkSendAndWaitTests.TypedSchemaConflictsAreRejectedBeforeSending"
+    ]
+  }
+}

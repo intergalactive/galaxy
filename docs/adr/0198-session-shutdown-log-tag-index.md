@@ -38,20 +38,21 @@ leave with their enclosing reminder and are not direct removals.
   `session.info` with `infoType`, `url` and `tip`. `warning` emits
   `session.warning` with `warningType` and `url`. `error` emits
   `session.error` with `errorType` and `url`. Any other level fails with
-  `-32602`. `ephemeral: true` emits through the ephemeral lane.
+  `-32602`. For every level and category, `ephemeral: true` uses the ephemeral
+  lane; omitted or false is durable. This choice is local to `session.log`.
+  Terminal run errors retain their existing durability.
 - Both methods are marked `experimental` in `api.schema.json`. Spec 02 §5.6
   says that a surface missing from its stable-core table is experimental. A
   connection must therefore opt in with `connect {experimental: true}`.
+  The direct in-process door retains its normal exemption.
 
 ### One catalog of model-visible tags
 
-`Galaxy.Runtime.Core.Prompts.ModelVisibleTags` holds every tag name and
-tier-1 marker that runtime code emits. It also has the helpers `Open`,
-`Close`, `Start`, `Wrap`, `Block` and `Omitted`. Every prompt, attachment,
-tool-result, user-message and system-prompt emitter builds its tags from this
-catalog. The refactor keeps the output byte-identical: the existing request
-goldens and projection tests pass unchanged. The catalog also lists
-`ReplayDirect`, the seven direct removal markers.
+`Galaxy.Runtime.Core.Prompts.ModelVisibleTags` holds runtime assembly's tag
+names and tier-1 markers. Its helpers are `Open`, `Close`, `Start`, `Wrap`,
+`Block` and `Omitted`. Runtime assembly uses these definitions; fixed prompt
+templates can also contain markup if the index declares it. The catalog
+lists `ReplayDirect`, the seven direct removal markers.
 
 ### The tag-index lint
 
@@ -59,12 +60,15 @@ goldens and projection tests pass unchanged. The catalog also lists
 check five things:
 
 1. **Declared.** Every catalog tag and marker has a row in the verbatim copy
-   of the 18 §12 tables (`TagIndex/tag-index.md`) or in the interim
-   supplement (`TagIndex/index-supplement.md`). An index row with no runtime
-   emitter is allowed.
-2. **No bypass.** A small G# lexer reads the string literals in
-   `src/Galaxy.Runtime.Core/{Agent,Prompts,PromptPreparation,Events}`, except
-   the catalog itself. The lexer understands escapes, `$name` and `${…}`
+   of both 18 §12 tables (`TagIndex/tag-index.md`), including the trailer
+   keys. An index row with no runtime emitter is allowed. The index includes
+   self-closing `<model>`, `<code_change_instructions>` and the literal
+   `<unknown>` command marker; no interim supplement remains.
+2. **No bypass.** A small G# lexer reads string literals at model-visible
+   assembly sites across `Galaxy.Runtime.Core`, `Galaxy.Runtime.Tools`,
+   `Galaxy.Runtime`, and the shared offered-tool text. It leaves out replay
+   recognition, transport diagnostics, host logs and generated output.
+   The lexer understands escapes, `$name` and `${…}`
    interpolation, comments and character literals. A literal that contains
    `<tag` or `</tag` followed by whitespace, `>`, `/`, an interpolation or
    the end of the literal is a violation. So is `<` or `</` directly before
@@ -79,6 +83,17 @@ check five things:
    holds nothing but catalog tag consts and `""`. An identifier that is
    also a parameter name fails. Two emitters that forwarded a tag parameter
    now pass the const at the call site.
+
+   `Galaxy.Base.Strings.PromptStrings` declarations and rendered values
+   are checked against the index, as are active `InterfaceStrings` templates
+   selected by spec 19's replay-compared and other model-visible classifications
+   (`TagIndex/model-visible-interface-strings.txt`), after removing declared
+   substitution slots. Aliases are checked as rendered, including line
+   aliases. The lint skips the exact session-log-only variant of S08-012 and
+   exact bracketed prose, such as the shell-busy and shell-context notices.
+   Pending [#804](https://github.com/intergalactive/galaxy/issues/804), it
+   exempts only `<note>` in S08-064 and `<error>` in S08-065, including their
+   closing tags. The prescribed `web_fetch` output is unchanged.
 3. **Replay agreement.** Three sets must be equal, compared in both
    directions: the catalog's `ReplayDirect`; the index rows whose Section is
    marked `(replay)` or `(replay: stripped)`; and the 19 §2 user-message
@@ -101,10 +116,9 @@ outside `Tags ∪ Markers`, a list entry without a const, a row marked both
 direct and nested, `<code_context>` or `<context_window>` marked direct, and
 a catalog without `<github_status>`. Each must fail.
 
-The index copy omits one Markers row: the commit-trailer keys of
-`<git_commit_trailer>` (18 §10.1), which have no runtime emitter yet. When
-18 §12 changes, update the copies in the same PR. Every later slice that adds
-a model-visible tag adds its catalog entry and index row.
+When 18 §12 or spec 19 visibility classifications change, update their
+test-data copies in the same PR. Every later slice that adds a model-visible
+tag adds its catalog entry and index row.
 
 ### Canonical golden and scenario
 
@@ -120,15 +134,13 @@ The Base test counts connections: it asserts zero outbound dials and zero
 DNS lookups. The runtime tier does not count them. It runs the spawned
 runtime under `--offline` with replay, so a request that misses the
 recording surfaces as a replay `session.error` and fails the event golden
-instead of reaching a provider. The runner has no hook to inject a counting
-proxy or environment into the spawned runtime, and adding one would change
-the runner contract, so a counted runtime-tier assertion is left to a later
-slice. The scenario reuses the a0 recording. A changed request misses
-replay, as ADR-0190 shows.
+instead of reaching a provider. The owner confirmed no runtime-tier counting
+proxy or new knob is required. The scenario reuses the a0 recording. A
+changed request misses replay, as ADR-0190 shows.
 
-The manifest has no sections for spec 02 or 03, so `replay-002` declares the
-replay sections 16 §12.5.2 and 16 §12.6 and the close requirement 04a-U021.
-The lint facts cover 18-U087 through the P03.78 fragments.
+`replay-002` is mapped to 02-U035 (02 §8.1), 03-U041 (03 §6.3),
+04a-U021, 16 §12.5.2 and 16 §12.6. The P03.78 fragment also associates it
+with 18-U087, whose direct lint evidence remains the Architecture tests.
 
 ## CI
 
@@ -137,7 +149,7 @@ replaces that job with the `p03-a0` pattern (ADR-0190), to stay within the CI
 budget that issue #433 set. A separate job would start extra runners on all
 three operating systems and rebuild the solution that the product legs
 already build and test. The facts below give the same evidence on the same
-platforms with no new runners. The deviation awaits owner ratification.
+platforms with no new runners. The owner ratified this arrangement in #750.
 
 `p03-a` is a set of ordinary xUnit facts with `Scenario=p03-a` traits:
 
@@ -159,31 +171,23 @@ invocations; the CI cost is only the new facts' runtime. PR RID selection is
 unchanged ([ADR-0183](0183-default-pr-rids-for-managed-work.md)): main,
 nightly and manual runs supply macOS coverage when a PR does not select it.
 
-## Interim choices
+## Owner resolution (2026-12-30)
 
-These answer questions the spec leaves open. Revisit them when the spec
-settles.
+[The owner decision](https://github.com/intergalactive/galaxy/issues/750)
+resolves the interim choices:
 
-- **Null result schema.** SchemaGen rejects a bare `null` result (SG028).
-  Naming the definition `SessionShutdownResult` collides with a generated
-  type (SG024). The `session.shutdown` result is therefore
-  `anyOf [SessionShutdownReserved, null]`, and the runtime always returns
-  `null`.
+- **Null result schema.** SchemaGen and the SDK support a plain `null`
+  result; the runtime returns JSON `null`. No reserved type is necessary.
 - **`detachSessionEndHooks`.** The field is accepted and ignored until
   `sessionEnd` hooks exist (P07).
 - **Close reason.** `session.shutdown` reuses the server-shutdown close
   reason. It closes the session even when other connections own it.
 - **`session.log` type default.** With `type` absent, the event carries
   `"notification"` as its `infoType`, `warningType` or `errorType`.
-- **Ephemeral errors.** An ephemeral `session.error` stays durable unless its
-  `errorType` is `log`. The existing emission rule forces this.
-- **Index gaps.** The runtime emits three entries that 18 §12 does not list:
-  - `<model>`, inside `<model_information>` (07 §4.4.1);
-  - `<code_change_instructions>`, a system prompt section (07 §4.4.1);
-  - the `<unknown>` command value, in `<user_shell_command_output>` (18 §4.12).
-
-  They live in `TagIndex/index-supplement.md` until the index lists them.
-  None of them may be marked for replay.
+- **Idle timeout.** The idle sweep closes through the normal lifecycle with
+  internal `TimedOut`, emitting one `session.shutdown` with
+  `shutdownType: "routine"` and no `errorReason`. Resource-release failures
+  still reach sweep diagnostics rather than changing the public reason.
 
 ## Alternatives Considered
 
@@ -191,10 +195,8 @@ settles.
   solution on three extra runners for facts that the product legs already
   run, against the CI budget of issue #433.
 - **Scanning every string in the solution for tag literals.** Rejected. The
-  scan would match diagnostics, file patterns and the interface string
-  catalog, whose prompt texts are owned verbatim by spec 19. The lint covers
-  the Runtime.Core folders that assemble model-visible text. Generic label
-  markers such as `Command:` are checked only from catalog to index, not by
+  scan would match unrelated diagnostics and file patterns. Generic label
+  markers such as `Command:` are checked from catalog to index, not by
   scanning code.
 - **Treating nested reminder blocks as direct removals.** Rejected by the
   owner decision. It would remove standalone `<code_context>` and

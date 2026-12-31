@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Protocol
+import Galaxy.Base.Replay
 import Galaxy.Contracts
 import System
 import System.Collections.Generic
@@ -62,7 +63,7 @@ internal shared class ModelVisibleJson {
             let reasoning = request && (path.Count == 0 ||
                 (path.Count == 1 && depth == 3 && path[0].Item2 is ("messages" or "input")))
             let runtimeMessage = request && path.Count == 1 && depth == 3 && path[0].Item2 is ("messages" or "input") &&
-                name is ("apiCallId" or "outputTokens" or "truncatorLatestUserPrompt" or "synthetic")
+                RuntimeMessageFields.Contains(name)
             if !runtimeMessage && !IsPrivate(name, reasoning) {
                 if request || nativeToolInputs { path.Add((depth, name)) }
                 continue

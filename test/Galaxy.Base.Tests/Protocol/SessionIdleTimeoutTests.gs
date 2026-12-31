@@ -47,6 +47,26 @@ public class SessionIdleTimeoutTests {
         Assert.Equal[string]([]string{"idle:TimedOut", "busy:TimedOut"}, closes)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func IdleTimeoutEmitsOneRoutineShutdownEvenIfResourceReleaseFails(releaseFails bool) Task {
+        let clock = ManualTimeProvider()
+        await using let engine = Open(timeout, clock)
+        await using let owner = Served(engine)
+        let idle = await Settled(engine, owner.Connection, "idle", ConcurrentQueue[string](), () -> {
+            if releaseFails { throw InvalidOperationException("Resource release failed.") }
+        })
+        let events = idle.Route!!.Events
+        clock.Advance(timeout)
+        await engine.IdleSweep!!.LastSweep.WaitAsync(watchdog)
+        Assert.Null(engine.FindSession("idle"))
+        let shutdown = Assert.Single(events.Read(nil, 100), record -> record.Type == "session.shutdown")
+        let data = shutdown.Snapshot().Data
+        Assert.Equal("routine", data.GetProperty("shutdownType").GetString())
+        Assert.False(data.TryGetProperty("errorReason", out _))
+    }
+
     @Fact
     public async func StaleSweepNeverClosesASameIdReplacement() Task {
         let clock = ManualTimeProvider()

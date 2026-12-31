@@ -98,7 +98,8 @@ exact exceptions, such as the `Autopilot` seam name in Core only.
 - Public names start with an ASCII letter and use only ASCII letters, digits,
   spaces, `_`, `-` and `.`. Active spellings follow the same grammar except
   the exact `<m:ss>` token (`minutesSeconds`) and the exact
-  `<names joined by ", ">` token in `S08-001` (`joined names`). Other
+  `<names joined by ", ">` token in `S08-001` (`joined names`) and
+  `<file|directory>` in `S08-042` (`pathKind`). Other
   nonconforming source descriptors in pending rows retain their reviewed
   intent and require a supported spelling before promotion.
 - S01-011 binds the catalog's repeated `<true|false>` spelling to independent

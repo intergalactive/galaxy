@@ -538,6 +538,16 @@ public class SendRpcTests {
         let failed = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"Broken.\",\"level\":\"error\"}")
         let errorId = failed.GetProperty("result").GetProperty("eventId").GetString()
         Assert.Equal("session.error", Assert.Single(core.Read(nil, 100), record -> record.Id == errorId).Type)
+        let transient = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"Broken briefly.\"," +
+            "\"level\":\"error\",\"ephemeral\":true}")
+        let transientId = transient.GetProperty("result").GetProperty("eventId").GetString()
+        Assert.DoesNotContain(core.Read(nil, 100), record -> record.Id == transientId)
+        let transientError = Assert.Single(core.TailEphemeral(), record -> record.Id == transientId)
+        Assert.Equal("notification", transientError.Snapshot().Data.GetProperty("errorType").GetString())
+        let durable = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"Blocked.\"," +
+            "\"level\":\"warning\",\"type\":\"policy_blocked\",\"ephemeral\":false}")
+        let durableId = durable.GetProperty("result").GetProperty("eventId").GetString()
+        Assert.Equal("session.warning", Assert.Single(core.Read(nil, 100), record -> record.Id == durableId).Type)
         let invalid = await fixture.SendAsync("session.log", "{\"sessionId\":\"fixture\",\"message\":\"x\",\"level\":\"debug\"}")
         Assert.Equal(-32602, invalid.GetProperty("error").GetProperty("code").GetInt32())
     }
@@ -628,6 +638,51 @@ public class SendRpcTests {
         Assert.Equal(result.GetProperty("messageId").GetString(), assistant.Data.GetProperty("originatingMessageId").GetString())
         let idle = await ReadEventAsync(feed.Reader, "session.idle")
         Assert.Equal(idle.Id, result.GetProperty("completionEventId").GetString())
+    }
+
+    @Fact
+    @Trait("Scenario", "p03-sdk-tool")
+    public async func SdkToolTurnMatchesBothRequestGoldensOffline() Task {
+        let window = JsonElement.Parse(File.ReadAllBytes(Path.Combine(RepoPaths.FindRepoRoot(),
+            "conformance", "scenarios", "replay", "replay-003.json"))).GetProperty("eventGolden")
+        let golden = Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "goldens", window.GetProperty("file").GetString()!!)
+        let requestOnWire = TaskCompletionSource[JsonElement](TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let fixture = Fixture(Path.Combine(AppContext.BaseDirectory, "external-tool-anthropic.galaxy-replay.yaml"),
+            captureThrough: window.GetProperty("through").GetString()!!, observeNotification: notification -> {
+                let event = notification.GetProperty("event")
+                if event.GetProperty("type").ValueEquals("external_tool.requested") {
+                    let _ = requestOnWire.TrySetResult(notification)
+                }
+            })
+        let tools = ",\"tools\":[{\"name\":\"lookup_weather\",\"description\":\"Look up the weather for a city\"," +
+            "\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}}]"
+        let session = await fixture.ConnectAsync(options: tools, availableTools: "[\"custom:*\"]")
+        let core = session.Route!!.Events
+        var reply = JsonElement()
+        await fixture.Capture.Requests.RunAsync(Path.Combine(directory, "external-tool.requests.golden.json"), async () -> {
+            let pending = fixture.SendAsync("session.sendAndWait",
+                "{\"sessionId\":\"fixture\",\"prompt\":\"What is the weather in Paris?\"}")
+            let requested = await requestOnWire.Task.WaitAsync(TestWatchdog.Timeout)
+            Assert.Equal("fixture", requested.GetProperty("sessionId").GetString())
+            let data = requested.GetProperty("event").GetProperty("data")
+            Assert.Equal("lookup_weather", data.GetProperty("toolName").GetString())
+            Assert.Equal("Paris", data.GetProperty("arguments").GetProperty("city").GetString())
+            let answered = await fixture.SendAsync(ExternalToolPendingRequest.Kind.AnswerMethod,
+                "{\"sessionId\":\"fixture\",\"requestId\":\"${data.GetProperty("requestId").GetString()}\"," +
+                "\"result\":\"Sunny and 21 degrees.\"}")
+            Assert.True(answered.GetProperty("result").GetProperty("success").GetBoolean(), answered.GetRawText())
+            reply = await pending
+        })
+        let result = reply.GetProperty("result")
+        Assert.False(result.GetProperty("aborted").GetBoolean())
+        Assert.Equal("It is sunny and 21 degrees in Paris.",
+            result.GetProperty("response").GetProperty("data").GetProperty("content").GetString())
+        Assert.Single(core.Read(nil, 100), record -> record.Type == "external_tool.requested")
+        let actual = await fixture.CaptureWindowAsync()
+        if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(golden, actual, runtime: true) }
+        EventOrderGolden.MatchesFile(golden, actual, runtime: true)
+        Assert.Equal(0, fixture.Outbound)
+        Assert.Equal(0, fixture.Lookups)
     }
 
     @Theory
@@ -1105,7 +1160,8 @@ public class SendRpcTests {
 
         internal init(recording string?, beforeReply Action[int32]? = nil, host IHostProtocolEngine? = nil,
                       transformReply Func[int32, ModelReplayReply?, ModelReplayReply?]? = nil, clock TimeProvider? = nil,
-                      loopbackPort int32? = nil, captureThrough string? = nil, occurrence int32 = 1) {
+                      loopbackPort int32? = nil, captureThrough string? = nil, occurrence int32 = 1,
+                      observeNotification Action[JsonElement]? = nil) {
             let args = List[string]{"--data-dir", WrapperArgumentTests.PrivateDataDirectory(data), "--offline"}
             if recording != nil {
                 args.Add("--replay")
@@ -1119,7 +1175,7 @@ public class SendRpcTests {
                 else { HostScopeFixture.CreateRegistry(host) })
             let replay IModelReplayFactory? = if recording != nil { Capture } else { nil }
             engine = process.OpenEngineForReplayTest(launch!!, replay, DialForTest, ResolveForTest, clock)
-            primary = RpcPeer(engine, captureThrough, occurrence)
+            primary = RpcPeer(engine, captureThrough, occurrence, observeNotification)
         }
 
         private func DialForTest(addresses []IPAddress, port int32, token CancellationToken) ValueTask[Stream] {
@@ -1142,7 +1198,7 @@ public class SendRpcTests {
 
         internal async func ConnectAsync(experimental bool = false, peer RpcPeer? = nil,
                                         options string = "", baseUrl string = "https://provider.invalid",
-                                        requireWrappedResponseSchema bool = false) Task[SessionScope] {
+                                        requireWrappedResponseSchema bool = false, availableTools string = "[]") Task[SessionScope] {
             let client = peer ?? primary
             let connected = await client.SendAsync("connect", if experimental { "{\"experimental\":true}" } else { "{}" })
             Assert.Contains(connected.GetProperty("result").GetProperty("features").EnumerateArray(),
@@ -1151,7 +1207,7 @@ public class SendRpcTests {
                 Assert.Contains(connected.GetProperty("result").GetProperty("features").EnumerateArray(),
                     item -> item.ValueEquals("sendResponseSchemaEnvelope"))
             }
-            let created = await client.SendAsync("session.create", "{\"sessionId\":\"fixture\",\"availableTools\":[]," +
+            let created = await client.SendAsync("session.create", "{\"sessionId\":\"fixture\",\"availableTools\":$availableTools," +
                 "\"streaming\":true,\"model\":\"claude-sonnet-4.6\",\"provider\":{\"type\":\"anthropic\",\"baseUrl\":\"$baseUrl\"," +
                 "\"apiKey\":\"test-only\"}" + options + "}")
             Assert.True(created.TryGetProperty("result", out let result), created.GetRawText())
@@ -1183,42 +1239,54 @@ public class SendRpcTests {
     private sealed class RpcPeer : IDisposable {
         private let engine EngineScope
         private let connection ConnectionScope
-        private let frames Channel[JsonElement] = Channel.CreateUnbounded[JsonElement]()
+        private let replies ConcurrentDictionary[int32, TaskCompletionSource[JsonElement]] =
+            ConcurrentDictionary[int32, TaskCompletionSource[JsonElement]]()
         private let output OutboundFrameWriter
         private var requestId int32
         private let events List[JsonElement] = List[JsonElement]()
         private let window TaskCompletionSource[[]JsonElement] =
             TaskCompletionSource[[]JsonElement](TaskCreationOptions.RunContinuationsAsynchronously)
 
-        internal init(engine EngineScope, captureThrough string? = nil, occurrence int32 = 1) {
+        internal init(engine EngineScope, captureThrough string? = nil, occurrence int32 = 1,
+                      observeNotification Action[JsonElement]? = nil) {
             this.engine = engine
             connection = engine.OpenConnection()
             var remaining = occurrence
             output = connection.StartWriter(NdjsonCodec(Pipe().Reader), InProcessFrameSink(frame -> {
                 let message = JsonElement.Parse(frame.Span)
-                if message.TryGetProperty("id", out _) {
-                    let _ = frames.Writer.TryWrite(message)
-                } else if captureThrough != nil && !window.Task.IsCompleted &&
+                if message.TryGetProperty("id", out let id) {
+                    // Concurrent requests on one peer must each receive their own reply.
+                    if id.ValueKind == JsonValueKind.Number && replies.TryRemove(id.GetInt32(), out let reply) {
+                        reply.SetResult(message)
+                    }
+                } else if (captureThrough != nil || observeNotification != nil) &&
                           message.TryGetProperty("method", out let method) && method.ValueEquals("session.event") {
                     let notification = message.GetProperty("params")
-                    events.Add(notification)
-                    if notification.GetProperty("event").GetProperty("type").ValueEquals(captureThrough) {
-                        remaining--
-                        if remaining == 0 { window.SetResult(events.ToArray()) }
+                    if captureThrough != nil && !window.Task.IsCompleted {
+                        events.Add(notification)
+                        if notification.GetProperty("event").GetProperty("type").ValueEquals(captureThrough) {
+                            remaining--
+                            if remaining == 0 { window.SetResult(events.ToArray()) }
+                        }
                     }
+                    observeNotification?.Invoke(notification)
                 }
-            }), error -> frames.Writer.TryComplete(error))
+            }), error -> {
+                for pending in replies.Values { let _ = pending.TrySetException(error ?? ChannelClosedException()) }
+            })
         }
 
         internal func CaptureWindowAsync() Task[[]JsonElement] -> window.Task.WaitAsync(TestWatchdog.Timeout)
 
         internal async func SendAsync(method string, args string, envelopeFields string = "") Task[JsonElement] {
             requestId++
+            let reply = TaskCompletionSource[JsonElement](TaskCreationOptions.RunContinuationsAsynchronously)
+            replies[requestId] = reply
             let request = Assert.IsType[Request](JsonRpcClassifier.Classify(Encoding.UTF8.GetBytes(
                 "{\"jsonrpc\":\"2.0\",\"id\":" + requestId.ToString() + ",\"method\":\"" + method + "\",\"params\":" + args + envelopeFields + "}")))
             let dispatch = engine.Requests.Start(connection, request, output)
             await dispatch.Completion.WaitAsync(TestWatchdog.Timeout)
-            return await frames.Reader.ReadAsync().AsTask().WaitAsync(TestWatchdog.Timeout)
+            return await reply.Task.WaitAsync(TestWatchdog.Timeout)
         }
 
         public func Dispose() -> connection.Dispose()

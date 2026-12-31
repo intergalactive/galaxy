@@ -660,17 +660,17 @@ public class ProcessLoggingTests {
         let first = ProcessLogFiles(dir.Path, nil, nil, clock)
         first.Append(Encoding.UTF8.GetBytes("first\n"))
         let logDir = Path.GetDirectoryName(first.ActivePath)!!
-        var held FileStream? = nil
+        using let holder = ProcessLogDirectory(logDir)
+        var held ProcessLogDirectory.LockLease? = nil
         var waits = 0
         let second = ProcessLogFiles(dir.Path, logDir, first.ActivePath, clock, _ -> {
             waits++
             held!!.Dispose()
         })
+        using let lease = holder.OpenLock()
+        held = lease
         var dropped = 0
         let sink = ProcessFileLogSink(second, clock, () -> { dropped++ })
-        Finish(sink.RetentionCompletion)
-        using let lockFile = FileStream(Path.Combine(logDir, ".galaxy-log.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)
-        held = lockFile
         Assert.True(sink.TryOffer("second\n"))
         Finish(sink.StopAsync())
         Assert.Equal(1, waits)

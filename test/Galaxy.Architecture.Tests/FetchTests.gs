@@ -1024,7 +1024,7 @@ public class FetchTests {
 
     @Fact
     public async func ExpiredConnectionResolvesTheSameAbsoluteNameAgain() Task {
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         using let listener = Listen()
         let url = Uri("http://absolute.invalid.:${IPEndPoint(listener.LocalEndpoint).Port}/")
         let queried = List[string]()

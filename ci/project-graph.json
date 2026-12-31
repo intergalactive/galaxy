@@ -10,7 +10,7 @@
     "src/Galaxy.Base/Patterns/native/EcmaRegex.targets",
     "version.props"
   ],
-  "inputs": "db015de9f1a66c3496c35538efc99a3406405b7975a5b5e06e4a064958c103a6",
+  "inputs": "92a0141949fd845fb2e2c4cfb6092e34667cd39f2112d7dd2f94cf98b2687d0b",
   "projects": {
     "bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj": [],
     "bench/Galaxy.Bench/Galaxy.Bench.gsproj": [
@@ -337,6 +337,7 @@
       "test/Fixtures/Architecture/ExecutionBypassFixture/ExecutionBypassFixture.csproj",
       "test/Fixtures/Architecture/NetworkDialFixture/NetworkDialFixture.csproj",
       "test/Fixtures/Architecture/OpaqueJsonFixture/OpaqueJsonFixture.gsproj",
+      "test/Fixtures/Architecture/SeamHost/SeamHost.gsproj",
       "test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj",
       "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
       "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj",

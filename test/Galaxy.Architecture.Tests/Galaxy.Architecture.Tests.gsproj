@@ -16,6 +16,9 @@
     <ProjectReference Include="..\Fixtures\Architecture\NetworkDialFixture\NetworkDialFixture.csproj" />
     <ProjectReference Include="..\Fixtures\Architecture\ExecutionBypassFixture\ExecutionBypassFixture.csproj" />
     <ProjectReference Include="..\Fixtures\Architecture\OpaqueJsonFixture\OpaqueJsonFixture.gsproj" />
+    <ProjectReference Include="..\Fixtures\Architecture\SeamHost\SeamHost.gsproj"
+                      ReferenceOutputAssembly="false" Private="false" OutputItemType="SeamHostOutput"
+                      Condition="'$(Configuration)' == 'Release'" />
     <ProjectReference Include="..\..\tools\Galaxy.StringCatalog\Galaxy.StringCatalog.gsproj" />
     <ConformanceProject Include="..\..\conformance\**\*.gsproj" />
     <ProjectReference Include="@(ConformanceProject)" />
@@ -23,6 +26,16 @@
                                      Exclude="..\..\src\**\bin\**;..\..\src\**\obj\**" />
     <ProjectReference Include="@(RegistrationGuardProductProject)" OutputItemType="RegistrationGuardProductOutput" />
   </ItemGroup>
+
+  <Target Name="WriteSeamHostOutput" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(Configuration)' == 'Release'">
+    <Error Condition="'@(SeamHostOutput->Count())' != '1' or !Exists('@(SeamHostOutput)')"
+           Text="Expected the Release SeamHost executable assembly from the solution build." />
+    <WriteLinesToFile File="$(TargetDir)seam-host-path.txt" Lines="@(SeamHostOutput->'%(FullPath)')"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <FileWrites Include="$(TargetDir)seam-host-path.txt" />
+    </ItemGroup>
+  </Target>
 
   <Target Name="WriteRegistrationGuardProductOutputs" AfterTargets="CopyFilesToOutputDirectory">
     <ItemGroup>

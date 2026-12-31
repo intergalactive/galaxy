@@ -47,6 +47,7 @@
     <Project Path="test/Fixtures/Architecture/ExecutionBypassFixture/ExecutionBypassFixture.csproj" />
     <Project Path="test/Fixtures/Architecture/NetworkDialFixture/NetworkDialFixture.csproj" />
     <Project Path="test/Fixtures/Architecture/OpaqueJsonFixture/OpaqueJsonFixture.gsproj" Type="C#" />
+    <Project Path="test/Fixtures/Architecture/SeamHost/SeamHost.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Conformance.Tests/Galaxy.Conformance.Tests.gsproj" Type="C#" />

@@ -562,6 +562,16 @@
         },
         "result": { "type": "object" }
       }
+    },
+    "replay": {
+      "finish": {
+        "rpcMethod": "replay.finish",
+        "description": "End a replay test and return its report. Later model calls fail with S16-001; a second call returns the same report.",
+        "stability": "stable",
+        "feature": "replay",
+        "params": { "type": "object" },
+        "result": { "$ref": "#/definitions/ReplayReport" }
+      }
     }
   },
   "session": {
@@ -1264,6 +1274,53 @@
         "format": { "x-raw-json": true },
         "isTerminal": { "type": "boolean" },
         "hasSummariseIntention": { "type": "boolean" }
+      }
+    },
+    "ReplayReport": {
+      "type": "object",
+      "required": ["mode", "file", "matched", "scripted", "captured", "refused", "misses", "stale", "unused", "written"],
+      "properties": {
+        "mode": { "type": "string", "description": "The replay mode." },
+        "file": { "type": "string", "description": "The recording's absolute path." },
+        "matched": { "type": "integer", "description": "Model calls answered from the recording." },
+        "scripted": { "type": "integer", "description": "Model calls answered by scripted replies." },
+        "captured": { "type": "integer", "description": "Model calls forwarded and captured in the record modes." },
+        "refused": { "type": "integer", "description": "Model calls failed by the fail-closed rules." },
+        "misses": { "type": "array", "items": { "$ref": "#/definitions/ReplayMiss" } },
+        "stale": { "type": "array", "items": { "$ref": "#/definitions/ReplayStale" } },
+        "unused": { "type": "integer", "description": "Recorded reply positions never used to answer a call." },
+        "written": { "type": "boolean", "description": "Whether the recording file was written." }
+      }
+    },
+    "ReplayMiss": {
+      "type": "object",
+      "required": ["wire", "messages"],
+      "properties": {
+        "sessionId": { "type": "string" },
+        "agentId": { "type": "string" },
+        "interactionType": { "type": "string" },
+        "wire": { "type": "string", "description": "The client kind." },
+        "messages": { "type": "integer", "description": "Length of the normalized request message list." },
+        "closest": { "$ref": "#/definitions/ReplayClosest" }
+      }
+    },
+    "ReplayClosest": {
+      "type": "object",
+      "required": ["conversation", "position", "expected", "actual"],
+      "properties": {
+        "conversation": { "type": "integer" },
+        "position": { "type": "integer" },
+        "expected": { "x-raw-json": true, "description": "The redacted normalized recorded message, or null when the recording ends there." },
+        "actual": { "x-raw-json": true, "description": "The redacted normalized request message, or null when the request ends there." }
+      }
+    },
+    "ReplayStale": {
+      "type": "object",
+      "required": ["conversation", "reply", "stamps"],
+      "properties": {
+        "conversation": { "type": "integer" },
+        "reply": { "type": "integer" },
+        "stamps": { "type": "array", "items": { "type": "string" } }
       }
     },
     "SessionCloseResult": {

@@ -5642,6 +5642,21 @@
       ]
     },
     {
+      "id": "S08-178",
+      "slots": {
+        "size": "size"
+      },
+      "parts": [
+        {
+          "text": "[Truncated — full output (<size>)]"
+        },
+        {
+          "separator": "·",
+          "text": "[Truncated]"
+        }
+      ]
+    },
+    {
       "id": "S08-179",
       "slots": {},
       "parts": [

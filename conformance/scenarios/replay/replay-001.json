@@ -4,7 +4,7 @@
   "tier": "runtime",
   "covers": ["16 §12.5.2", "16 §12.6", "16b-U026"],
   "tags": ["p03-a0"],
-  "recording": "one-turn-anthropic.galaxy-replay.yaml",
+  "recording": "a0-anthropic.galaxy-replay.yaml",
   "eventGolden": {
     "file": "p03-a0.events.golden.json",
     "through": "session.run_settled",

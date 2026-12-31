@@ -242,7 +242,7 @@ internal sealed class SdkSessionTools {
     }
 
     private func AnswerAsync(call ToolCall, result JsonElement?, error string?) Task[JsonElement] {
-        guard let connection = rpc else { throw InvalidOperationException("The SDK session is disconnected.") }
+        guard let connection = rpc else { throw SessionDisconnectedException() }
         let parameters = SessionToolsHandlePendingToolCallParams{
             SessionId: sessionId, RequestId: call.RequestId, Result: result ?? default(JsonElement), Error: error
         }

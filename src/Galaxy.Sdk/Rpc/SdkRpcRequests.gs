@@ -135,6 +135,10 @@ internal class SdkRpcRequests {
                             wrappedResponseSchema bool = false) Task[JsonElement] ->
         CallCoreAsync(method, parameters, token, timeoutMilliseconds, handshake, escalation, nil, nil, wrappedResponseSchema)
 
+    internal func CallDetachAsync(parameters JsonElement, token CancellationToken,
+                                  holdSlot Action[Task], settlement SdkRpcSettlement) Task[JsonElement] ->
+        CallCoreAsync("session.detach", parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, settlement, holdSlot, false)
+
     internal func CallLifecycleAsync(method string, parameters JsonElement, token CancellationToken,
                                      holdSlot Action[Task], settlement SdkRpcSettlement? = nil) Task[JsonElement] ->
         CallCoreAsync(method, parameters, token, SdkTimeouts.SendAndWaitMilliseconds, nil, nil, settlement, holdSlot, false)
@@ -148,7 +152,7 @@ internal class SdkRpcRequests {
         var call PendingSdkRequest
         lock gate {
             if escalation?.Requested == true { throw OperationCanceledException(escalation.Token) }
-            if holdSlot != nil && LifecycleWritesUnavailableLocked() {
+            if holdSlot != nil && settlement?.ApplyLate != true && LifecycleWritesUnavailableLocked() {
                 throw SdkErrorMessages.InitializationInterrupted()
             }
             if let error = closed { throw error }
@@ -219,7 +223,7 @@ internal class SdkRpcRequests {
             let _ = call.Completion.TrySetCanceled(call.Token)
         } else if call.Escalation?.Requested == true {
             let _ = call.Completion.TrySetCanceled(call.Escalation.Token)
-        } else if call.WireSettled != nil && LifecycleWritesUnavailableLocked() {
+        } else if call.WireSettled != nil && call.Settlement?.ApplyLate != true && LifecycleWritesUnavailableLocked() {
             let _ = call.Completion.TrySetException(SdkErrorMessages.InitializationInterrupted())
         } else {
             return false
@@ -260,12 +264,13 @@ internal class SdkRpcRequests {
             if retained {
                 // The caller is done, but the runtime still owns this session's operation.
                 call.TimedOut = true
-                EnqueueCancellationLocked(call)
+                if call.Settlement?.ApplyLate != true { EnqueueCancellationLocked(call) }
             } else {
                 let _ = pending.Remove(call.Id)
                 RemoveQueuedWriteLocked(call)
             }
         }
+        if retained { call.Settlement?.OnAdmittedTimeout?.Invoke() }
         call.Fail(error)
         if !retained { call.FinishWire() }
     }
@@ -592,7 +597,7 @@ internal class SdkRpcRequests {
                 return
             }
         }
-        if !call.TimedOut {
+        if !call.TimedOut || call.Settlement?.ApplyLate == true {
             call.Settle(() -> {
                 if response.Malformed { throw GalaxyProtocolException("Invalid SDK RPC response.") }
                 return ReadResponse(call.Token, message, response)
@@ -679,7 +684,9 @@ internal class SdkRpcRequests {
     }
 }
 
-internal data class SdkRpcSettlement(Gate object, Apply Action[JsonElement?])
+internal data class SdkRpcSettlement(Gate object, Apply Action[JsonElement?], OnAdmittedTimeout Action? = nil) {
+    internal prop ApplyLate bool -> OnAdmittedTimeout != nil
+}
 
 internal class PendingSdkRequest {
     internal prop Id int64 { get; }
@@ -715,9 +722,9 @@ internal class PendingSdkRequest {
         try {
             let reply = read.Invoke()
             Settlement?.Apply.Invoke(reply)
-            let _ = Completion.TrySetResult(reply)
+            if !TimedOut { let _ = Completion.TrySetResult(reply) }
         } catch (ex Exception) {
-            Fail(ex)
+            if !TimedOut { Fail(ex) }
         }
     }
 

@@ -13,27 +13,42 @@ internal data class ModelReplayEnvironment(WorkingDirectory string = "", Session
                                            ShellToolName string = "bash", WindowsPathFlavor bool = false,
                                            Session ModelReplaySession? = nil)
 
-internal sealed class ModelReplayFailure(message string) : Exception(message) {
+internal sealed class ModelReplayFailure(message string, refusedRun ModelReplayRun? = nil) : Exception(message) {
+    internal func RecordRefusal(context TurnAttemptContext) {
+        if let run = refusedRun {
+            if run.RecordRefused() { run.NotifyDecision(context) }
+        }
+    }
+
     shared {
         internal const ResultClass string = "replay"
 
         internal func Miss() ModelReplayFailure -> ModelReplayFailure(InterfaceStrings.Format(StringKeys.S16_001))
 
-        internal func UnsupportedProvider(name string) ModelReplayFailure {
+        internal func UnsupportedProvider(name string, run ModelReplayRun?) ModelReplayFailure {
             let kind = InterfaceStrings.Format(StringKeys.S16_002, 3, []StringSlot{StringSlot("name value", name)})
-            return ModelReplayFailure(InterfaceStrings.Format(StringKeys.S16_002, []StringSlot{StringSlot("kind", kind)}))
+            return ModelReplayFailure(InterfaceStrings.Format(StringKeys.S16_002, []StringSlot{StringSlot("kind", kind)}), run)
         }
     }
 }
 
-internal sealed class ModelReplayProxy(dispatch Func[ModelReplayRequest, ModelReplayReply?]?) {
+internal sealed class ModelReplayProxy(dispatch Func[ModelReplayRequest, ModelReplayReply?]?, run ModelReplayRun? = nil) {
     internal func DispatchAsync(turn ProviderTurn, attempt ProviderAttempt, context TurnAttemptContext,
                                 token CancellationToken) Task[ProviderHttpResponse] {
         token.ThrowIfCancellationRequested()
-        let reply = dispatch?.Invoke(ModelReplayRequest(attempt, turn, context))
+        if run?.Finished == true { throw ModelReplayFailure.Miss() }
+        let request = ModelReplayRequest(attempt, turn, context)
+        let reply = dispatch?.Invoke(request)
         token.ThrowIfCancellationRequested()
-        if reply == nil { throw ModelReplayFailure.Miss() }
-        if Object.ReferenceEquals(reply, ModelReplayReply.Hold) { return HoldAsync(token) }
+        if reply == nil || reply.IsMiss {
+            if let replayRun = run {
+                if replayRun.RecordMiss(request, reply) { replayRun.NotifyDecision(context) }
+            }
+            throw ModelReplayFailure.Miss()
+        }
+        if run?.RecordAnswer(reply.Conversation, reply.Position) == false { throw ModelReplayFailure.Miss() }
+        run?.NotifyDecision(context)
+        if reply.IsHold { return HoldAsync(token) }
         let headers = List[FetchHeader]()
         for field in reply.Headers {
             for value in field.Value { headers.Add(FetchHeader(field.Key, value)) }

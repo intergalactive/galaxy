@@ -55,6 +55,7 @@ public shared class StringKeys {
     public let S08_175 string = "S08-175"
     public let S08_176 string = "S08-176"
     public let S08_177 string = "S08-177"
+    public let S08_178 string = "S08-178"
     public let S08_179 string = "S08-179"
     public let S08_180 string = "S08-180"
     public let S11_006 string = "S11-006"
@@ -82,6 +83,7 @@ public shared class StringKeys {
     public let S16_024 string = "S16-024"
     public let S16_025 string = "S16-025"
     public let S16_026 string = "S16-026"
+    public let S16_027 string = "S16-027"
     public let S16_029 string = "S16-029"
     public let S16_030 string = "S16-030"
     public let S16_031 string = "S16-031"
@@ -342,6 +344,8 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S08_175, "The file bytes would change without a visible permission diff."),
         StringEntry.Literal(StringKeys.S08_176, "File write timed out after 30 seconds. The file's state is unknown; the write may still complete."),
         StringEntry.Literal(StringKeys.S08_177, "Tool execution timed out after 30000 ms."),
+        StringEntry(StringKeys.S08_178, []string{"[Truncated — full output (<size>)]", "[Truncated]"}, "",
+            []SlotBinding{SlotBinding("size", "size")}),
         StringEntry.Literal(StringKeys.S08_179, "External tool request refused because the owning turn is stopping."),
         StringEntry.Literal(StringKeys.S08_180, "PowerShell 7.x is required. Install PowerShell 7.x and make pwsh available on PATH."),
         StringEntry.Literal("S09-003", "Permission denied and could not request permission from user. The agent needed the user's approval and no one could answer."),
@@ -391,6 +395,7 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_024, "Runtime exited with code <n>", "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry(StringKeys.S16_025, "Timeout waiting for the runtime to start"),
         StringEntry(StringKeys.S16_026, "Timeout connecting to the runtime"),
+        StringEntry(StringKeys.S16_027, "Session is disconnected"),
         StringEntry(StringKeys.S16_029, "No runtime executable is available for <rid>; set the connection's path",
             "", []SlotBinding{SlotBinding("rid", "rid")}),
         StringEntry(StringKeys.S16_030, []string{

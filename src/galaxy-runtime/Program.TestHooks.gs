@@ -23,6 +23,7 @@ internal shared class WrapperProbe {
     private var watchSignal bool
     private var idleReady bool
     private var simulatingClose int32
+    private let closeArmed ManualResetEventSlim = ManualResetEventSlim(false)
     private let closeReturned ManualResetEventSlim = ManualResetEventSlim(false)
     private var disposerReady int32
     private var combinedReady int32
@@ -78,6 +79,7 @@ internal shared class WrapperProbe {
 
     private func Fails(stage string) bool -> fault == stage
     private func CloseDuringHostShutdown() bool -> Fails("close-during-host-shutdown")
+    private func LateClose() bool -> Fails("late-close")
     private func HostFinalizerHangs() bool ->
         Fails("hung-host") || Fails("hung-host-after-reply") || Fails("hung-host-after-io") ||
         Fails("hung-host-after-tcp-accept") || CloseDuringHostShutdown()
@@ -101,6 +103,7 @@ internal shared class WrapperProbe {
         deadline.Arm()
         let race = Task.WhenAny(timedOut.Task, completed)
         Stage("close-armed")
+        if LateClose() { closeArmed.Set() }
         if CloseDuringHostShutdown() { StageWhenReady("close-and-reply-armed", ref combinedReady) }
         let _ = race.GetAwaiter().GetResult()
         if completed.IsCompletedSuccessfully && clock.GetElapsedTime(started, completed.Result) < budget { return true }
@@ -110,12 +113,17 @@ internal shared class WrapperProbe {
     }
 
     internal func CompleteShutdown(signals ProcessSignals) {
+        if LateClose() {
+            Stage("before-shutdown-complete")
+            closeArmed.Wait()
+        }
         let synthetic = Volatile.Read(in simulatingClose) != 0
         let completesCleanly = synthetic && !Fails("hung-session") && !CloseDuringHostShutdown()
         if completesCleanly { Stage("shutdown-complete") }
         signals.CompleteShutdown()
         // The synthetic callback must be observable before the child exits.
         if synthetic { closeReturned.Wait() }
+        if CloseDuringHostShutdown() { Stage("startup-temp-cleaned") }
         if completesCleanly { FinishObservation(waitForPeer: true) }
     }
 
@@ -181,6 +189,7 @@ internal shared class WrapperProbe {
     }
 
     internal func InputEnded() {
+        if Fails("tcp-write-stall") { Stage("input-ended") }
         if !Fails("blocked-output") { return }
         Stage("input-ended")
         // Hold the first end, a fatal fault, after its flush deadline is armed and before its final frame is queued.
@@ -320,6 +329,7 @@ internal shared class WrapperProbe {
 
     internal func TcpSendAsync(socket Socket, id int64, bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask[int32] {
         if id == 3L && Fails("tcp-peer-faults") { return ValueTask[int32](0) }
+        if id == 1L && Fails("blocked-output") { BeforeWrite() }
         if id == 1L && Fails("tcp-write-stall") {
             return ValueTask[int32](StallTcpSendAsync(token))
         }
@@ -355,13 +365,13 @@ internal shared class WrapperProbe {
                 return completion.Task
             })
         }
-        if watchSignal || CloseDuringHostShutdown() {
+        if watchSignal || CloseDuringHostShutdown() || LateClose() {
             let _ = DedicatedThreadFactory.Start("test-signal-observer", ThreadStart(() -> ObserveSignal(signals)))
         }
     }
 
     private func ObserveSignal(signals ProcessSignals) {
-        if OperatingSystem.IsWindows() || CloseDuringHostShutdown() {
+        if OperatingSystem.IsWindows() || CloseDuringHostShutdown() || LateClose() {
             let input = observer!!.GetStream()
             let kind = input.ReadByte()
             if kind == 2 {

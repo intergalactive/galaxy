@@ -179,6 +179,7 @@ internal sealed class TcpConnection(
     private var thread Thread?
     private var inputEnded int32
     private var outputError IOException?
+    private var finalFrameReport int32 // 0: no loss, 1: lost, 2: reporting sealed.
 
     internal prop Completion Task[bool] -> completion.Task
     internal prop IsAlive bool -> thread!!.IsAlive
@@ -197,7 +198,7 @@ internal sealed class TcpConnection(
             socket.Blocking = true
             socket.ReceiveTimeout = 100
             socket.NoDelay = true
-            connectionId = runtime.TcpConnectionOpenTracked(serverId, framing, this, () -> Volatile.Write(ref inputEnded, 1))
+            connectionId = runtime.TcpConnectionOpenTracked(serverId, framing, this, OnInputEnded, OnFinalFrameLost)
             if connectionId == 0U { throw IOException("The runtime refused the connection.") }
             WrapperProbe.Stage("tcp-opened")
             Read(connectionId)
@@ -222,6 +223,10 @@ internal sealed class TcpConnection(
             } finally {
                 Disconnect()
                 if connectionId != 0U && !drained { runtime.RetireTcpConnection(connectionId) }
+                // Quiescence follows the loss callback. After a drain failure, seal out late callbacks.
+                if Interlocked.Exchange(ref finalFrameReport, 2) == 1 {
+                    failure ??= ConnectionFailure("The final framing error frame was not flushed.")
+                }
                 if failure != nil { diagnostics.Offer(failure) }
                 WrapperProbe.TcpConnectionCheckpoint("tcp-disconnected", id)
                 completion.SetResult(true)
@@ -250,6 +255,15 @@ internal sealed class TcpConnection(
         catch (error SocketException) when error.SocketErrorCode is SocketError.WouldBlock or SocketError.TimedOut or SocketError.Interrupted {
             return -1
         }
+    }
+
+    private func OnInputEnded() {
+        Volatile.Write(ref inputEnded, 1)
+        WrapperProbe.InputEnded()
+    }
+
+    private func OnFinalFrameLost() {
+        let _ = Interlocked.CompareExchange(ref finalFrameReport, 1, 0)
     }
 
     private func MayRead() bool -> Volatile.Read(in inputEnded) == 0 && !stopToken.IsCancellationRequested && !stopRequested()

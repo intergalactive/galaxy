@@ -13,6 +13,7 @@ import System
 import System.Buffers
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.IO
 import System.Linq
 import System.Text
 import System.Text.Json
@@ -34,6 +35,22 @@ internal shared class ExternalToolDispatch {
            surface.Tools.Any(tool -> tool.Name == name && tool.Source == SessionToolSource.Builtin) {
             let shell = ShellTools(route.Services.Shells, () -> route.WorkingDirectory.Cwd, route.Scope.Engine.Clock, kind)
             return await shell.InvokeAsync(input, agentId, token).ConfigureAwait(false)
+        }
+        if RipgrepTools.Handles(name) &&
+           surface.Tools.Any(tool -> tool.Name == name && tool.Source == SessionToolSource.Builtin) {
+            guard let cwd = route.WorkingDirectory.Cwd else {
+                return TurnToolEffect("No working directory is available for search.", TurnToolResult.Failure)
+            }
+            let engine = route.Scope.Engine
+            let workspace = if route.WorkingDirectory.Workspace.TryGet(out let active) { active } else { nil }
+            let search = RipgrepTools((path string) -> engine.Execution.Bind(ExecutionPlacement.Workspace,
+                    workspace?.TargetForPath(path)).Files(),
+                (request ExecutionSpawn, cancellation CancellationToken) -> engine.Execution.Bind(ExecutionPlacement.Workspace,
+                    workspace?.TargetForPath(cwd)).SpawnAsync(request, cancellation),
+                () -> RipgrepTools.ResolveExecutable(engine.RipgrepDirectory, engine.LaunchConfiguration.BundledBinaryRoot != nil,
+                    engine.Knobs.ReadExact("PATH")),
+                engine.Clock, route.Permissions.SearchReadAuthorizer, Path.GetTempPath(), ShellResolver.ProbeEnvironment(engine.Knobs))
+            return await search.InvokeAsync(input, cwd, token).ConfigureAwait(false)
         }
         let (claim, failure) = ClaimAtCallStart(route, surface, name)
         if claim == nil {

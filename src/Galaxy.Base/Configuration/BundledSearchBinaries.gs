@@ -28,9 +28,16 @@ internal shared class BundledSearchBinaries {
     internal func IsValid(root string) bool ->
         IsExecutable(root, "ripgrep", "rg") && IsExecutable(root, "tgrep", "tgrep")
 
+    internal prop RipgrepName string -> BinaryName("rg")
+
+    private func BinaryName(name string) string -> if OperatingSystem.IsWindows() { "$name.exe" } else { name }
+
     private func IsExecutable(root string, directory string, name string) bool {
         guard let assets = DirectoryPath(root, directory) else { return false }
-        let path = Path.Combine(assets, if OperatingSystem.IsWindows() { "$name.exe" } else { name })
+        return IsExecutableFile(Path.Combine(assets, BinaryName(name)))
+    }
+
+    internal func IsExecutableFile(path string) bool {
         if !File.Exists(path) { return false }
         if OperatingSystem.IsWindows() { return true }
         try {

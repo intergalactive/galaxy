@@ -22,8 +22,58 @@ public class BuiltinToolPlanTests {
         let names = BuiltinToolPlan.Catalog().Select(tool -> tool.Name).ToArray()
         Assert.Contains("create", names)
         Assert.Contains("edit", names)
+        Assert.Contains("grep", names)
+        Assert.Contains("rg", names)
+        Assert.Contains("glob", names)
         for name in names { Assert.Matches("\\A[A-Za-z0-9_-]{1,64}\\z", name) }
     }
+
+    @Fact
+    public func SearchDescriptionsMeetTheirContractsAndGuardIsOptIn() {
+        let offered = BuiltinToolPlan.Assemble(Facts()).Tools
+        let grep = Assert.Single(offered.Where(tool -> tool.Name == "grep"))
+        let glob = Assert.Single(offered.Where(tool -> tool.Name == "glob"))
+        let alias = Assert.Single(BuiltinToolPlan.Assemble(Facts() with { SearchName = "rg" }).Tools.Where(tool -> tool.Name == "rg"))
+        Assert.Equal(grep.Description, alias.Description)
+        Assert.Equal(grep.Instructions, alias.Instructions)
+        Assert.Equal(grep.InputSchema.Value.GetRawText(), alias.InputSchema.Value.GetRawText())
+        PromptContractCheck.Matches(grep.Description, PromptContract(8, []PromptDirective{
+            PromptDirective("precise content search", (s string) -> s.Contains("precise") && s.Contains("content") && s.Contains("ripgrep"))
+        }))
+        PromptContractCheck.Matches(grep.Instructions!!, PromptContract(35, []PromptDirective{
+            PromptDirective("ripgrep heading and three bullets", (s string) -> s.StartsWith("Ripgrep notes:\n") && s.Split('\n').Length == 4),
+            PromptDirective("escape literal braces", (s string) -> s.Contains("Always escape") && s.Contains("interface\\{\\}")),
+            PromptDirective("single line unless requested", (s string) -> s.Contains("single-line") && s.Contains("multiline: true")),
+            PromptDirective("choose a mode; paths by default", (s string) -> s.Contains("deliberately") && s.Contains("files_with_matches"))
+        }))
+        Assert.DoesNotContain(".env", grep.Instructions!!)
+        let guarded = Assert.Single(BuiltinToolPlan.Assemble(Facts() with { CredentialGuard = true }).Tools.Where(tool -> tool.Name == "grep"))
+        Assert.StartsWith(grep.Instructions!! + "\n-", guarded.Instructions!!)
+        Assert.Contains("named in `paths`, which asks the user first", guarded.Instructions!!)
+        let grepParameters = grep.InputSchema.Value.GetProperty("properties")
+        PromptContractCheck.Matches(ParameterDescriptions(grepParameters), PromptContract(120, []PromptDirective{
+            PromptDirective("paths, default and invalid forms", (s string) -> s.Contains("working directory") && s.Contains("Never pass null or join")),
+            PromptDirective("all output shapes", (s string) -> s.Contains("file paths") && s.Contains("content") && s.Contains("counts per file")),
+            PromptDirective("filter examples and type aliases", (s string) -> s.Contains("*.{ts,tsx}") && s.Contains("`tsx` becomes `ts`") && s.Contains("`jsx`")),
+            PromptDirective("limit and multiline defaults", (s string) -> s.Contains("first N results") && s.Contains("defaults to false"))
+        }))
+        for modeFlag in []string{"-A", "-B", "-C", "-n"} {
+            Assert.Contains("requires content mode", grepParameters.GetProperty(modeFlag).GetProperty("description").GetString()!!)
+        }
+        Assert.Null(glob.Instructions)
+        PromptContractCheck.Matches(glob.Description, PromptContract(7, []PromptDirective{
+            PromptDirective("find files by glob", (s string) -> s.Contains("find files") && s.Contains("glob"))
+        }))
+        PromptContractCheck.Matches(ParameterDescriptions(glob.InputSchema.Value.GetProperty("properties")),
+            PromptContract(40, []PromptDirective{
+                PromptDirective("recursive, scoped, and brace examples", (s string) -> s.Contains("**/*.gs") &&
+                    s.Contains("src/**/*.json") && s.Contains("**/*.{ts,tsx}")),
+                PromptDirective("default and forbidden path inputs", (s string) -> s.Contains("working directory") && s.Contains("Never pass null or join"))
+            }))
+    }
+
+    private func ParameterDescriptions(properties JsonElement) string ->
+        string.Join(" ", properties.EnumerateObject().Select(field -> field.Value.GetProperty("description").GetString()!!))
 
     @Theory
     @InlineData(false, "bash")

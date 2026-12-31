@@ -34,6 +34,7 @@ Section column with those rules, including the leading `[[PLAN]]` marker. A row 
 | `<skill-context>` | `user` message after tool results | skill invoked | §8.2 |
 | `<…-*>` (server name + `-*`, for example `<github-*>`) | System prompt `<tools>`; `<additional_tool_instructions>` | MCP server instructions | §8.4 |
 | `<tools>` | System prompt section | always | §8.2, 07 §4.4.5 |
+| `<…>` (offered built-in tool name) | System prompt `<tools>` | built-in tool has instructions | [ADR-0226](../../../docs/adr/0226-ripgrep-search-tools.md) |
 | `<memories>` | Memory `user` message (or system prompt in system-prompt mode) | memories pending | §5.5 |
 | `<environment_limitations>` | Sandbox-guidance message; system prompt | relocated guidance changed | §5.6 |
 | `<system_notification>` | Notification `user` message | background completion | §5.7, §7.5 |

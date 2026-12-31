@@ -4,6 +4,7 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Tools
 import Galaxy.Runtime.Core.Providers
+import Galaxy.Runtime.Core.Prompts
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -43,7 +44,7 @@ internal data class SessionToolSurface(Tools ImmutableArray[SessionTool], Diagno
 
     internal func PromptBlocks() string ->
         string.Join("\n", Tools.Where(tool -> tool.Source == SessionToolSource.Builtin && !string.IsNullOrEmpty(tool.Instructions))
-            .Select(tool -> "<" + tool.Name + ">\n" + tool.Instructions + "\n</" + tool.Name + ">"))
+            .Select(tool -> ModelVisibleTags.BuiltinInstructionsBlock(tool.Name, tool.Instructions!!)))
 }
 
 internal sealed class SessionToolInputs(requested ImmutableArray[string], external ImmutableArray[SessionTool],

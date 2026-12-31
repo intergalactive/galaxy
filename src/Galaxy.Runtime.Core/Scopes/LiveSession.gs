@@ -249,6 +249,7 @@ internal sealed class SessionPermissionState {
     internal let Slots ScopeSlots = ScopeSlots()
     internal var Initial InitialPermissionMode = InitialPermissionMode.Manual
     internal var TemporaryAllowAll bool
+    internal var SearchReadAuthorizer Func[SearchReadRequest, CancellationToken, Task[TurnToolEffect?]]?
     internal prop Effective InitialPermissionMode -> if TemporaryAllowAll { InitialPermissionMode.AllowAll } else { Initial }
 }
 

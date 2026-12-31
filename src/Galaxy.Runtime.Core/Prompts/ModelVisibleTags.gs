@@ -86,6 +86,8 @@ internal shared class ModelVisibleTags {
     // A tag whose content sits on its own lines.
     internal func Block(tag string, content string) string -> Open(tag) + "\n" + content + "\n" + Close(tag)
 
+    internal func BuiltinInstructionsBlock(toolName string, content string) string -> Block(toolName, content)
+
     internal func Omitted(mime string, detail string) string -> "[" + mime + " omitted: " + detail + "]"
 
     internal func ShellCommandMarker(detail string) string -> ShellCommandPrefix + " " + detail + ">"

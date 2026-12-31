@@ -60,6 +60,7 @@ public class StringSlot {
 
         internal func ValidateSpelling(id string, name string) {
             if name != "m:ss" && !(id == StringKeys.S08_001 && name == "names joined by \", \"") &&
+                !(id == "S08-061" && name == "paths joined by \", \"") &&
                 !(id == "S01-011" && name == "true|false") && !(id == StringKeys.S08_042 && name == "file|directory") {
                 ValidateAsciiName(name)
             }

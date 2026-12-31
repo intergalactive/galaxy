@@ -2345,6 +2345,25 @@ public class RequestPipelineTests {
     }
 
     @Fact
+    public async func ManagedZeroBudgetCloseDoesNotReportQuiescenceAfterItsCutoff() Task {
+        let clock = ClosePollClock()
+        await using let engine = Open([]NativeContractRoute{}, _ -> {}, clock: clock)
+        let process = engine.Process
+        let finished = Signal()
+        let deliver Action[ReadOnlyMemory[uint8]] = _ -> Assert.Fail("Unexpected callback.")
+        let completed Action = finished.SetResult
+        let id = process.ConnectionOpenTracked(engine.ServerId, deliver, completed: completed)
+        clock.AfterNextTimestamp(() -> {
+            clock.Advance(TimeSpan.FromMilliseconds(1))
+            process.ConnectionCompleteInput(id)
+            finished.Task.WaitAsync(HangLimit).GetAwaiter().GetResult()
+        })
+
+        Assert.False(await process.ConnectionCloseAndWaitAsync(id, 0U).WaitAsync(HangLimit))
+        Assert.True(await process.ConnectionCloseAndWaitAsync(id, 0U).WaitAsync(HangLimit))
+    }
+
+    @Fact
     public async func ManagedLateCloseReportsAfterRuntimeRemovesConnection() Task {
         let engine = Open([]NativeContractRoute{}, _ -> {}, clock: ManualTimeProvider())
         let process = engine.Process
@@ -2395,6 +2414,33 @@ public class RequestPipelineTests {
         Assert.Equal(ConnectionPhase.Active, tcp.Phase)
         tcp.Dispose()
         Assert.Equal(ConnectionPhase.Closed, tcp.Phase)
+    }
+
+    private class ClosePollClock : TimeProvider {
+        private let clock ManualTimeProvider = ManualTimeProvider()
+        private var afterTimestamp Action?
+        private var pollThread int32
+
+        internal func Advance(delta TimeSpan) -> clock.Advance(delta)
+        public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
+        public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
+            clock.CreateTimer(callback, state, dueTime, period)
+
+        internal func AfterNextTimestamp(action Action) {
+            pollThread = Environment.CurrentManagedThreadId
+            afterTimestamp = action
+        }
+
+        public override func GetTimestamp() int64 {
+            let sampled = clock.GetTimestamp()
+            if Environment.CurrentManagedThreadId == pollThread {
+                let action = afterTimestamp
+                afterTimestamp = nil
+                action?.Invoke()
+            }
+            return sampled
+        }
     }
 
     private class TeardownClock : TimeProvider {

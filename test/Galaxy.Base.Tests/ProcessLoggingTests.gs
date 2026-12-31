@@ -262,6 +262,84 @@ public class ProcessLoggingTests {
     }
 
     @Fact
+    public async func FencedWarningFollowsNormalDrainWithoutJoiningIt() Task {
+        let logger = NewProcess().Logging
+        let normalEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let finalizerWritten = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let lateEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let sentinel = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let releaseNormal = ManualResetEventSlim()
+        using let releaseLate = ManualResetEventSlim()
+        using let writer = ActionWriter((line string) -> {
+            if line.Contains("normal record", StringComparison.Ordinal) {
+                normalEntered.SetResult()
+                releaseNormal.Wait()
+            } else if line.Contains("finalizer record", StringComparison.Ordinal) {
+                finalizerWritten.SetResult()
+            } else if line.Contains("fenced warning", StringComparison.Ordinal) {
+                lateEntered.SetResult()
+                releaseLate.Wait()
+            } else if line.Contains("sentinel", StringComparison.Ordinal) { sentinel.SetResult() }
+        })
+        let host = logger.OpenHostStderr(writer)
+        logger.Write(RuntimeLogLevel.Info, "test", "normal record")
+        try {
+            await normalEntered.Task.WaitAsync(watchdog)
+            host.BeginClose()
+            logger.WriteFencedWarning("fenced warning", host)
+            logger.Write(RuntimeLogLevel.Info, "test", "finalizer record")
+            let draining = logger.FlushHostLoggingAsync(host, TimeProvider.System)
+            Assert.False(draining.IsCompleted)
+            Assert.False(lateEntered.Task.IsCompleted)
+            releaseNormal.Set()
+            await lateEntered.Task.WaitAsync(watchdog)
+            Assert.True(finalizerWritten.Task.IsCompleted)
+            await draining.WaitAsync(watchdog)
+        } finally {
+            releaseNormal.Set()
+            releaseLate.Set()
+            logger.QueueStartDiagnostic(writer, "sentinel")
+            await sentinel.Task.WaitAsync(watchdog)
+        }
+    }
+
+    @Fact
+    public async func ProcessStderrStopDiscardsBothHeldAndQueuedFencedWarnings() Task {
+        let logger = NewProcess().Logging
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let sentinel = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let release = ManualResetEventSlim()
+        using let writer = ActionWriter((line string) -> {
+            if line.Contains("in-flight warning", StringComparison.Ordinal) {
+                entered.SetResult()
+                release.Wait()
+            } else if line.Contains("sentinel", StringComparison.Ordinal) { sentinel.SetResult() }
+        })
+        let owner = logger.OpenHostStderr(writer)
+        let other = logger.OpenHostStderr(writer)
+        owner.BeginClose()
+        await logger.FlushHostLoggingAsync(owner, TimeProvider.System).WaitAsync(watchdog)
+        try {
+            logger.WriteFencedWarning("in-flight warning", owner)
+            await entered.Task.WaitAsync(watchdog)
+            logger.WriteFencedWarning("queued warning", owner)
+            other.BeginClose()
+            logger.WriteFencedWarning("held warning", other)
+
+            await logger.StopStderrAsync().WaitAsync(watchdog)
+            Assert.Equal(2, logger.DroppedCount)
+            await logger.FlushHostLoggingAsync(other, TimeProvider.System).WaitAsync(watchdog)
+            logger.WriteFencedWarning("after explicit stop", other)
+            Assert.Equal(3, logger.DroppedCount)
+        } finally {
+            release.Set()
+            logger.QueueStartDiagnostic(writer, "sentinel")
+            await sentinel.Task.WaitAsync(watchdog)
+        }
+        Assert.Equal(2, writer.Written)
+    }
+
+    @Fact
     public async func StandaloneFileSetupDoesNotHoldTheLoggingLockDuringFilesystemWork() Task {
         using let dir = TestTempDirectory("standalone-file-setup")
         using let release = ManualResetEventSlim()

@@ -22,6 +22,7 @@ import System.Reflection
 import System.Text
 import System.Text.Json
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 import Xunit
 
@@ -175,6 +176,42 @@ public class StandaloneTcpTests {
         await AssertPongAsync(working, 1)
         tcp.RequestSignal()
         await tcp.AssertExitCodeAsync(0)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func FatalFramingReportsOnlyDiscardedFinalFramesWithoutStoppingOtherPeers(blockedPastDeadline bool) Task {
+        using let dir = TestTempDirectory("tcp-fatal-blocked")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = await StdioChild.StartAsync([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=blocked-output"},
+            observe: true, drainStderr: false, connectionToken: nil)
+        let port = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        using let first = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await first.SendAsync(1, "ping")
+        await tcp.ExpectStageAsync("output-blocked")
+        using let other = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await AssertPongAsync(other, 1)
+
+        await first.SendWireAsync("Content-Length: abc\r\n\r\n")
+        // The send simulates backpressure; the fatal checkpoint confirms the flush deadline is armed.
+        await tcp.ExpectStageAsync("input-ended")
+        if blockedPastDeadline { await tcp.AdvanceAsync(Limits.ParseErrorAndPostShutdownFlushTimeout) }
+        tcp.ReleaseObserverCheckpoint()
+        tcp.ReleaseObserverCheckpoint()
+
+        let pong = Assert.IsType[Frame](await first.ReadNextAsync())
+        Assert.Equal(1, JsonElement.Parse(pong.Body.Span).GetProperty("id").GetInt32())
+        if blockedPastDeadline {
+            await tcp.AssertDiagnosticLineAsync("S01-024", "TCP connection ended with an error: The final framing error frame was not flushed.")
+        } else {
+            let frame = Assert.IsType[Frame](await first.ReadNextAsync())
+            Assert.Equal(-32700, JsonElement.Parse(frame.Body.Span).GetProperty("error").GetProperty("code").GetInt32())
+        }
+        Assert.IsType[EndOfStream](await first.ReadNextAsync())
+        await AssertPongAsync(other, 2)
+        await ShutdownAndExitAsync(tcp, other)
     }
 
     @Theory
@@ -353,6 +390,31 @@ public class StandaloneTcpTests {
         await tcp.AssertExitAsync(0, "")
     }
 
+    @Fact
+    public async func FatalFramingDuringStalledWriteReportsOnlyTheWriteDeadline() Task {
+        using let dir = TestTempDirectory("tcp-fatal-write-stall")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = await StdioChild.StartAsync([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-write-stall"},
+            observe: true, drainStderr: false, connectionToken: nil)
+        let port = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        using let stalled = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await stalled.SendAsync(1, "ping")
+        await tcp.ExpectStageAsync("tcp-send-pending")
+        await stalled.SendWireAsync("Content-Length: abc\r\n\r\n")
+        await tcp.ExpectStageAsync("input-ended")
+        let flushBudget = Limits.ParseErrorAndPostShutdownFlushTimeout
+        await tcp.AdvanceAsync(flushBudget)
+        await tcp.AdvanceAsync(TimeSpan.FromSeconds(15) - flushBudget)
+
+        await stalled.AssertNoBytesAsync()
+        await tcp.AssertDiagnosticLineAsync("S01-024",
+            "TCP connection ended with an error: The write exceeded its 15-second deadline.")
+        using let other = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await AssertPongAsync(other, 1)
+        await ShutdownAndExitAsync(tcp, other)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -377,12 +439,8 @@ public class StandaloneTcpTests {
             Assert.True(writer.TryEnqueue(Encoding.UTF8.GetBytes("{}")))
             await sink.Entered.Task.WaitAsync(watchdog)
             runtime.ConnectionCompleteInput(id)
-            let draining = shutdown.DrainAsync(id)
-            await clock.FirstAttempt.Task.WaitAsync(watchdog)
-            clock.Advance(TimeSpan.FromMilliseconds(29_999))
-            await clock.LastMillisecond.Task.WaitAsync(watchdog)
-            Assert.False(draining.IsCompleted)
-            clock.Advance(TimeSpan.FromMilliseconds(1))
+            let draining = clock.TrackDrain(shutdown, id)
+            await clock.AdvanceToDrainDeadlineAsync(draining, TimeSpan.FromSeconds(30), watchdog)
             Assert.False(await draining.WaitAsync(watchdog))
             Assert.False(writer.Completion.IsCompleted)
             Assert.True(managed.ContainsKey(id))
@@ -393,7 +451,8 @@ public class StandaloneTcpTests {
             }
             sink.Release.SetResult()
             await quiesced.Task.WaitAsync(watchdog)
-            Assert.True(writer.Completion.IsCompleted)
+            // Quiescence can be reported before the owning scope publishes task completion.
+            await writer.Completion.WaitAsync(watchdog)
             if !retireBeforeQuiescence {
                 Assert.True(managed.ContainsKey(id))
                 runtime.RetireTcpConnection(id)
@@ -471,17 +530,42 @@ public class StandaloneTcpTests {
 
     private class TcpDrainClock : TimeProvider {
         private let clock ManualTimeProvider = ManualTimeProvider()
-        internal let FirstAttempt TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        internal let LastMillisecond TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private let inDrain AsyncLocal[bool] = AsyncLocal[bool]()
+        private let armed Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
 
-        internal func Advance(duration TimeSpan) -> clock.Advance(duration)
+        internal func TrackDrain(shutdown StandaloneShutdown, id uint32) Task[bool] {
+            inDrain.Value = true
+            try { return shutdown.DrainAsync(id) }
+            finally { inDrain.Value = false }
+        }
+
+        internal async func AdvanceToDrainDeadlineAsync(draining Task[bool], budget TimeSpan, watchdog TimeSpan) Task {
+            using let deadline = CancellationTokenSource(watchdog)
+            var remaining = budget
+            for {
+                let next = armed.Reader.ReadAsync(deadline.Token).AsTask()
+                let _ = await Task.WhenAny(next, draining).WaitAsync(deadline.Token)
+                Assert.False(draining.IsCompleted, "Drain completed before its deadline.")
+                let due = await next
+                if due >= remaining {
+                    let lastStep = TimeSpan.FromTicks(1)
+                    clock.Advance(remaining - lastStep)
+                    Assert.False(draining.IsCompleted, "Drain completed before its deadline.")
+                    clock.Advance(lastStep)
+                    return
+                }
+                clock.Advance(due)
+                remaining -= due
+            }
+        }
+
         public override func GetTimestamp() int64 -> clock.GetTimestamp()
         public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
         public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = clock.CreateTimer(callback, state, dueTime, period)
-            if dueTime == TimeSpan.FromSeconds(1) { let _ = FirstAttempt.TrySetResult() }
-            if dueTime == TimeSpan.FromMilliseconds(1) { let _ = LastMillisecond.TrySetResult() }
+            // Ignore timers from the transport teardown and other engine work.
+            if inDrain.Value && dueTime > TimeSpan.Zero { let _ = armed.Writer.TryWrite(dueTime) }
             return timer
         }
     }
@@ -560,12 +644,16 @@ internal sealed class TcpPeer : IDisposable {
     internal async func SendAsync(id int32, method string, args string = "{}") Task {
         let body = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$args}"
         let wire = if framing == FramingKind.Ndjson { body + "\n" } else { "Content-Length: ${body.Length}\r\n\r\n$body" }
-        await stream.WriteAsync(Encoding.UTF8.GetBytes(wire), token)
+        await SendWireAsync(wire)
     }
+
+    internal func SendWireAsync(wire string) ValueTask -> stream.WriteAsync(Encoding.UTF8.GetBytes(wire), token)
+
+    internal func ReadNextAsync() ValueTask[FrameReadResult] -> codec.ReadNextAsync(token)
 
     internal async func RequestAsync(id int32, method string, args string = "{}") Task[[]uint8] {
         await SendAsync(id, method, args)
-        let frame = Assert.IsType[Frame](await codec.ReadNextAsync(token))
+        let frame = Assert.IsType[Frame](await ReadNextAsync())
         return frame.Body.ToArray()
     }
 

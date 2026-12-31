@@ -23,25 +23,36 @@ internal class StderrDispatcher(writer TextWriter) {
     internal const DiagnosticReserveChars int32 = 64 * 1024
     private let gate object = Object()
     private let writeGate object = Object()
-    private let queue Queue[(string, Action, StderrLogSink?)] = Queue[(string, Action, StderrLogSink?)]()
+    private let queue Queue[Entry] = Queue[Entry]()
     private var running bool = false
     private var queuedLogs int32 = 0
     private var queuedDiagnostics int32 = 0
     private var queuedChars int64 = 0
 
-    internal func TryOffer(line string, dropped Action, owner StderrLogSink? = nil) bool {
+    private data struct Entry(Line string, Dropped Action, Owner StderrLogSink?, Late LateStderrRecord?) {
+        internal prop Chars int32 -> Late?.Chars ?? Line.Length
+    }
+
+    internal func TryOffer(line string, dropped Action, owner StderrLogSink? = nil) bool ->
+        TryOffer(Entry(line, dropped, owner, nil))
+
+    internal func TryOfferLate(record LateStderrRecord, dropped Action) bool ->
+        TryOffer(Entry("", dropped, nil, record))
+
+    private func TryOffer(entry Entry) bool {
         lock gate {
+            let owner = entry.Owner
             let budget = 2L * ProcessLogFiles.SegmentBytes - (if owner == nil { 0L } else { int64(DiagnosticReserveChars) })
             if (if owner == nil { queuedDiagnostics >= 64 } else { owner.Closed || queuedLogs >= 64 }) ||
-                queuedChars + line.Length > budget { return false }
+                queuedChars + entry.Chars > budget { return false }
             if !running {
                 if !ThreadPool.UnsafeQueueUserWorkItem[StderrDispatcher](dispatcher -> dispatcher.Drain(), this, false) {
                     return false
                 }
                 running = true
             }
-            queue.Enqueue((line, dropped, owner))
-            queuedChars += line.Length
+            queue.Enqueue(entry)
+            queuedChars += entry.Chars
             if owner == nil {
                 queuedDiagnostics++
             } else {
@@ -78,21 +89,21 @@ internal class StderrDispatcher(writer TextWriter) {
 
     private func Drain() {
         for {
-            var entry (string, Action, StderrLogSink?)
+            var entry Entry
             lock gate {
                 if !queue.TryDequeue(out entry) {
                     running = false
                     return
                 }
-                queuedChars -= entry.Item1.Length
-                if entry.Item3 == nil { queuedDiagnostics-- }
+                queuedChars -= entry.Chars
+                if entry.Owner == nil { queuedDiagnostics-- }
                 else { queuedLogs-- }
             }
-            let (line, dropped, owner) = entry
+            let owner = entry.Owner
             try {
-                Write(line)
+                Write(entry)
             } catch (Exception) {
-                dropped()
+                entry.Dropped()
             } finally {
                 if owner != nil {
                     lock gate {
@@ -104,8 +115,15 @@ internal class StderrDispatcher(writer TextWriter) {
         }
     }
 
-    private func Write(text string) {
-        lock writeGate { WriteHeld(text, diagnosticLine: false) }
+    private func Write(entry Entry) {
+        lock writeGate {
+            if let late = entry.Late {
+                // A dequeued record can still be waiting behind a synchronous diagnostic.
+                if let line = late.Take() { WriteHeld(line, diagnosticLine: false) }
+            } else {
+                WriteHeld(entry.Line, diagnosticLine: false)
+            }
+        }
     }
 
     private func WriteHeld(text string, diagnosticLine bool) {

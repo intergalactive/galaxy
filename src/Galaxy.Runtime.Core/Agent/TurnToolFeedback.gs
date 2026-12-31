@@ -6,6 +6,7 @@ import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Text.Json
 import System.Threading
@@ -110,6 +111,31 @@ internal shared class TurnToolFeedback {
             let pending Task = writer.EmitCompletionAsync(emission, token)
             await pending.ConfigureAwait(false)
         }
+    }
+
+    internal async func RecordInterruptionAsync(calls IReadOnlyList[TurnToolCall], elapsed int64,
+                                                context TurnAttemptContext, writer SessionEventCore.RunWriter) Task {
+        let payload = InterruptionPayload(calls, elapsed, context.TurnId)
+        let _ = await writer.EmitAsync(EventEmission("agent.interrupted", payload,
+            true, context.Origin?.AgentId)).ConfigureAwait(false)
+    }
+
+    private func InterruptionPayload(calls IReadOnlyList[TurnToolCall], elapsed int64, turn string) JsonElement {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let json = Utf8JsonWriter(buffer)
+        json.WriteStartObject()
+        json.WriteString("activity", "tool_call")
+        json.WriteNumber("elapsedMs", elapsed)
+        json.WriteString("turn", turn)
+        json.WriteStartArray("toolCallIds")
+        for call in calls { json.WriteStringValue(call.Id) }
+        json.WriteEndArray()
+        json.WriteStartArray("toolNames")
+        for call in calls { json.WriteStringValue(call.Name ?? "") }
+        json.WriteEndArray()
+        json.WriteEndObject()
+        json.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
     }
 
     private func Injections(outcome TurnToolOutcome, context TurnAttemptContext) IReadOnlyList[EventEmission] {

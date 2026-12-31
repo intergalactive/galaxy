@@ -83,6 +83,11 @@ public class ToolPlanningTests {
         if owner == "System.Convert" {
             return caller == "Galaxy.Shared.JsonStringCodeUnits" && target.MethodName == "ToInt32"
         }
+        // Only the completion queue may read its injected monotonic clock for abort diagnostics.
+        if caller == "Galaxy.Runtime.Tools.ToolPhaseSequencer+CompletionQueue" {
+            if owner == "System.TimeProvider" { return target.MethodName is "GetTimestamp" or "GetElapsedTime" }
+            if owner == "System.TimeSpan" && target.MethodName == "get_TotalMilliseconds" { return true }
+        }
         if toolType is "Galaxy.Runtime.Tools.ToolPhaseSequencer" or "Galaxy.Runtime.Tools.PhaseState" or
             "Galaxy.Runtime.Tools.ToolPhaseLocks" or "Galaxy.Runtime.Tools.SessionToolInvoker" {
             if AllowedSequencing(target) { return true }

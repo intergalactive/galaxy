@@ -70,18 +70,27 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
     }
 
     public async func InvokeAsync(batch ToolPhaseBatch, invoker SessionToolInvoker, backend IToolDispatchBackend,
-                                  token CancellationToken, callbacks IToolPhaseCallbacks? = nil) Task[ToolPhaseOutcome] {
+                                  token CancellationToken, callbacks IToolPhaseCallbacks? = nil,
+                                  interrupted Func[IReadOnlyList[ToolCall], int64, Task]? = nil) Task[ToolPhaseOutcome] {
         let dispatch = ToolDispatch(batch.Inventory)
         using let work = CancellationTokenSource()
-        let completed = CompletionQueue(token, work)
-        using let abort = token.Register(() -> completed.Stop())
+        let completed = CompletionQueue(token, work, clock)
+        using let abort = token.Register(() -> completed.Abort())
         let state = PhaseState(batch, dispatch, callbacks)
-        await ConsumePrecomputedAsync(batch, state, token).ConfigureAwait(false)
-        let prepared = PrepareBatch(batch, dispatch, callbacks, token)
-        await ExecuteBatchAsync(batch.Precomputed.Count, prepared, dispatch, invoker, backend, state, completed, token)
-            .ConfigureAwait(false)
-        token.ThrowIfCancellationRequested()
-        return await state.FinalizeAsync(token).ConfigureAwait(false)
+        try {
+            await ConsumePrecomputedAsync(batch, state, token).ConfigureAwait(false)
+            let prepared = PrepareBatch(batch, dispatch, callbacks, token)
+            await ExecuteBatchAsync(batch.Precomputed.Count, prepared, dispatch, invoker, backend, state, completed, token)
+                .ConfigureAwait(false)
+            token.ThrowIfCancellationRequested()
+            return await state.FinalizeAsync(token).ConfigureAwait(false)
+        } catch (OperationCanceledException) when token.IsCancellationRequested {
+            let calls = state.InterruptedCalls()
+            if interrupted != nil && calls.Count > 0 {
+                await interrupted(calls, completed.ElapsedOnAbort()).ConfigureAwait(false)
+            }
+            rethrow
+        }
     }
 
     private async func ConsumePrecomputedAsync(batch ToolPhaseBatch, state PhaseState, token CancellationToken) Task {
@@ -116,7 +125,16 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
                                          completed CompletionQueue, token CancellationToken) Task {
         let workers = StartInOrder(offset, prepared, dispatch, invoker, backend, completed, completed.WorkToken)
         let failure = await ConsumeCompletionsAsync(prepared.Count, completed, state, token).ConfigureAwait(false)
-        await Task.WhenAll(workers).ConfigureAwait(false)
+        try {
+            await Task.WhenAll(workers).WaitAsync(token).ConfigureAwait(false)
+        } catch (OperationCanceledException) when token.IsCancellationRequested {
+            // Only phase-owned shell and external request cleanup must finish before the abort receipt.
+            for index in 0 ... prepared.Count {
+                if dispatch.OwnsAbortCleanup(prepared[index].Dispatch.Input.Name) {
+                    await workers[index].ConfigureAwait(false)
+                }
+            }
+        }
         token.ThrowIfCancellationRequested()
         failure?.Throw()
     }
@@ -155,10 +173,21 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
     private data class Completion(Index int, Execution ToolExecutionEnvelope?,
                                   Failure System.Runtime.ExceptionServices.ExceptionDispatchInfo? = nil)
 
-    private class CompletionQueue(turn CancellationToken, work CancellationTokenSource) {
+    private class CompletionQueue(turn CancellationToken, work CancellationTokenSource, clock TimeProvider) {
         private let admission object = Object()
         private let channel Channel[Completion] = Channel.CreateUnbounded[Completion]()
+        private let started int64 = clock.GetTimestamp()
+        private var abortedAt int64? = nil
         internal prop WorkToken CancellationToken -> work.Token
+
+        internal func Abort() {
+            lock admission { abortedAt ??= clock.GetTimestamp() }
+            Stop()
+        }
+
+        internal func ElapsedOnAbort() int64 {
+            lock admission { return int64(clock.GetElapsedTime(started, abortedAt ?? clock.GetTimestamp()).TotalMilliseconds) }
+        }
 
         internal async func ReadAsync() Task[Completion?] {
             try { return await channel.Reader.ReadAsync().ConfigureAwait(false) }
@@ -177,7 +206,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
             lock admission { sealedQueue = channel.Writer.TryComplete() }
             if sealedQueue {
                 try { work.Cancel() } catch (AggregateException) {
-                    // All callbacks ran; preserve the original failure and still join every worker.
+                    // All callbacks ran; preserve the original abort or failure.
                 }
             }
         }
@@ -302,6 +331,7 @@ public class ToolPhaseSequencer(clock TimeProvider, pathComparer StringComparer?
 internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks IToolPhaseCallbacks?) {
     internal let Results List[ToolExecutionEnvelope] = List[ToolExecutionEnvelope]()
     private let messages []JsonElement? = [batch.Precomputed.Count + batch.Executable.Count]JsonElement?
+    private let accepted []bool = [batch.Precomputed.Count + batch.Executable.Count]bool
     private let order []int = HistoryOrder(batch.HistoryOrder, batch.Precomputed.Count + batch.Executable.Count)
     private var userHalted bool = false
     private var responseEmitted bool = false
@@ -309,6 +339,7 @@ internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks
     internal async func ProcessAcceptedAsync(index int, result ToolExecutionEnvelope, process bool,
                                              token CancellationToken, stop Action? = nil)
         Task[System.Runtime.ExceptionServices.ExceptionDispatchInfo?] {
+        accepted[index] = true
         var effective = result
         var failure System.Runtime.ExceptionServices.ExceptionDispatchInfo? = nil
         let publication = callbacks as ToolResultPostProcessing
@@ -339,6 +370,16 @@ internal class PhaseState(batch ToolPhaseBatch, dispatch ToolDispatch, callbacks
             failure ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error)
         }
         return failure
+    }
+
+    internal func InterruptedCalls() IReadOnlyList[ToolCall] {
+        let calls = List[ToolCall]()
+        for index in order {
+            if index >= batch.Precomputed.Count && !accepted[index] {
+                calls.Add(batch.Executable[index - batch.Precomputed.Count])
+            }
+        }
+        return calls.AsReadOnly()
     }
 
     private func Settle(result ToolExecutionEnvelope) {

@@ -3,8 +3,13 @@ package Galaxy.Base.Tests
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
+import Galaxy.Base.Time
+import Galaxy.Runtime
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Host
 import Galaxy.Testing.Common
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Diagnostics
 import System.Globalization
@@ -13,6 +18,7 @@ import System.IO.Pipelines
 import System.Linq
 import System.Net
 import System.Net.Sockets
+import System.Reflection
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -347,6 +353,64 @@ public class StandaloneTcpTests {
         await tcp.AssertExitAsync(0, "")
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func DrainTimeoutRetiresTcpPeerOnlyAfterWriterQuiesces(retireBeforeQuiescence bool) Task {
+        let watchdog = TestWatchdog.Timeout
+        let clock = TcpDrainClock()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        let runtime = StandaloneRuntime(process, clock, TextWriter.Null)
+        using let signals = ProcessSignals(clock, boundedClose: false)
+        let shutdown = StandaloneShutdown(runtime, clock, ShutdownReply(), signals)
+        let sink = HeldTcpSink()
+        let id = runtime.TcpConnectionOpenTracked(engine.ServerId, FramingKind.ContentLength, sink, () -> {})
+        let writer = process.FindConnection(id)!!.RequestOutput
+        let field = typeof(ProcessScope).GetField("managed", BindingFlags.Instance | BindingFlags.NonPublic)!!
+        let managed = (field.GetValue(process) as ConcurrentDictionary[uint32, ManagedConnection])!!
+        let quiesced = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let observeQuiescence Action = quiesced.SetResult
+        managed[id].OnTcpQuiesced(observeQuiescence)
+
+        try {
+            Assert.True(writer.TryEnqueue(Encoding.UTF8.GetBytes("{}")))
+            await sink.Entered.Task.WaitAsync(watchdog)
+            runtime.ConnectionCompleteInput(id)
+            let draining = shutdown.DrainAsync(id)
+            await clock.FirstAttempt.Task.WaitAsync(watchdog)
+            clock.Advance(TimeSpan.FromMilliseconds(29_999))
+            await clock.LastMillisecond.Task.WaitAsync(watchdog)
+            Assert.False(draining.IsCompleted)
+            clock.Advance(TimeSpan.FromMilliseconds(1))
+            Assert.False(await draining.WaitAsync(watchdog))
+            Assert.False(writer.Completion.IsCompleted)
+            Assert.True(managed.ContainsKey(id))
+
+            if retireBeforeQuiescence {
+                runtime.RetireTcpConnection(id)
+                Assert.True(managed.ContainsKey(id))
+            }
+            sink.Release.SetResult()
+            await quiesced.Task.WaitAsync(watchdog)
+            Assert.True(writer.Completion.IsCompleted)
+            if !retireBeforeQuiescence {
+                Assert.True(managed.ContainsKey(id))
+                runtime.RetireTcpConnection(id)
+                Assert.False(managed.ContainsKey(id))
+            } else {
+                // The pre-quiescence registration runs on a separate continuation.
+                using let deadline = CancellationTokenSource(watchdog)
+                for managed.ContainsKey(id) {
+                    deadline.Token.ThrowIfCancellationRequested()
+                    await Task.Yield()
+                }
+            }
+        } finally {
+            let _ = sink.Release.TrySetResult()
+        }
+    }
+
     @Fact
     public async func SignalBoundsHungHostFinalization() Task {
         using let dir = TestTempDirectory("tcp-signal-host-timeout")
@@ -391,6 +455,35 @@ public class StandaloneTcpTests {
         Assert.False(tcp.HasExited)
         await tcp.AdvanceAsync(TimeSpan.FromMilliseconds(100))
         await tcp.AssertExitAsync(1, "")
+    }
+
+    private class HeldTcpSink : IOutboundFrameSink {
+        internal let Entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Release TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        public func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
+            Entered.SetResult()
+            return ValueTask(Release.Task.WaitAsync(TestWatchdog.Timeout))
+        }
+
+        public func FlushAsync(cancellationToken CancellationToken) ValueTask -> ValueTask.CompletedTask
+    }
+
+    private class TcpDrainClock : TimeProvider {
+        private let clock ManualTimeProvider = ManualTimeProvider()
+        internal let FirstAttempt TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let LastMillisecond TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        internal func Advance(duration TimeSpan) -> clock.Advance(duration)
+        public override func GetTimestamp() int64 -> clock.GetTimestamp()
+        public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
+        public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = clock.CreateTimer(callback, state, dueTime, period)
+            if dueTime == TimeSpan.FromSeconds(1) { let _ = FirstAttempt.TrySetResult() }
+            if dueTime == TimeSpan.FromMilliseconds(1) { let _ = LastMillisecond.TrySetResult() }
+            return timer
+        }
     }
 
     private async func ReadyAsync(tcp StdioChild) Task[int32] {

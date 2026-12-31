@@ -128,10 +128,11 @@ public class TurnLoopDriverTests {
         let shells = ShellManager(_ -> ShellManagerTests.Local(), ShellResolver(), EnvironmentKnobRegistry.Process, clock,
             if windows { ShellKind.PowerShell } else { ShellKind.Bash })
         let output = Channel.CreateUnbounded[string]()
+        let errors = StringBuilder()
         let dotnet = ExecutionTests.Dotnet()
         let fixture = Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll")
         let command = if windows {
-            "& '" + dotnet.Replace("'", "''") + "' '" + fixture.Replace("'", "''") + "' shell-tree"
+            WindowsShellTreeCommand(dotnet, fixture)
         } else {
             "'" + dotnet.Replace("'", "'\\''") + "' '" + fixture.Replace("'", "'\\''") + "' shell-tree"
         }
@@ -139,12 +140,20 @@ public class TurnLoopDriverTests {
         using let rig = Rig(promptInputs: (_, _, _) -> PhaseCapture(nil, name),
             invokeTool: async (_ TurnAttemptContext, call TurnToolCall, _ SessionEventCore.RunWriter, token CancellationToken) -> {
                 if call.Id == "sibling" { return TurnToolEffect("sibling result", TurnToolResult.Success) }
-                let execution = shells.RunCommandAsync(command, AppContext.BaseDirectory, ShellManagerTests.NativeEnvironment(),
-                    TimeSpan.FromMinutes(10), token, id: "tree", output: chunk -> {
-                        if chunk.Stream == ShellStream.Stdout { let _ = output.Writer.TryWrite(chunk.Text) }
-                    })
-                let _ = await execution.WaitAsync(watchdog.Token)
-                return TurnToolEffect("unexpected natural exit", TurnToolResult.Success)
+                try {
+                    let execution = shells.RunCommandAsync(command, AppContext.BaseDirectory, ShellManagerTests.NativeEnvironment(),
+                        TimeSpan.FromMinutes(10), token, id: "tree", output: chunk -> {
+                            if chunk.Stream == ShellStream.Stdout { let _ = output.Writer.TryWrite(chunk.Text) }
+                            else { let _ = errors.Append(chunk.Text) }
+                        })
+                    let result = await execution.WaitAsync(watchdog.Token)
+                    let _ = output.Writer.TryComplete(InvalidOperationException(
+                        "The shell exited before abort (code ${result.Execution?.State.ExitCode}): $errors"))
+                    return TurnToolEffect("unexpected natural exit", TurnToolResult.Success)
+                } catch (error Exception) {
+                    let _ = output.Writer.TryComplete(error)
+                    rethrow
+                }
             })
         using let events = rig.Events.SubscribeBroadcast()
         using let run = rig.Cancellation.BeginRun()
@@ -177,6 +186,19 @@ public class TurnLoopDriverTests {
             using let cleanup = CancellationTokenSource(TestWatchdog.Timeout)
             await clock.DriveUntilAsync(shells.CloseAsync(), cleanup.Token)
         }
+    }
+
+    private func WindowsShellTreeCommand(dotnet string, fixture string) string {
+        // The fixture requires EOF before emitting any PIDs. Do not rely on pwsh's native
+        // command processor to forward Galaxy's closed stdin or the descendants' stdout.
+        return "$$start = [Diagnostics.ProcessStartInfo]::new('" + dotnet.Replace("'", "''") + "'); " +
+            "$$start.UseShellExecute = $$false; $$start.CreateNoWindow = $$true; " +
+            "$$start.RedirectStandardInput = $$true; $$start.RedirectStandardOutput = $$true; " +
+            "$$start.ArgumentList.Add('" + fixture.Replace("'", "''") + "'); $$start.ArgumentList.Add('shell-tree'); " +
+            "$$child = [Diagnostics.Process]::Start($$start); try { $$child.StandardInput.Close(); " +
+            "while ($$null -ne ($$line = $$child.StandardOutput.ReadLine())) { [Console]::WriteLine($$line) }; " +
+            "$$child.WaitForExit(); if ($$child.ExitCode -ne 0) { throw \"Tree fixture exited: $$($$child.ExitCode)\" } " +
+            "} finally { $$child.Dispose() }"
     }
 
     private async func ObserveToolCompletionAsync(events ChannelReader[RecordedSessionEvent],

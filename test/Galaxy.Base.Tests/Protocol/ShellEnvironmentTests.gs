@@ -800,7 +800,7 @@ public class ShellEnvironmentTests {
     public async func BackgroundChildHoldingThePipeDoesNotBlockCompletion() Task {
         let windows = OperatingSystem.IsWindows()
         let kind = if windows { ShellKind.PowerShell } else { ShellKind.Bash }
-        let clock = ShellTimerClock()
+        let clock = ShellEscalationClock()
         let resolver = ShellResolver()
         if windows { await VerifyPowerShellAsync(resolver) }
         let manager = ShellManager(_ -> ShellManagerTests.Local(), resolver, EnvironmentKnobRegistry.Process, clock, kind)
@@ -814,17 +814,17 @@ public class ShellEnvironmentTests {
                 launching.Token)
             using let running = CancellationTokenSource(TestWatchdog.Timeout)
             let token = running.Token
-            // Containment may already have closed the inherited pipe; otherwise the ceiling ends the drain.
-            let first = await Task.WhenAny(execution.Done.Task, clock.Grace.Task).WaitAsync(token)
-            if first != execution.Done.Task { clock.Advance(ShellManager.DrainCeiling) }
-            await execution.Done.Task.WaitAsync(token)
+            // Don't advance the containment deadline past an in-flight native signal or snapshot.
+            let first = await Task.WhenAny(execution.Done.Task, clock.OutputGrace.Task).WaitAsync(token)
+            if first != execution.Done.Task { clock.Advance(ShellManager.DrainGrace) }
+            await clock.DriveUntilAsync(execution.Done.Task, token)
             Assert.Equal(ShellStatus.Completed, execution.State.Status)
             Assert.Equal(0, execution.State.ExitCode)
             Assert.Contains("started", execution.Output.Recent)
         } finally {
             // A fresh bound, so an expired launch watchdog cannot mask where the test timed out.
             using let closing = CancellationTokenSource(TestWatchdog.Timeout)
-            await manager.CloseAsync().WaitAsync(closing.Token)
+            await clock.DriveUntilAsync(manager.CloseAsync(), closing.Token)
         }
     }
 

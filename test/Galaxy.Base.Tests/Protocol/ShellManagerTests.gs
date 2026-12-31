@@ -7,6 +7,7 @@ import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
@@ -18,10 +19,173 @@ import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 import Xunit
 
 public class ShellManagerTests {
+    @OsTheory(TestOs.Unix, "Uses the native Bash executable with a recording target.")
+    @InlineData(false, false)
+    @InlineData(false, true)
+    @InlineData(true, true)
+    public async func SyncWaitPromotesAndReadConsumesOnlyEnabledNotifications(promote bool, enabled bool) Task {
+        let timeout = TimeSpan.FromSeconds(30)
+        let clock = ShellDrainClock(timeout)
+        let exited = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+        let process = ShellTestProcess(nil, output: "ready\n", exitTask: exited.Task)
+        let target = Recorded(RecordingExecutionTarget(spawn: (_ ExecutionSpawn) -> process))
+        let notified = TaskCompletionSource[ShellCompletion](TaskCreationOptions.RunContinuationsAsynchronously)
+        let changed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let manager = ShellManager((_ string) -> target, ShellResolver(), EnvironmentKnobRegistry.Process, clock,
+            ShellKind.Bash, ShellSessionContext(HasSystemNotifications: () -> enabled,
+                Notify: (result ShellCompletion) -> { let _ = notified.TrySetResult(result) },
+                Publish: (emission EventEmission) -> {
+                    if emission.Type == "session.background_tasks_changed" { let _ = changed.TrySetResult() }
+                    return Task.CompletedTask
+                }))
+        try {
+            using let waiting = CancellationTokenSource(TestWatchdog.Timeout)
+            let started = manager.RunCommandAsync("run", AppContext.BaseDirectory, Empty(), timeout, waiting.Token, id: "1")
+            let _ = await clock.Armed.Task.WaitAsync(waiting.Token)
+            Assert.Empty(manager.List(backgroundOnly: true))
+            if promote { Assert.True(manager.Promote("1", 1)) }
+            else { clock.Advance(timeout) }
+            let result = await started.WaitAsync(waiting.Token)
+            Assert.Equal(ShellWaitOutcome.Background, result.Outcome)
+            Assert.Equal(!enabled, result.Poll)
+            Assert.True(result.Execution!!.State.PromotedFromSync)
+            await changed.Task.WaitAsync(waiting.Token)
+            Assert.Single(manager.List(backgroundOnly: true))
+            exited.SetResult(0)
+            using let completing = CancellationTokenSource(TestWatchdog.Timeout)
+            await result.Execution!!.Done.Task.WaitAsync(completing.Token)
+            Assert.Empty(manager.List(backgroundOnly: true))
+            Assert.True(Assert.Single(manager.List()).Unread)
+            if enabled { Assert.Equal("1", (await notified.Task.WaitAsync(completing.Token)).ShellId) }
+            else { Assert.Empty(manager.CompletionNotifications()) }
+            let output = await manager.ReadAsync("1", TimeSpan.Zero, nil, completing.Token)
+            Assert.Equal("ready\n", output!!.Output)
+            Assert.False(Assert.Single(manager.List()).Unread)
+            Assert.Empty(manager.CompletionNotifications())
+        } finally {
+            let _ = exited.TrySetResult(0)
+            await manager.CloseAsync()
+        }
+        Assert.Equal(enabled, notified.Task.IsCompletedSuccessfully)
+    }
+
+    @OsFact(TestOs.Unix, "Uses the native Bash executable with a recording target.")
+    public async func ReadMatchesUnreadLinesAndDoesNotMatchAcknowledgedHistory() Task {
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let process = ShellTestProcess(nil, output: "not yet\nready 42\n")
+        let manager = Manager(Recorded(RecordingExecutionTarget(spawn: (_ ExecutionSpawn) -> process)), ManualTimeProvider())
+        try {
+            let execution = await manager.StartAsync("run", AppContext.BaseDirectory, Empty(), watchdog.Token, id: "1")
+            await process.Waiting.Task.WaitAsync(watchdog.Token)
+            let matched = await manager.ReadAsync("1", TimeSpan.Zero, "^ready [0-9]+$", watchdog.Token)
+            Assert.True(matched!!.Matched)
+            Assert.Equal("not yet\nready 42\n", matched!!.Output)
+            let again = await manager.ReadAsync("1", TimeSpan.Zero, "^ready", watchdog.Token)
+            Assert.False(again!!.Matched)
+            let invalid = await Assert.ThrowsAsync[StructuredRequestException](() ->
+                manager.ReadAsync("1", TimeSpan.Zero, "[", watchdog.Token))
+            let prefix = InterfaceStrings.Format(StringKeys.S08_112, []StringSlot{StringSlot("error", "")})
+            Assert.StartsWith(prefix, invalid.Message, StringComparison.Ordinal)
+            Assert.True(await manager.StopAsync("1", execution.Id))
+            Assert.Equal(ShellStatus.Cancelled, Assert.Single(manager.List()).State!!.Status)
+        } finally { await manager.CloseAsync() }
+    }
+
+    @OsFact(TestOs.Unix, "Uses the native Bash executable with a recording target.")
+    public async func BlockingReadWaitsForLineCommitAndSuppressesCompletionNotice() Task {
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let delay = TimeSpan.FromSeconds(10)
+        let clock = ShellDrainClock(delay)
+        let exited = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+        let process = ShellTestProcess(nil, exitTask: exited.Task)
+        let target = Recorded(RecordingExecutionTarget(spawn: (_ ExecutionSpawn) -> process))
+        let notice = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let manager = ShellManager((_ string) -> target, ShellResolver(), EnvironmentKnobRegistry.Process, clock,
+            ShellKind.Bash, ShellSessionContext(HasSystemNotifications: () -> true,
+                Notify: (_ ShellCompletion) -> { let _ = notice.TrySetResult() }))
+        try {
+            let execution = await manager.StartAsync("run", AppContext.BaseDirectory, Empty(), watchdog.Token,
+                id: "1", mode: ShellMode.Async)
+            await process.Waiting.Task.WaitAsync(watchdog.Token)
+            let match = manager.ReadAsync("1", delay, "^ready$", watchdog.Token)
+            let _ = await clock.Armed.Task.WaitAsync(watchdog.Token)
+            let ready = Encoding.UTF8.GetBytes("ready")
+            execution.Output.Write(ShellStream.Stdout, ready, ready.Length)
+            Assert.False(match.IsCompleted)
+            execution.Output.Write(ShellStream.Stdout, []uint8{10}, 1)
+            Assert.True((await match.WaitAsync(watchdog.Token))!!.Matched)
+            let completion = manager.ReadAsync("1", delay, nil, watchdog.Token)
+            exited.SetResult(0)
+            Assert.Equal(ShellStatus.Completed, (await completion.WaitAsync(watchdog.Token))!!.State.Status)
+            Assert.Empty(manager.CompletionNotifications())
+        } finally {
+            let _ = exited.TrySetResult(0)
+            await manager.CloseAsync()
+        }
+        Assert.False(notice.Task.IsCompleted)
+    }
+
+    @Fact
+    public async func NameBasedAndProtectedPidKillsNeverReachTheTarget() Task {
+        let manager = Manager(Recorded(RecordingExecutionTarget(spawn: (_ ExecutionSpawn) -> throw InvalidOperationException())),
+            TimeProvider.System)
+        try {
+            let ancestors = ProcessAncestors.Capture()
+            Assert.NotNull(ancestors)
+            var parent = 0
+            for item in ancestors!! {
+                if item != Environment.ProcessId {
+                    parent = item
+                    break
+                }
+            }
+            Assert.True(parent > 1)
+            Assert.True(ShellKillGuard.Allows("kill -TERM 2147483647", ShellKind.Bash))
+            for command in []string{"pkill node", "kill ${Environment.ProcessId}", "kill $parent",
+                                    "taskkill /IM node.exe", "Stop-Process -Name node"} {
+                let _ = await Assert.ThrowsAsync[StructuredRequestException](() ->
+                    manager.StartAsync(command, AppContext.BaseDirectory, Empty(), CancellationToken.None))
+            }
+        } finally { await manager.CloseAsync() }
+    }
+
+    @OsFact(TestOs.Unix, "Uses the native Bash executable with a recording target.")
+    public async func ReconfigurationDuringSpawnReturnsRetryAfterCleaningUp() Task {
+        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
+        let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let pending = TaskCompletionSource[IExecutionProcess](TaskCreationOptions.RunContinuationsAsynchronously)
+        let late = ShellTestProcess(nil)
+        let backing = RecordingExecutionTarget(spawnAsync: (request ExecutionSpawn, _ CancellationToken) -> {
+            if request.Argv[^1] != "first" { return Task.FromResult[IExecutionProcess](ShellTestProcess(0)) }
+            started.SetResult()
+            return pending.Task
+        })
+        let manager = Manager(Recorded(backing), TimeProvider.System)
+        try {
+            let first = manager.RunCommandAsync("first", AppContext.BaseDirectory, Empty(), TimeSpan.FromSeconds(30),
+                watchdog.Token, id: "1")
+            await started.Task.WaitAsync(watchdog.Token)
+            manager.Configure(ShellOptions(ToolFlags: ImmutableArray.Create("-f")))
+            pending.SetResult(late)
+            let result = await first.WaitAsync(watchdog.Token)
+            Assert.Equal(ShellWaitOutcome.Retry, result.Outcome)
+            Assert.Equal("<shell context is being reconfigured; retry the command>", result.RetryMessage)
+            Assert.True(late.Disposing.Task.IsCompletedSuccessfully)
+            let second = await manager.RunCommandAsync("retry", AppContext.BaseDirectory, Empty(), TimeSpan.FromSeconds(30),
+                watchdog.Token, id: "1")
+            Assert.Equal(ShellWaitOutcome.Finished, second.Outcome)
+            Assert.Contains("-f", backing.Requests[^1].Argv)
+        } finally {
+            let _ = pending.TrySetResult(late)
+            await manager.CloseAsync()
+        }
+    }
+
     @Theory
     @InlineData(false, "{}", "")
     @InlineData(false, "{\"shellProcessFlags\":[\"-f\"]}", "-f")
@@ -643,26 +807,51 @@ public class ShellManagerTests {
         }
     }
 
-    @OsFact(TestOs.Windows, "Uses Windows Job Object containment.")
-    public async func WindowsClosingShellJobKillsGrandchildren() Task {
-        using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
-        let token = watchdog.Token
+    @Fact
+    public async func ClosingShellReapsThreeNestedProcessesOnEveryPlatform() Task {
         let fixture = Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll")
-        // Check job membership independently of PowerShell's native stdout pipeline.
-        let signal = "gx-shell-tree-${Guid.NewGuid():N}"
+        let signal = "gx-${Guid.NewGuid():N}"
         using let ready = NamedPipeServerStream(signal, PipeDirection.In, 1, PipeTransmissionMode.Byte,
                                                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
         let argv = []string{ExecutionTests.Dotnet(), fixture, "shell-tree", signal}
-        let child = await Local().SpawnAsync(ExecutionSpawn.ForShell(argv, AppContext.BaseDirectory, WindowsEnvironment()), token)
+        let clock = ShellEscalationClock()
+        using let launch = CancellationTokenSource(TestWatchdog.Timeout)
+        let child = await Local().SpawnAsync(ExecutionSpawn.ForShell(argv, AppContext.BaseDirectory, NativeEnvironment(), clock),
+            launch.Token)
+        var disposal Task? = nil
         try {
-            await ready.WaitForConnectionAsync(token)
+            using let running = CancellationTokenSource(TestWatchdog.Timeout)
+            await ready.WaitForConnectionAsync(running.Token)
             using let marker = StreamReader(ready, leaveOpen: true)
-            using let descendant = Process.GetProcessById(Int32.Parse((await marker.ReadLineAsync(token))!!))
+            using let output = StreamReader(child.StandardOutput, leaveOpen: true)
+            using let root = Process.GetProcessById(Int32.Parse((await output.ReadLineAsync(running.Token))!!))
+            using let middle = Process.GetProcessById(Int32.Parse((await output.ReadLineAsync(running.Token))!!))
+            using let descendant = Process.GetProcessById(Int32.Parse((await marker.ReadLineAsync(running.Token))!!))
+            Assert.False(root.HasExited)
+            Assert.False(middle.HasExited)
             Assert.False(descendant.HasExited)
-            await child.DisposeAsync()
-            await descendant.WaitForExitAsync(token)
-            Assert.True(descendant.HasExited)
-        } finally { await child.DisposeAsync() }
+            using let stopping = CancellationTokenSource(TestWatchdog.Timeout)
+            let draining = child.DisposeAsync().AsTask()
+            disposal = draining
+            if !OperatingSystem.IsWindows() {
+                await clock.NextPollAsync(stopping.Token)
+                clock.Advance(TimeSpan.FromMilliseconds(4999))
+                Assert.False(root.HasExited)
+                Assert.False(middle.HasExited)
+                Assert.False(descendant.HasExited)
+                clock.Advance(TimeSpan.FromMilliseconds(1))
+            }
+            await clock.DriveUntilAsync(draining, stopping.Token)
+            for member in []Process{root, middle, descendant} { await member.WaitForExitAsync(stopping.Token) }
+        } finally {
+            using let cleanup = CancellationTokenSource(TestWatchdog.Timeout)
+            let pending = disposal ?? child.DisposeAsync().AsTask()
+            if !OperatingSystem.IsWindows() && disposal == nil {
+                let first = await Task.WhenAny(pending, clock.NextPollAsync(cleanup.Token)).WaitAsync(cleanup.Token)
+                if first != pending { clock.Advance(TimeSpan.FromSeconds(5)) }
+            }
+            await clock.DriveUntilAsync(pending, cleanup.Token)
+        }
     }
 
     shared {
@@ -693,10 +882,10 @@ public class ShellManagerTests {
 
         internal func Empty() ImmutableArray[KeyValuePair[string, string]] -> ImmutableArray[KeyValuePair[string, string]].Empty
 
-        private func NativeEnvironment() ImmutableArray[KeyValuePair[string, string]] {
+        internal func NativeEnvironment() ImmutableArray[KeyValuePair[string, string]] {
             if OperatingSystem.IsWindows() { return WindowsEnvironment() }
             let result = ImmutableArray.CreateBuilder[KeyValuePair[string, string]]()
-            for name in []string{"PATH", "HOME"} {
+            for name in []string{"PATH", "HOME", "TMPDIR"} {
                 if let value = Environment.GetEnvironmentVariable(name) { result.Add(KeyValuePair[string, string](name, value)) }
             }
             return result.ToImmutable()
@@ -765,7 +954,7 @@ internal sealed class ShellTestProcess(code int32?, cleanup Task? = nil, dispose
     }
 }
 
-internal sealed class ShellDrainClock : TimeProvider {
+internal sealed class ShellDrainClock(watched TimeSpan? = nil) : TimeProvider {
     private let inner ManualTimeProvider = ManualTimeProvider()
     internal let Armed TaskCompletionSource[TimeSpan] = TaskCompletionSource[TimeSpan](TaskCreationOptions.RunContinuationsAsynchronously)
 
@@ -776,7 +965,43 @@ internal sealed class ShellDrainClock : TimeProvider {
 
     public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
         let timer = inner.CreateTimer(callback, state, dueTime, period)
-        if dueTime == ShellManager.DrainGrace { let _ = Armed.TrySetResult(dueTime) }
+        if dueTime == (watched ?? ShellManager.DrainGrace) { let _ = Armed.TrySetResult(dueTime) }
         return timer
+    }
+
+}
+
+internal sealed class ShellEscalationClock : TimeProvider {
+    private let inner ManualTimeProvider = ManualTimeProvider()
+    private let polls Channel[bool] = Channel.CreateUnbounded[bool]()
+    internal let OutputGrace TaskCompletionSource[TimeSpan] =
+        TaskCompletionSource[TimeSpan](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal func Advance(delta TimeSpan) -> inner.Advance(delta)
+    public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
+    public override func GetTimestamp() int64 -> inner.GetTimestamp()
+    public override prop TimestampFrequency int64 { get -> inner.TimestampFrequency }
+
+    public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+        let timer = inner.CreateTimer(callback, state, dueTime, period)
+        if dueTime == TimeSpan.FromMilliseconds(10) { let _ = polls.Writer.TryWrite(true) }
+        if dueTime == ShellManager.DrainGrace { let _ = OutputGrace.TrySetResult(dueTime) }
+        return timer
+    }
+
+    internal func NextPollAsync(token CancellationToken) Task[bool] -> polls.Reader.ReadAsync(token).AsTask()
+
+    internal async func DriveUntilAsync(done Task, token CancellationToken) Task {
+        while !done.IsCompleted {
+            using let next = CancellationTokenSource.CreateLinkedTokenSource(token)
+            let poll = NextPollAsync(next.Token)
+            let result = await Task.WhenAny(done, poll).WaitAsync(token)
+            if result == done {
+                next.Cancel()
+                break
+            }
+            let _ = await poll
+            Advance(TimeSpan.FromMilliseconds(10))
+        }
+        await done
     }
 }

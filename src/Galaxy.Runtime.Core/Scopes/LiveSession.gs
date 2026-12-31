@@ -336,6 +336,9 @@ internal sealed class SessionServicesState(hostEvents SessionHostEvents, tasks O
     }
 
     internal func CloseShellsAsync() Task -> ownedShells.CloseAsync()
+    internal func SetShellNotifications(enabled bool) {
+        if inheritedShells == nil { ownedShells.SetSystemNotifications(enabled) }
+    }
     internal let HostEvents SessionHostEvents = hostEvents
     internal let Tasks OwnedTaskScope = tasks
     internal let Slots ScopeSlots = ScopeSlots()
@@ -527,7 +530,9 @@ internal sealed class LiveSession : IDisposable {
                 Publish: (emission EventEmission) -> Conversation.TryPublishAsync(key.Id, emission, CancellationToken.None),
                 EnsureState: () -> {
                     if let context = session.LocalContext { engine.SessionStateFiles?.EnsureDirectory(context) }
-                }))
+                }, HasSystemNotifications: () -> engine.Process.SessionHost.HasSystemNotifications(session),
+                Placement: () -> ShellPlacementStamp(WorkingDirectory.Cwd,
+                    if WorkingDirectory.Workspace.TryGet(out let active) { active } else { nil })))
         Services = SessionServicesState(session.HostEvents, session.Tasks, shells)
         LifecycleFlags = SessionLifecycleState(session)
     }

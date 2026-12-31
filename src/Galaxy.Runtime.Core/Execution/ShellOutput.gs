@@ -37,8 +37,15 @@ internal sealed class ShellOutputCapture {
     private let mergedCarry ShellRedactionCarry?
     private let heldLines []StringBuilder = []StringBuilder{StringBuilder(), StringBuilder()}
     private let recentBodies []StringBuilder = []StringBuilder{StringBuilder(), StringBuilder()}
+    private let matchBodies []StringBuilder = []StringBuilder{StringBuilder(), StringBuilder()}
+    private let matchBytes []int32 = [2]int32
+    private let matchContinued []bool = [2]bool
     private let merged StringBuilder = StringBuilder()
     private let recent Queue[string] = Queue[string](RecentLines)
+    private let pendingLines List[string] = List[string]()
+    private var lineOffset int64
+    private var readLength int32
+    private var changed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private let shellId string
     private let executionId int64
     private let redaction RedactionFilter?
@@ -121,6 +128,26 @@ internal sealed class ShellOutputCapture {
 
     internal prop Recent ImmutableArray[string] { get { lock gate { return ImmutableArray.CreateRange(recent) } } }
 
+    internal prop HasUnread bool { get { lock gate { return readLength != merged.Length } } }
+
+    internal func Acknowledge() string {
+        lock gate {
+            readLength = merged.Length
+            lineOffset += pendingLines.Count
+            pendingLines.Clear()
+            return merged.ToString()
+        }
+    }
+
+    internal func NextLine(cursor int64) (int64, string?, Task) {
+        lock gate {
+            let index = Math.Max(cursor, lineOffset)
+            let relative = index - lineOffset
+            if relative < pendingLines.Count { return (index + 1, pendingLines[int32(relative)], changed.Task) }
+            return (index, nil, changed.Task)
+        }
+    }
+
     private func Commit(stream ShellStream, text string, line bool) {
         let index = int32(stream)
         guard let filter = redaction else {
@@ -148,7 +175,17 @@ internal sealed class ShellOutputCapture {
             Deliver(stream, held.ToString())
             let _ = held.Clear()
         }
+        let body = matchBodies[int32(stream)]
+        if body.Length > 0 { CommitMatchLine(body) }
         if recentBodies[int32(stream)].Length > 0 { RememberLine(recentBodies[int32(stream)]) }
+    }
+
+    private func CommitMatchLine(body StringBuilder) {
+        pendingLines.Add(body.ToString())
+        let _ = body.Clear()
+        let previous = changed
+        changed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        previous.SetResult()
     }
 
     private func RememberLine(body StringBuilder) {
@@ -160,7 +197,37 @@ internal sealed class ShellOutputCapture {
     private func Deliver(stream ShellStream, safe string) {
         if safe.Length == 0 { return }
         AppendMerged(mergedCarry?.Write(safe) ?? safe)
-        let body = recentBodies[int32(stream)]
+        let index = int32(stream)
+        let body = recentBodies[index]
+        let candidate = matchBodies[index]
+        var candidateBytes = matchBytes[index]
+        var offsetInLine = 0
+        while offsetInLine < safe.Length {
+            let ch = safe[offsetInLine]
+            if ch == '\n' {
+                if candidate.Length != 0 || !matchContinued[index] { CommitMatchLine(candidate) }
+                matchContinued[index] = false
+                candidateBytes = 0
+                offsetInLine++
+                continue
+            }
+            let width = if char.IsHighSurrogate(ch) && offsetInLine + 1 < safe.Length &&
+                char.IsLowSurrogate(safe[offsetInLine + 1]) { 2 } else { 1 }
+            let bytes = Utf8Width(ch, width)
+            if candidateBytes + bytes > MaxLine {
+                CommitMatchLine(candidate)
+                candidateBytes = 0
+            }
+            let _ = candidate.Append(safe, offsetInLine, width)
+            candidateBytes += bytes
+            offsetInLine += width
+            if candidateBytes == MaxLine {
+                CommitMatchLine(candidate)
+                matchContinued[index] = true
+                candidateBytes = 0
+            }
+        }
+        matchBytes[index] = candidateBytes
         for ch in safe {
             if ch == '\n' { RememberLine(body) }
             else if body.Length < RecentLineLength { let _ = body.Append(ch) }

@@ -60,6 +60,7 @@ public open class SessionHost {
     internal open func SessionOrphaned(session SessionScope) {}
     internal open func TryScheduleSignal(session SessionScope, request SessionHostEffectRequest) bool -> false
     internal open func HasExitPlanModeCallback(session SessionScope) bool -> false
+    internal open func HasSystemNotifications(session SessionScope) bool -> false
     internal open func EnableExitPlanModeCallback(session SessionScope) {}
     internal open func TryForwardSessionEvent(session SessionScope, delivery ISessionEventDelivery) bool -> false
     // Dispatch only; any asynchronous callback settlement belongs to its request owner.

@@ -3753,6 +3753,11 @@ public partial class PendingMessagesModifiedData {
     }
 }
 
+public partial class SessionBackgroundTasksChangedData {
+    public init() {
+    }
+}
+
 public partial class AbortData {
     private var _v_Reason string
     internal var _hasReason bool
@@ -6285,6 +6290,7 @@ public sealed partial class SessionEvent {
             case item is ExternalToolRequestedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ExternalToolRequestedData)
             case item is ModelCallFailureEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.ModelCallFailureData)
             case item is PendingMessagesModifiedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
+            case item is SessionBackgroundTasksChangedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData)
             case item is SessionErrorEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionErrorData)
             case item is SessionHolderRegisteredEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
             case item is SessionIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionIdleData)
@@ -6343,6 +6349,7 @@ public sealed partial class SessionEvent {
             case _ is ExternalToolRequestedEvent: ExternalToolRequestedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ExternalToolRequestedData), cloned)
             case _ is ModelCallFailureEvent: ModelCallFailureEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.ModelCallFailureData), cloned)
             case _ is PendingMessagesModifiedEvent: PendingMessagesModifiedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.PendingMessagesModifiedData), cloned)
+            case _ is SessionBackgroundTasksChangedEvent: SessionBackgroundTasksChangedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)
             case _ is SessionHolderRegisteredEvent: SessionHolderRegisteredEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionHolderRegisteredData), cloned)
             case _ is SessionIdleEvent: SessionIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionIdleData), cloned)
@@ -6531,6 +6538,16 @@ public class PendingMessagesModifiedEvent : SessionEvent {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data PendingMessagesModifiedData, rawData JsonElement) : base(envelope, "pending_messages.modified", rawData, true) {
+        Data = data
+    }
+}
+
+public class SessionBackgroundTasksChangedEvent : SessionEvent {
+    public let Data SessionBackgroundTasksChangedData
+    public init(envelope SessionEventEnvelope, data SessionBackgroundTasksChangedData) : base(envelope, "session.background_tasks_changed", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionBackgroundTasksChangedData, rawData JsonElement) : base(envelope, "session.background_tasks_changed", rawData, true) {
         Data = data
     }
 }
@@ -6743,6 +6760,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             case "external_tool.requested": ExternalToolRequestedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ExternalToolRequestedData), raw)
             case "model.call_failure": ModelCallFailureEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.ModelCallFailureData), raw)
             case "pending_messages.modified": PendingMessagesModifiedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.PendingMessagesModifiedData), raw)
+            case "session.background_tasks_changed": SessionBackgroundTasksChangedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionBackgroundTasksChangedData), raw)
             case "session.error": SessionErrorEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionErrorData), raw)
             case "session.holder_registered": SessionHolderRegisteredEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionHolderRegisteredData), raw)
             case "session.idle": SessionIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionIdleData), raw)
@@ -6857,6 +6875,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(SendAttachmentSelectionDataSelection))
 @JsonSerializable(typeof(SendAttachmentSelectionPosition))
 @JsonSerializable(typeof(SendAttachmentSessionReferenceData))
+@JsonSerializable(typeof(SessionBackgroundTasksChangedData))
 @JsonSerializable(typeof(SessionErrorData))
 @JsonSerializable(typeof(SessionErrorType))
 @JsonSerializable(typeof(SessionEvent))

@@ -147,9 +147,9 @@ internal class MacTreeTracker {
     }
 
     internal func SignalMembers(send Action[int32]) {
-        for member in known {
-            if MatchesLive(member.Key, member.Value) {
-                send(member.Key)
+        for pid in TreeSignalOrder.DescendantsFirst(known.Keys, item -> known[item].Parent, root) {
+            if MatchesLive(pid, known[pid]) {
+                send(pid)
             }
         }
     }

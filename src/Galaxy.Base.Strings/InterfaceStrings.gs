@@ -46,6 +46,7 @@ public shared class StringKeys {
     public let S08_006 string = "S08-006"
     public let S08_007 string = "S08-007"
     public let S08_012 string = "S08-012"
+    public let S08_112 string = "S08-112"
     public let S08_164 string = "S08-164"
     public let S08_170 string = "S08-170"
     public let S08_171 string = "S08-171"
@@ -333,6 +334,7 @@ public shared class InterfaceStrings {
         StringEntry("S08-064", "<note>Content truncated. Call the fetch tool with a start_index of <n> to get more content.</note>",
             "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry("S08-065", "<error>No more content available.</error>"),
+        StringEntry(StringKeys.S08_112, "Invalid until pattern: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry.Literal(StringKeys.S08_164, "<shell context is being reconfigured; retry the command>"),
         StringEntry.Literal(StringKeys.S08_170, "path not absolute"),
         StringEntry.Literal(StringKeys.S08_171, "The file change exceeds the permission diff limit."),

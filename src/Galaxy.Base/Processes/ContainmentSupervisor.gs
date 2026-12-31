@@ -626,7 +626,7 @@ internal class UnixObservation : IDisposable {
             }
             if command == "term" || command == "kill" {
                 try {
-                    tree.Refresh()
+                    tree.Refresh(scanProc: true)
                 } catch (IOException) { }
                   catch (Win32Exception) { }
                   catch (UnauthorizedAccessException) { }

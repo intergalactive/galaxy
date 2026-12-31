@@ -230,8 +230,11 @@ async func Main(args []string) Task[int32] {
         return 0
     }
     if args[0] is "shell-tree" or "shell-tree-child" {
+        using let ignore = if OperatingSystem.IsWindows() { nil }
+                           else { PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx -> { ctx.Cancel = true }) }
         // A nonterminal shell must get EOF without the caller closing its input.
         if args[0] == "shell-tree" && await Console.In.ReadLineAsync() != nil { return 5 }
+        Console.WriteLine(Environment.ProcessId)
         let start = Self()
         start.ArgumentList.Add(if args[0] == "shell-tree" { "shell-tree-child" } else { "shell-tree-grandchild" })
         start.ArgumentList.Add(args[1])
@@ -239,6 +242,8 @@ async func Main(args []string) Task[int32] {
         await Task.Delay(Timeout.Infinite)
     }
     if args[0] == "shell-tree-grandchild" {
+        using let ignore = if OperatingSystem.IsWindows() { nil }
+                           else { PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx -> { ctx.Cancel = true }) }
         using let ready = NamedPipeClientStream(".", args[1], PipeDirection.Out,
                                                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
         await ready.ConnectAsync()

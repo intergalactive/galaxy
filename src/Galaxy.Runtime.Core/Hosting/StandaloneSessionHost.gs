@@ -139,6 +139,9 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
         }
     }
 
+    internal override func HasSystemNotifications(session SessionScope) bool ->
+        FindCapability(session, "system-notifications") != nil
+
     private func FindCapability(session SessionScope, capability string) SessionAttachment? {
         lock session.Engine.SessionGate {
             if !session.Engine.IsSessionLiveLocked(session) { return nil }

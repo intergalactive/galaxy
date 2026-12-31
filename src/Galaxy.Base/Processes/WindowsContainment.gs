@@ -244,7 +244,6 @@ internal shared class WindowsContainment {
         var attributes nint = 0
         var attributesReady = false
         try {
-            using let nullInput = if info.Shell && pipes != nil { OpenInheritedFile("NUL", true, share: 3) } else { nil }
             var startup = default(WindowsStartupInfoEx)
             startup.Size = uint32(Marshal.SizeOf[WindowsStartupInfoEx]() - IntPtr.Size)
             var flags uint32 = 0x08000400 // CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
@@ -269,7 +268,7 @@ internal shared class WindowsContainment {
                 if pipes != nil {
                     let handles = Allocate(IntPtr.Size * 3, allocations)
                     startup.Flags = 0x100
-                    startup.Input = (nullInput ?? pipes.Input).DangerousGetHandle()
+                    startup.Input = pipes.Input.DangerousGetHandle()
                     startup.Output = pipes.Output.DangerousGetHandle()
                     startup.Error = pipes.Error.DangerousGetHandle()
                     Marshal.WriteIntPtr(handles, 0, startup.Input)
@@ -320,14 +319,14 @@ internal shared class WindowsContainment {
 
     private func OpenChildPipe(name string, childReads bool) SafeFileHandle -> OpenInheritedFile("\\\\.\\pipe\\$name", childReads)
 
-    private func OpenInheritedFile(file string, childReads bool, share uint32 = 0) SafeFileHandle {
+    private func OpenInheritedFile(file string, childReads bool) SafeFileHandle {
         var security = default(WindowsSecurityAttributes)
         security.Size = uint32(Marshal.SizeOf[WindowsSecurityAttributes]())
         security.Inherit = 1 // Only the dedicated, single-launch supervisor opens these.
         let path = Marshal.StringToHGlobalUni(file)
         try {
             let handle = WindowsNative.OpenFile(path, if childReads { 0x80000000U } else { 0x40000000U },
-                                                share, ref security, 3, 0, 0)
+                                                0, ref security, 3, 0, 0)
             if handle.IsInvalid {
                 Check(0)
             }

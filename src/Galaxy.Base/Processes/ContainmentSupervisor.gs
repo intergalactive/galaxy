@@ -222,13 +222,19 @@ internal class ContainmentSupervisor : ContainmentBackend {
             await pipes.Output.WaitForConnectionAsync(token)
             await pipes.Error.WaitForConnectionAsync(token)
             pipes.SocketPath.UnlinkConnected([]string{"", "-i", "-o", "-e"})
+            let windows = OperatingSystem.IsWindows()
+            let input Stream = if windows && driver.Shell {
+                // The driver inherits a connected read end with no writer, so its first read sees EOF.
+                pipes.Input.Dispose()
+                Stream.Null
+            } else { pipes.Input }
             token.ThrowIfCancellationRequested()
             // A cancelled write can still deliver the complete command.
             pipes.StartMayHaveBeenSent = true
             await writer.WriteLineAsync("start".AsMemory(), token)
             let pid = Int32.Parse(await ReadReplyAsync(reader, token), CultureInfo.InvariantCulture)
-            return ContainmentSupervisor(() -> WaitForSupervisorAsync(host), pipes.Control, pipes.Input, pipes.Output,
-                                         pipes.Error, reader, writer, pid, OperatingSystem.IsWindows())
+            return ContainmentSupervisor(() -> WaitForSupervisorAsync(host), pipes.Control, input, pipes.Output,
+                                         pipes.Error, reader, writer, pid, windows)
         }
 
         private func ConnectControlAsync(control NamedPipeServerStream, host SupervisorHost, token CancellationToken) Task {

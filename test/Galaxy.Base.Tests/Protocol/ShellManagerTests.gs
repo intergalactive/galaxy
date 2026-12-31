@@ -14,7 +14,6 @@ import System.Collections.Generic
 import System.Collections.Immutable
 import System.Diagnostics
 import System.IO
-import System.IO.Pipes
 import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
@@ -836,10 +835,7 @@ public class ShellManagerTests {
     @Fact
     public async func ClosingShellReapsThreeNestedProcessesOnEveryPlatform() Task {
         let fixture = Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll")
-        let signal = "gx-${Guid.NewGuid():N}"
-        using let ready = NamedPipeServerStream(signal, PipeDirection.In, 1, PipeTransmissionMode.Byte,
-                                               PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
-        let argv = []string{ExecutionTests.Dotnet(), fixture, "shell-tree", signal}
+        let argv = []string{ExecutionTests.Dotnet(), fixture, "shell-tree"}
         let clock = ShellEscalationClock()
         using let launch = CancellationTokenSource(TestWatchdog.Timeout)
         let child = await Local().SpawnAsync(ExecutionSpawn.ForShell(argv, AppContext.BaseDirectory, NativeEnvironment(), clock),
@@ -847,12 +843,10 @@ public class ShellManagerTests {
         var disposal Task? = nil
         try {
             using let running = CancellationTokenSource(TestWatchdog.Timeout)
-            await ready.WaitForConnectionAsync(running.Token)
-            using let marker = StreamReader(ready, leaveOpen: true)
-            using let output = StreamReader(child.StandardOutput, leaveOpen: true)
-            using let root = Process.GetProcessById(Int32.Parse((await output.ReadLineAsync(running.Token))!!))
-            using let middle = Process.GetProcessById(Int32.Parse((await output.ReadLineAsync(running.Token))!!))
-            using let descendant = Process.GetProcessById(Int32.Parse((await marker.ReadLineAsync(running.Token))!!))
+            let pids = await ReadTreePidsAsync(child, running.Token)
+            using let root = Process.GetProcessById(pids[0])
+            using let middle = Process.GetProcessById(pids[1])
+            using let descendant = Process.GetProcessById(pids[2])
             Assert.False(root.HasExited)
             Assert.False(middle.HasExited)
             Assert.False(descendant.HasExited)
@@ -873,14 +867,31 @@ public class ShellManagerTests {
             using let cleanup = CancellationTokenSource(TestWatchdog.Timeout)
             let pending = disposal ?? child.DisposeAsync().AsTask()
             if !OperatingSystem.IsWindows() && disposal == nil {
-                let first = await Task.WhenAny(pending, clock.NextPollAsync(cleanup.Token)).WaitAsync(cleanup.Token)
+                using let next = CancellationTokenSource.CreateLinkedTokenSource(cleanup.Token)
+                let first = await Task.WhenAny(pending, clock.NextPollAsync(next.Token)).WaitAsync(cleanup.Token)
                 if first != pending { clock.Advance(TimeSpan.FromSeconds(5)) }
+                else { next.Cancel() }
             }
             await clock.DriveUntilAsync(pending, cleanup.Token)
         }
     }
 
     shared {
+        internal async func ReadTreePidsAsync(child IExecutionProcess, token CancellationToken) Task[[]int32] {
+            using let output = StreamReader(child.StandardOutput, leaveOpen: true)
+            let pids = []int32{0, 0, 0}
+            for index in 0 ... pids.Length {
+                let line = await output.ReadLineAsync(token)
+                if !Int32.TryParse(line, out let pid) || pid <= 1 {
+                    using let errors = StreamReader(child.StandardError, leaveOpen: true)
+                    let diagnostic = if line == nil { await errors.ReadToEndAsync(token) } else { line }
+                    throw InvalidOperationException("The shell fixture did not report PID ${index + 1}: $diagnostic")
+                }
+                pids[index] = pid
+            }
+            return pids
+        }
+
         internal func Manager(target BoundExecutionTarget, clock TimeProvider) ShellManager ->
             ShellManager(_ -> target, ShellResolver(), EnvironmentKnobRegistry.Process, clock, ShellKind.Bash)
 
@@ -997,11 +1008,9 @@ internal sealed class ShellDrainClock(watched TimeSpan? = nil) : TimeProvider {
 
 }
 
-internal sealed class ShellEscalationClock : TimeProvider {
+internal sealed class ShellEscalationClock(driveOutputGrace bool = false) : TimeProvider {
     private let inner ManualTimeProvider = ManualTimeProvider()
-    private let polls Channel[bool] = Channel.CreateUnbounded[bool]()
-    internal let OutputGrace TaskCompletionSource[TimeSpan] =
-        TaskCompletionSource[TimeSpan](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let polls Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
     internal func Advance(delta TimeSpan) -> inner.Advance(delta)
     public override func GetUtcNow() DateTimeOffset -> inner.GetUtcNow()
     public override func GetTimestamp() int64 -> inner.GetTimestamp()
@@ -1009,12 +1018,12 @@ internal sealed class ShellEscalationClock : TimeProvider {
 
     public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
         let timer = inner.CreateTimer(callback, state, dueTime, period)
-        if dueTime == TimeSpan.FromMilliseconds(10) { let _ = polls.Writer.TryWrite(true) }
-        if dueTime == ShellManager.DrainGrace { let _ = OutputGrace.TrySetResult(dueTime) }
+        if dueTime == TimeSpan.FromMilliseconds(10) || dueTime == TimeSpan.FromMilliseconds(20) ||
+           (driveOutputGrace && dueTime == ShellManager.DrainGrace) { let _ = polls.Writer.TryWrite(dueTime) }
         return timer
     }
 
-    internal func NextPollAsync(token CancellationToken) Task[bool] -> polls.Reader.ReadAsync(token).AsTask()
+    internal func NextPollAsync(token CancellationToken) Task[TimeSpan] -> polls.Reader.ReadAsync(token).AsTask()
 
     internal async func DriveUntilAsync(done Task, token CancellationToken) Task {
         while !done.IsCompleted {
@@ -1025,8 +1034,7 @@ internal sealed class ShellEscalationClock : TimeProvider {
                 next.Cancel()
                 break
             }
-            let _ = await poll
-            Advance(TimeSpan.FromMilliseconds(10))
+            Advance(await poll)
         }
         await done
     }

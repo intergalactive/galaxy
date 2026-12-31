@@ -408,19 +408,15 @@ public class EmbeddedHostStartTests {
             using let secondOut = StreamReader(second.StandardOutput)
             using let secondRoot = Process.GetProcessById(int32.Parse((await secondOut.ReadLineAsync(watchdog.Token))!!))
             using let secondLeaf = Process.GetProcessById(int32.Parse((await secondOut.ReadLineAsync(watchdog.Token))!!))
-            let signal = "gx-${Guid.NewGuid():N}"
-            using let ready = NamedPipeServerStream(signal, PipeDirection.In, 1, PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
             using let launchingShell = CancellationTokenSource(TestWatchdog.Timeout)
-            let attached = await target.SpawnAsync(ExecutionSpawn.ForShell(FixtureArguments("shell-tree", signal),
+            let shellArgs = []string{ExecutionTests.Dotnet(), Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"), "shell-tree"}
+            let attached = await target.SpawnAsync(ExecutionSpawn.ForShell(shellArgs,
                 data, ShellManagerTests.NativeEnvironment(), clock), launchingShell.Token)
             using let runningShell = CancellationTokenSource(TestWatchdog.Timeout)
-            await ready.WaitForConnectionAsync(runningShell.Token)
-            using let output = StreamReader(attached.StandardOutput)
-            using let marker = StreamReader(ready)
-            using let root = Process.GetProcessById(int32.Parse((await output.ReadLineAsync(runningShell.Token))!!))
-            using let middle = Process.GetProcessById(int32.Parse((await output.ReadLineAsync(runningShell.Token))!!))
-            using let leaf = Process.GetProcessById(int32.Parse((await marker.ReadLineAsync(runningShell.Token))!!))
+            let pids = await ShellManagerTests.ReadTreePidsAsync(attached, runningShell.Token)
+            using let root = Process.GetProcessById(pids[0])
+            using let middle = Process.GetProcessById(pids[1])
+            using let leaf = Process.GetProcessById(pids[2])
             let members = []Process{firstRoot, firstLeaf, secondRoot, secondLeaf, root, middle, leaf}
             for member in members { Assert.False(member.HasExited) }
             shuttingDown = true

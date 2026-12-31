@@ -46,6 +46,8 @@ lifecycle and confirmed tree cleanup.
   handle stays open. Explicit termination also attempts a bounded `taskkill`
   against the retained root identity. Only zero active job processes proves
   cleanup; utility exit is not proof. The final job close follows confirmation.
+  Nonterminal shell input uses the inherited pipe read end with its writer
+  closed before launch, so the first read sees EOF.
 - An unconfirmed drain reports the remaining observations and does not
   release ownership. A subsequent stop or shutdown can retry confirmation.
   It cannot reuse the shell ID until cleanup is confirmed.

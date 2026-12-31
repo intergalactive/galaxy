@@ -1,7 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Strings
-import Galaxy.Runtime.Core.Prompts
+import Galaxy.Base.Tools
 import System
 import System.Collections.Generic
 import System.Globalization

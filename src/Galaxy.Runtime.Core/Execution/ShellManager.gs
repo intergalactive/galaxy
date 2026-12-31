@@ -119,6 +119,7 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
 
     internal func SetSystemNotifications(enabled bool) -> Volatile.Write(ref systemNotifications, enabled)
     internal prop HasNotifications bool -> NotificationsEnabled()
+    internal func HasNotificationsAfterResume(enabled bool) bool -> NotificationsEnabled(enabled)
 
     internal func Configure(options ShellOptions) {
         lock gate {
@@ -606,8 +607,8 @@ internal sealed class ShellManager(target Func[string, BoundExecutionTarget], re
         await FinishAsync(execution, code, error, cleanupFailure, caller, NotificationsEnabled()).ConfigureAwait(false)
     }
 
-    private func NotificationsEnabled() bool {
-        if Volatile.Read(in systemNotifications) { return true }
+    private func NotificationsEnabled(configured bool? = nil) bool {
+        if configured ?? Volatile.Read(in systemNotifications) { return true }
         try { return session.HasSystemNotifications?.Invoke() == true }
         catch (Exception) { return false }
     }

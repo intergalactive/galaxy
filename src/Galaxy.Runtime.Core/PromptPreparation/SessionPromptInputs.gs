@@ -196,6 +196,8 @@ internal sealed class SessionPromptInputs(session LiveSession, options JsonEleme
             inputs["editingStyle"] = JsonValue.Create(facts.EditingStyle)
             inputs["searchName"] = JsonValue.Create(facts.SearchName)
             inputs["customTools"] = JsonValue.Create(facts.CustomTools)
+            if facts.IsLinux { inputs["linuxShell"] = JsonValue.Create(true) }
+            if facts.ShellNotifications { inputs["shellNotifications"] = JsonValue.Create(true) }
             if facts.EditBatchingAblation { inputs["editBatchingAblation"] = JsonValue.Create(true) }
             document["toolInputs"] = inputs
             buildTools = () -> {

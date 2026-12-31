@@ -26,6 +26,8 @@ the template below). An architecture test checks that header for every ADR, so
 the directory listing stays accurate without a hand-maintained table
 ([ADR-0113](0113-adr-index-from-file-names.md)).
 
+Shell tool guidance and its platform/capability variants are recorded in
+[ADR-0224](0224-shell-description-contracts.md).
 
 ## Template
 

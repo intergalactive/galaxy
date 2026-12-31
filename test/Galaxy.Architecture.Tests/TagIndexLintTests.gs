@@ -1,7 +1,7 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Base.Strings
-import Galaxy.Runtime.Core.Prompts
+import Galaxy.Base.Tools
 import Galaxy.Runtime.Replay
 import Galaxy.Testing.Common
 import System
@@ -67,15 +67,15 @@ public class TagIndexLintTests {
                 .Order(StringComparer.Ordinal) {
                 let name = Path.GetRelativePath(root, file).Replace('\\', '/')
                 let parts = name.Split('/')
-                if parts.Contains("bin") || parts.Contains("obj") ||
-                    name == "Galaxy.Runtime.Core/Prompts/ModelVisibleTags.gs" { continue }
+                if parts.Contains("bin") || parts.Contains("obj") { continue }
                 if project == "Galaxy.Runtime.Core" && parts.Length > 2 &&
                     (parts[1] is "Hosting" or "HostEvents" or "Logging" or "Network") { continue }
                 sources.Add((name, File.ReadAllText(file)))
             }
         }
-        let sharedFile = "Shared/OfferedToolRoutes.gs"
-        sources.Add((sharedFile, File.ReadAllText(Path.Combine(root, sharedFile))))
+        for file in []string{"Shared/OfferedToolRoutes.gs", "Galaxy.Base/Tools/ShellDescriptionText.gs"} {
+            sources.Add((file, File.ReadAllText(Path.Combine(root, file))))
+        }
         return sources
     }
 

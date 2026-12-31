@@ -1,4 +1,4 @@
-package Galaxy.Runtime.Core.Prompts
+package Galaxy.Base.Tools
 
 // The one catalog of model-visible tags and tier-1 markers (18 §12). Runtime code builds every
 // tag and marker from these constants; the architecture tag-index lint checks the catalog against
@@ -6,10 +6,12 @@ package Galaxy.Runtime.Core.Prompts
 internal shared class ModelVisibleTags {
     internal const Attachment string = "attachment"
     internal const AgentInstructions string = "agent_instructions"
+    internal const Bash string = "bash"
     internal const CodeChangeInstructions string = "code_change_instructions"
     internal const CurrentDatetime string = "current_datetime"
     internal const EnvironmentContext string = "environment_context"
     internal const EnvironmentLimitations string = "environment_limitations"
+    internal const Example string = "example"
     internal const ExtensionContext string = "extension_context"
     internal const GithubActionsJobs string = "github_actions_jobs"
     internal const GithubCommits string = "github_commits"
@@ -28,9 +30,11 @@ internal shared class ModelVisibleTags {
     internal const ModeChangedNotice string = "mode_changed_notice"
     internal const Payload string = "payload"
     internal const Placeholder string = "placeholder"
+    internal const PowerShell string = "powershell"
     internal const Reminder string = "reminder"
     internal const Session string = "session"
     internal const SessionReferences string = "session_references"
+    internal const ShellSecurity string = "shell_security"
     internal const SkillContext string = "skill-context"
     internal const SystemReminder string = "system_reminder"
     internal const TaggedFiles string = "tagged_files"
@@ -53,11 +57,11 @@ internal shared class ModelVisibleTags {
     internal const NoCurrentShellCommand string = "<no current command>"
 
     internal let Tags []string = []string{
-        Attachment, AgentInstructions, CodeChangeInstructions, CurrentDatetime, EnvironmentContext,
-        EnvironmentLimitations, ExtensionContext, GithubActionsJobs, GithubCommits, GithubFileDiffs, GithubFiles,
+        Attachment, AgentInstructions, Bash, CodeChangeInstructions, CurrentDatetime, EnvironmentContext,
+        EnvironmentLimitations, Example, ExtensionContext, GithubActionsJobs, GithubCommits, GithubFileDiffs, GithubFiles,
         GithubReferences, GithubReleases, GithubRepositories, GithubSnippets, GithubStatus, GithubTreeComparisons,
-        GithubUrls, IdeSelection, Model, ModelInformation, ModeChangedNotice, Payload, Placeholder, Reminder, Session,
-        SessionReferences, SkillContext, SystemReminder, TaggedFiles, Tools, ToolsChangedNotice, UserShellCommandOutput, VersionInformation,
+        GithubUrls, IdeSelection, Model, ModelInformation, ModeChangedNotice, Payload, Placeholder, PowerShell, Reminder, Session,
+        SessionReferences, ShellSecurity, SkillContext, SystemReminder, TaggedFiles, Tools, ToolsChangedNotice, UserShellCommandOutput, VersionInformation,
         WorkingDirectoryChanged
     }
 
@@ -85,6 +89,8 @@ internal shared class ModelVisibleTags {
 
     // A tag whose content sits on its own lines.
     internal func Block(tag string, content string) string -> Open(tag) + "\n" + content + "\n" + Close(tag)
+
+    internal func ToolInstructions(toolName string, content string) string -> Block(toolName, content)
 
     internal func Omitted(mime string, detail string) string -> "[" + mime + " omitted: " + detail + "]"
 

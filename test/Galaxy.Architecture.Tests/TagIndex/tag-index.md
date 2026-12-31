@@ -34,6 +34,9 @@ Section column with those rules, including the leading `[[PLAN]]` marker. A row 
 | `<skill-context>` | `user` message after tool results | skill invoked | §8.2 |
 | `<…-*>` (server name + `-*`, for example `<github-*>`) | System prompt `<tools>`; `<additional_tool_instructions>` | MCP server instructions | §8.4 |
 | `<tools>` | System prompt section | always | §8.2, 07 §4.4.5 |
+| `<bash>`, `<powershell>` | System prompt `<tools>` | The offered shell family's instructions | Shell description contract |
+| `<example>` | Shell run-tool instructions | Standard shell guidance | Shell description contract |
+| `<shell_security>` | Shell run-tool instructions | Bash only | Shell description contract |
 | `<memories>` | Memory `user` message (or system prompt in system-prompt mode) | memories pending | §5.5 |
 | `<environment_limitations>` | Sandbox-guidance message; system prompt | relocated guidance changed | §5.6 |
 | `<system_notification>` | Notification `user` message | background completion | §5.7, §7.5 |

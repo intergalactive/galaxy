@@ -758,6 +758,28 @@ public class ExternalToolRoundTripTests {
     }
 
     @Fact
+    public async func WarmResumeRebuildsShellGuidanceWithTheIncomingNotificationCapability() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let family = BuiltinToolPlan.ShellName(OperatingSystem.IsWindows())
+        let read = "read_" + family
+        let _ = await Rpc(connection, nil, "session.create",
+            "{\"sessionId\":\"shell-guidance\",\"availableTools\":[\"$family\",\"$read\"],\"sessionCapabilities\":[]}")
+        let session = engine.FindSession("shell-guidance")!!
+        let before = await Rpc(connection, session, "session.tools.getCurrentMetadata", "{}")
+        let beforeRun = before.GetProperty("tools").EnumerateArray().Single(tool -> tool.GetProperty("name").ValueEquals(family))
+        Assert.Contains("Poll", beforeRun.GetProperty("description").GetString()!!)
+        let _ = await Rpc(connection, nil, "session.resume",
+            "{\"sessionId\":\"shell-guidance\",\"sessionCapabilities\":[\"system-notifications\"]}")
+        let prompt = session.Route!!.Tools.Configuration.Surface!!.PromptBlocks()
+        Assert.StartsWith("<$family>\n", prompt)
+        Assert.Contains("Do not poll for completion", prompt)
+        let after = await Rpc(connection, session, "session.tools.getCurrentMetadata", "{}")
+        let afterRead = after.GetProperty("tools").EnumerateArray().Single(tool -> tool.GetProperty("name").ValueEquals(read))
+        Assert.Contains("Wait for the automatic completion notification", afterRead.GetProperty("description").GetString()!!)
+    }
+
+    @Fact
     public async func CurrentMetadataCopiesEscapedLoneSurrogatesRaw() Task {
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
         using let connection = engine.OpenConnection(authenticated: true)

@@ -1,7 +1,7 @@
 package Galaxy.Runtime.Core.PromptPreparation
 
 import Galaxy.Base.Strings
-import Galaxy.Runtime.Core.Prompts
+import Galaxy.Base.Tools
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic

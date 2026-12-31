@@ -50,12 +50,16 @@ copy into the test output.
 
 Record the evaluated host path only when project references are built and
 the Git checkout is clean. At test time require the same clean Git revision,
-and compare the module version ID of `Galaxy.Runtime.dll` alongside
-`SeamHost.dll` with the Runtime module loaded by the test. An older
+and compare module version IDs for every `Galaxy.*.dll` shared by the host
+and test output directories. The host's Runtime must also match the module
+loaded by the test. An older
 `--no-build` output from another revision, missing or invalid metadata, a
-dirty checkout, or a mismatched Runtime falls back to the original fresh,
+dirty checkout, or a mismatched dependency falls back to the original fresh,
 test-local JIT build. A build with `BuildProjectReferences=false` removes
-the manifest instead of certifying previous outputs.
+the manifest instead of certifying previous outputs. The parity test records
+which JIT path it took in test output. The native CI job disables Python
+bytecode writes, including in its Alpine container, so its own checks don't
+dirty the checkout before parity.
 
 The reused JIT fixture inherits the Release solution's version and build
 identity properties (`Version`/`GalaxyVersionSuffix`, `GalaxyGitCommit`,

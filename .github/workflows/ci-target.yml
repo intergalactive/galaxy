@@ -65,6 +65,7 @@ jobs:
         || (fromJSON(inputs.target).rid == 'win-arm64' && inputs.run_publish_r2r && github.event_name != 'pull_request'))
         && 55 || 45 }}
       CI_METRICS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
       CI_CLEAN_BUILD_TIER: ${{ ((github.event_name == 'pull_request' && inputs.clean_build_linux_once && inputs.plan_reason == 'pr-verified-reduced') || (inputs.validation_mode == 'pilot' && fromJSON(inputs.target).rid != 'osx-arm64')) && (fromJSON(inputs.target).rid == 'linux-x64' && 'linux-proof' || 'secondary') || 'full' }}
       EXPECTED_SHA: ${{ inputs.validation_sha || github.sha }}
       ARTIFACT_PREFIX: ${{ inputs.validation_mode != '' && format('validation-{0}-', inputs.validation_mode) || '' }}
@@ -181,6 +182,7 @@ jobs:
             -e RUN_PUBLISH_R2R \
             -e RUN_CONNECTION_TOKEN_PROBE \
             -e CI_METRICS \
+            -e PYTHONDONTWRITEBYTECODE \
             -e CI_CLEAN_BUILD_TIER \
             -e GALAXY_P02_WIRE_JUNIT_PATH \
             -e EXPECTED_SHA="$EXPECTED_SHA" \

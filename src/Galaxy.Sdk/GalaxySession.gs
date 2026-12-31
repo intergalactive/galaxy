@@ -146,7 +146,7 @@ public class GalaxySession {
     private func RequireSendConnected(structured bool? = nil) {
         if !SendHasEnded { return }
         if let typed = structured { throw SdkErrorMessages.DisconnectedWait(typed) }
-        throw InvalidOperationException("The SDK session is disconnected.")
+        throw SessionDisconnectedException()
     }
 
     private async func SendAndWaitCoreAsync(connection SdkRpcRequests, parameters JsonElement, structured bool,

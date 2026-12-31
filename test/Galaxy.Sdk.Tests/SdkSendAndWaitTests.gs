@@ -726,8 +726,8 @@ public class SdkSendAndWaitTests {
             Assert.Equal("session.send", request.GetProperty("method").GetString())
             await WhileDisconnectPublishedAsync(client, session, async () -> {
                 await ReplyAsync(peer, request, "{\"messageId\":\"m-1\"}")
-                let failure = await Assert.ThrowsAsync[InvalidOperationException](() -> send.WaitAsync(timeout))
-                Assert.Equal("The SDK session is disconnected.", failure.Message)
+                let failure = await Assert.ThrowsAsync[SessionDisconnectedException](() -> send.WaitAsync(timeout))
+                Assert.Equal(InterfaceStrings.Format(StringKeys.S16_027), failure.Message)
             })
         } finally { await client.ForceStopAsync() }
     }

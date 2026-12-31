@@ -935,6 +935,36 @@
     "testType": "Galaxy.Base.Tests.ToolWirePolicyTests",
     "testMethod": "ProjectsToolMarkersForTheirWire"
   },
+  "S08-056": {
+    "sliceId": "P03.124",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.RipgrepToolsTests",
+    "testMethod": "ExactEmptyResultsAndMissingPathWarning"
+  },
+  "S08-057": {
+    "sliceId": "P03.124",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.RipgrepToolsTests",
+    "testMethod": "ExactEmptyResultsAndMissingPathWarning"
+  },
+  "S08-058": {
+    "sliceId": "P03.124",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.RipgrepToolsTests",
+    "testMethod": "ExactEmptyResultsAndMissingPathWarning"
+  },
+  "S08-059": {
+    "sliceId": "P03.124",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.RipgrepToolsTests",
+    "testMethod": "ExactEmptyResultsAndMissingPathWarning"
+  },
+  "S08-061": {
+    "sliceId": "P03.124",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.RipgrepToolsTests",
+    "testMethod": "ExactEmptyResultsAndMissingPathWarning"
+  },
   "S08-064": {
     "sliceId": "P05.64",
     "testAssembly": "Galaxy.StringCatalog.Tests",

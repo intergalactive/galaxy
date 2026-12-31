@@ -116,7 +116,8 @@ public class ToolPlanningTests {
             if owner == "System.Globalization.CultureInfo" { return target.MethodName == "get_InvariantCulture" }
             if owner == "System.Int64" { return target.MethodName == "TryParse" }
         }
-        if caller is "Galaxy.Shared.ToolArgumentJson" or "Galaxy.Base.Tools.BuiltinToolPlan" {
+        if caller is "Galaxy.Shared.ToolArgumentJson" or "Galaxy.Base.Tools.BuiltinToolPlan" or
+            "Galaxy.Base.Tools.SearchToolDescriptors" {
             if owner == "System.Text.Json.JsonDocumentOptions" { return target.MethodName == "set_MaxDepth" }
         }
         if caller == "Galaxy.Shared.JsonWholeNumbers" {

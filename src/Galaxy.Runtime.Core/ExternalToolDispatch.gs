@@ -13,6 +13,7 @@ import System
 import System.Buffers
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.IO
 import System.Linq
 import System.Text
 import System.Text.Json
@@ -39,6 +40,26 @@ internal shared class ExternalToolDispatch {
            surface.Tools.Any(tool -> tool.Name == name && tool.Source == SessionToolSource.Builtin) {
             let shell = ShellTools(route.Services.Shells, () -> route.WorkingDirectory.Cwd, route.Scope.Engine.Clock, kind)
             return await shell.InvokeAsync(input, agentId, token).ConfigureAwait(false)
+        }
+        if RipgrepTools.Handles(name) &&
+           surface.Tools.Any(tool -> tool.Name == name && tool.Source == SessionToolSource.Builtin) {
+            guard let cwd = route.WorkingDirectory.Cwd else {
+                return TurnToolEffect("No working directory is available for search.", TurnToolResult.Failure)
+            }
+            let engine = route.Scope.Engine
+            let workspace = if route.WorkingDirectory.Workspace.TryGet(out let active) { active } else { nil }
+            guard let authorize = route.Permissions.SearchReadAuthorizer else { return RipgrepTools.Denied() }
+            let descriptor = workspace?.TargetForPath(cwd) ?? ExecutionTargetDescriptor.Local
+            if descriptor.Kind != "local" {
+                return TurnToolEffect("Search requires a local execution target.", TurnToolResult.Failure)
+            }
+            let target = engine.Execution.Bind(ExecutionPlacement.Workspace, descriptor)
+            let search = RipgrepTools((_ string) -> target.Files(), target.SpawnAsync,
+                () -> RipgrepTools.ResolveExecutable(engine.RipgrepDirectory, engine.LaunchConfiguration.BundledBinaryRoot != nil,
+                    engine.Knobs.ReadExact("PATH")),
+                engine.Clock, authorize, Path.GetTempPath(), ShellResolver.ProbeEnvironment(engine.Knobs),
+                (path string) -> workspace == nil || workspace.TargetForPath(path).Kind == "local")
+            return await search.InvokeAsync(input, cwd, token).ConfigureAwait(false)
         }
         let (claim, failure) = ClaimAtCallStart(route, surface, name)
         if claim == nil {

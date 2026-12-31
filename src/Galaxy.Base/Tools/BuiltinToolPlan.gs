@@ -11,7 +11,7 @@ import System.Text.Json
 
 internal data class BuiltinToolFacts(IsWindows bool, Offline bool, EditingStyle string, SearchName string,
                                    CustomTools bool, RequestedTools ImmutableArray[string],
-                                   EditBatchingAblation bool = false)
+                                   EditBatchingAblation bool = false, CredentialGuard bool = false)
 
 internal data class BuiltinToolDefinition(Name string, Description string, IsCustom bool = false,
                                           Grammar string? = nil, InputSchema JsonElement? = nil,
@@ -45,9 +45,9 @@ internal shared class BuiltinToolPlan {
     private let runPowerShell BuiltinToolDefinition = BuiltinToolDefinition("powershell", "Run a PowerShell command.", InputSchema: runSchema)
     private let bashLifecycle []BuiltinToolDefinition = ShellLifecycle(runBash.Name)
     private let powerShellLifecycle []BuiltinToolDefinition = ShellLifecycle(runPowerShell.Name)
-    private let grep BuiltinToolDefinition = BuiltinToolDefinition("grep", "Search file contents.")
+    private let grep BuiltinToolDefinition = SearchToolDescriptors.Grep("grep", false)
     private let rg BuiltinToolDefinition = grep with { Name = "rg" }
-    private let glob BuiltinToolDefinition = BuiltinToolDefinition("glob", "Find files by glob pattern.")
+    private let glob BuiltinToolDefinition = SearchToolDescriptors.Glob
     internal let ViewDescription string = String.Join("\n", []string{
         "Shows files, images, and directories.",
         "* Images return base64 and MIME type.",
@@ -190,7 +190,9 @@ internal shared class BuiltinToolPlan {
                               applyPatch BuiltinToolDefinition? = nil) IEnumerable[BuiltinToolDefinition] -> switch row {
         case BuiltinToolRow.Shell: []BuiltinToolDefinition{RunShell(facts.IsWindows)}
         case BuiltinToolRow.OtherShells: if facts.IsWindows { powerShellLifecycle } else { bashLifecycle }
-        case BuiltinToolRow.Search: []BuiltinToolDefinition{if facts.SearchName == "rg" { rg } else { grep }, glob}
+        case BuiltinToolRow.Search: []BuiltinToolDefinition{
+            if facts.CredentialGuard { SearchToolDescriptors.Grep(facts.SearchName, true) }
+            else if facts.SearchName == "rg" { rg } else { grep }, glob}
         case BuiltinToolRow.Editing: if facts.EditingStyle == "apply-patch" && applyPatch != nil {
             []BuiltinToolDefinition{ResolveFreeform(applyPatch, facts.CustomTools), view}
         } else { []BuiltinToolDefinition{view, create, if facts.EditBatchingAblation { ablatedEdit } else { edit }} }

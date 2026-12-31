@@ -46,6 +46,23 @@ public shared class StringKeys {
     public let S08_006 string = "S08-006"
     public let S08_007 string = "S08-007"
     public let S08_012 string = "S08-012"
+    public let S08_015 string = "S08-015"
+    public let S08_016 string = "S08-016"
+    public let S08_017 string = "S08-017"
+    public let S08_018 string = "S08-018"
+    public let S08_019 string = "S08-019"
+    public let S08_020 string = "S08-020"
+    public let S08_021 string = "S08-021"
+    public let S08_022 string = "S08-022"
+    public let S08_024 string = "S08-024"
+    public let S08_025 string = "S08-025"
+    public let S08_026 string = "S08-026"
+    public let S08_027 string = "S08-027"
+    public let S08_028 string = "S08-028"
+    public let S08_029 string = "S08-029"
+    public let S08_030 string = "S08-030"
+    public let S08_031 string = "S08-031"
+    public let SX_029 string = "SX-029"
     public let S08_041 string = "S08-041"
     public let S08_042 string = "S08-042"
     public let S08_043 string = "S08-043"
@@ -55,6 +72,7 @@ public shared class StringKeys {
     public let S08_047 string = "S08-047"
     public let S08_048 string = "S08-048"
     public let S08_049 string = "S08-049"
+    public let S08_111 string = "S08-111"
     public let S08_112 string = "S08-112"
     public let S08_125 string = "S08-125"
     public let S08_126 string = "S08-126"
@@ -353,6 +371,41 @@ public shared class InterfaceStrings {
         StringEntry("S08-064", "<note>Content truncated. Call the fetch tool with a start_index of <n> to get more content.</note>",
             "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry("S08-065", "<error>No more content available.</error>"),
+        StringEntry.Literal(StringKeys.S08_015, "No command provided. Please supply a valid command to execute."),
+        StringEntry(StringKeys.S08_016,
+            "Invalid initial_wait value <v>. Please supply a valid initial_wait value in seconds between 0 and <max>.", "",
+            []SlotBinding{SlotBinding("v", "v"), SlotBinding("max", "max")}),
+        StringEntry(StringKeys.S08_017, "The command is still running but hasn't produced output yet. {contract}",
+            "You will be automatically notified when it ends; if you need it to finish, end your response without any tool calls " +
+            "and wait for that notification, or use <stop tool> to stop the command.",
+            []SlotBinding{SlotBinding("stop tool", "stop tool")}),
+        StringEntry(StringKeys.S08_018, "The command is still running. {contract}",
+            "You will be automatically notified when it ends; if you need it to finish, end your response without any tool calls " +
+            "and wait for that notification. To stop it instead, use <stop tool>.",
+            []SlotBinding{SlotBinding("stop tool", "stop tool")}),
+        StringEntry(StringKeys.S08_019,
+            "The command is still running but hasn't produced output yet. Use <read tool> to continue waiting, or <stop tool> to stop it.", "",
+            []SlotBinding{SlotBinding("read tool", "read tool"), SlotBinding("stop tool", "stop tool")}),
+        StringEntry(StringKeys.S08_020,
+            "The command is still running. Use <read tool> to continue waiting for output, or <stop tool> to stop it.", "",
+            []SlotBinding{SlotBinding("read tool", "read tool"), SlotBinding("stop tool", "stop tool")}),
+        StringEntry.Literal(StringKeys.S08_021, " You will be automatically notified when it completes."),
+        StringEntry(StringKeys.S08_022, "<command with shellId: <N> moved to background by the user. {contract}>",
+            "The user has already seen a confirmation in the UI. You **must not** reply to the user about the move or " +
+            "make any more tool calls for this command; wait for the user's next instruction.",
+            []SlotBinding{SlotBinding("N", "N")}),
+        StringEntry(StringKeys.S08_024, "shellId: <id> was already stopped via <stop tool>.", "",
+            []SlotBinding{SlotBinding("id", "id"), SlotBinding("stop tool", "stop tool")}),
+        StringEntry(StringKeys.S08_025, "shellId: <id> exited with code <code>.", "",
+            []SlotBinding{SlotBinding("id", "id"), SlotBinding("code", "code")}),
+        StringEntry(StringKeys.S08_026, "shellId: <id> exited due to a command error.", "", []SlotBinding{SlotBinding("id", "id")}),
+        StringEntry(StringKeys.S08_027, "shellId: <id> has already completed with exit code <code>.", "",
+            []SlotBinding{SlotBinding("id", "id"), SlotBinding("code", "code")}),
+        StringEntry(StringKeys.S08_028, "shellId: <id> has already completed.", "", []SlotBinding{SlotBinding("id", "id")}),
+        StringEntry(StringKeys.S08_029, "shellId: <id> was reclaimed and is no longer available.", "", []SlotBinding{SlotBinding("id", "id")}),
+        StringEntry(StringKeys.S08_030, "shellId: <id> is no longer available.", "", []SlotBinding{SlotBinding("id", "id")}),
+        StringEntry(StringKeys.S08_031, "shellId: <id> not found or was never created. Please supply a valid shell ID.", "",
+            []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S08_041,
             "Parent directory <dir> does not exist. You need to create it before creating the file.", "",
             []SlotBinding{SlotBinding("dir", "dir")}),
@@ -370,6 +423,7 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S08_047, "No changes made; try again with a more specific old_str."),
         StringEntry.Literal(StringKeys.S08_048, "Invalid inputs: old_str is required"),
         StringEntry.Literal(StringKeys.S08_049, "Invalid inputs: new_str is required"),
+        StringEntry.Literal(StringKeys.S08_111, "pty requires mode \"async\" and cannot be combined with detach."),
         StringEntry(StringKeys.S08_112, "Invalid until pattern: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry.Literal(StringKeys.S08_125, "Use either edits or old_str, new_str and replace_all, not both."),
         StringEntry(StringKeys.S08_126, "Replaced <n> occurrence(s) in <path>.", "",
@@ -571,7 +625,7 @@ public shared class InterfaceStrings {
         }, "", []SlotBinding{SlotBinding("entry", "entry"), SlotBinding("list", "list"), SlotBinding("names", "names")}),
         StringEntry.Literal("SX-027", "Tool call has no resolvable name (missing function.name / custom.name)."),
         StringEntry("SX-028", "Expected JSON object but got <kind>", "", []SlotBinding{SlotBinding("kind", "kind")}),
-        StringEntry("SX-029", "Waiting up to <seconds> second<s> for command output", "",
+        StringEntry(StringKeys.SX_029, "Waiting up to <seconds> second<s> for command output", "",
             []SlotBinding{SlotBinding("s", "s"), SlotBinding("seconds", "seconds")}),
         StringEntry("SX-060", []string{
             "\"<field>\": Required",

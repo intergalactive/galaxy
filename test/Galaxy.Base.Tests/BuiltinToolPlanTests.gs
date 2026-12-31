@@ -18,6 +18,33 @@ import Xunit
 
 public class BuiltinToolPlanTests {
     @Fact
+    public func EveryRegisteredBuiltinNameUsesTheModelAlphabetAndLength() {
+        let names = BuiltinToolPlan.Catalog().Select(tool -> tool.Name).ToArray()
+        Assert.Contains("create", names)
+        Assert.Contains("edit", names)
+        for name in names { Assert.Matches("\\A[A-Za-z0-9_-]{1,64}\\z", name) }
+    }
+
+    @Theory
+    @InlineData(false, "bash")
+    @InlineData(true, "powershell")
+    public func ShellDescriptorsExposeOnlyThePlatformFamilyAndOrderedSchemas(windows bool, family string) {
+        let tools = BuiltinToolPlan.Assemble(Facts() with { IsWindows = windows }).Tools
+        let expected = [](string, []string, []string){
+            (family, []string{"command", "description", "shellId", "mode", "detach", "initial_wait"}, []string{"command", "description"}),
+            ("read_" + family, []string{"shellId", "delay", "until"}, []string{"shellId", "delay"}),
+            ("stop_" + family, []string{"shellId"}, []string{"shellId"}),
+            ("list_" + family, []string{}, []string{})}
+        for (name, properties, required) in expected {
+            let schema = Assert.Single(tools.Where(tool -> tool.Name == name)).InputSchema.Value
+            Assert.Equal(properties, schema.GetProperty("properties").EnumerateObject().Select(field -> field.Name).ToArray())
+            Assert.Equal(required, schema.GetProperty("required").EnumerateArray().Select(field -> field.GetString()).ToArray())
+        }
+        let other = if windows { "bash" } else { "powershell" }
+        Assert.DoesNotContain(tools, tool -> tool.Name == other || tool.Name.EndsWith("_" + other, StringComparison.Ordinal))
+    }
+
+    @Fact
     public func GitHubAndCiReserveTheLastAssemblyRowsWithoutOfferingTools() {
         let rows = Enum.GetValues[BuiltinToolRow]()
         Assert.Equal(26, rows.Length)

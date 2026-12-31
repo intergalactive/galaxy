@@ -40,6 +40,7 @@ internal class RequestDispatch {
     private let eventGates List[SessionAttachment] = List[SessionAttachment]()
     private let preserveResultBytes bool
     private var sealedDispatch bool
+    private var messageSegmentChars int32 = 1024 * 1024
     internal prop HandshakeReply PreparedHandshake?
     internal prop SessionLease IDisposable?
     internal prop ToolSetSlot ToolSetOrder.Slot?
@@ -47,7 +48,13 @@ internal class RequestDispatch {
     internal prop RequestKey string? { get; init; }
     internal prop OnReplyFailure Action? { get; init; }
     // Tests shrink the segments to split escapes and surrogate pairs.
-    internal prop MessageSegmentChars int32 { get; init; }
+    internal prop MessageSegmentChars int32 {
+        get -> messageSegmentChars
+        init {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value, nameof(MessageSegmentChars))
+            messageSegmentChars = value
+        }
+    }
     internal prop AbandonedEventGateCleanup Task? { get; private set; }
     internal var ResumeReply Func[JsonElement, IReadOnlyList[ReadOnlyMemory[uint8]], bool]? = nil
     internal var BeforeResumeReply Func[CancellationToken, Task]? = nil
@@ -55,7 +62,6 @@ internal class RequestDispatch {
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
-        MessageSegmentChars = 1024 * 1024
     }
 
     internal func RegisterEventGate(attachment SessionAttachment) {

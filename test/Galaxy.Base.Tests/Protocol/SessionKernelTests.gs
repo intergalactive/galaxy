@@ -420,6 +420,54 @@ public class SessionKernelTests {
         Assert.Equal(before, route.Events.DurableEventCount())
     }
 
+    @Theory
+    @InlineData("outputDir")
+    @InlineData("pathSeparator")
+    public async func MalformedLargeOutputDoesNotPublishCreateOrAcknowledgeWarmResume(field string) Task {
+        using let directory = TestTempDirectory("large-output-atomic")
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), dataDirectory: directory.Path)
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let peer = engine.OpenConnection(authenticated: true)
+        owner.RecordClient(nil, false, true)
+        peer.RecordClient(nil, false, true)
+        let ownerFrames = Channel.CreateUnbounded[JsonElement]()
+        let ownerWriter = owner.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(ownerFrames), UnexpectedWriterFailure)
+        let invalid = "\"largeOutput\":{\"$field\":\"\\uD800\"}"
+        let create = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":" +
+            "{\"sessionId\":\"spill-atomic\",\"availableTools\":[\"glob\"],$invalid}}"
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(create))))
+        await engine.Requests.Start(owner, request, ownerWriter).Completion.WaitAsync(watchdog)
+        let reply = await ReadFlagReplyAsync(ownerFrames.Reader)
+        Assert.True(reply.TryGetProperty("error", out let createError), "Expected an error reply, got: ${reply.GetRawText()}")
+        Assert.Equal(1, reply.GetProperty("id").GetInt32())
+        Assert.Equal(-32602, createError.GetProperty("code").GetInt32())
+        Assert.Contains(field, createError.GetProperty("message").GetString())
+        Assert.Null(engine.FindSession("spill-atomic"))
+
+        let _ = await CreateAsync(owner,
+            "{\"sessionId\":\"spill-atomic\",\"availableTools\":[\"glob\"],\"largeOutput\":{\"maxSizeBytes\":4096}}")
+        let session = engine.FindSession("spill-atomic")!!
+        let route = session.Route!!
+        await route.Events.DrainAsync().WaitAsync(watchdog)
+        let before = route.Events.DurableEventCount()
+        let peerFrames = Channel.CreateUnbounded[JsonElement]()
+        let peerWriter = peer.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(peerFrames), UnexpectedWriterFailure)
+        let pending = StartResume(engine, peer, peerWriter, 2,
+            "{\"sessionId\":\"spill-atomic\",\"availableTools\":[],\"streaming\":true,$invalid}")
+        let resumeReply = await ReadFlagReplyAsync(peerFrames.Reader)
+        Assert.True(resumeReply.TryGetProperty("error", out let resumeError),
+            "Expected an error reply, got: ${resumeReply.GetRawText()}")
+        Assert.Equal(2, resumeReply.GetProperty("id").GetInt32())
+        await pending.WaitAsync(watchdog)
+        Assert.Equal(-32602, resumeError.GetProperty("code").GetInt32())
+        Assert.Contains(field, resumeError.GetProperty("message").GetString())
+        Assert.False(peer.HasOwningAttachment(session))
+        Assert.False(session.TurnLoop.Streaming)
+        Assert.Contains("glob", route.Tools.Policy.Available)
+        Assert.Equal(LargeOutputConfig(MaxSizeBytes: 4096L), route.LargeOutput.Session)
+        Assert.Equal(before, route.Events.DurableEventCount())
+    }
+
     @OsFact(TestOs.Unix, "Uses the native Bash executable.")
     public async func ShellOptionsApplyToNewRecordsAndChildDoesNotOwnTheManager() Task {
         using let directory = TestTempDirectory("shell-lifecycle")

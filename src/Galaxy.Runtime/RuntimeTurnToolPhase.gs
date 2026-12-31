@@ -5,7 +5,9 @@ import Galaxy.Runtime.Tools
 import Galaxy.Base.Protocol
 import Galaxy.Base.Tools
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
+import System.Diagnostics
 import System.Linq
 import System.Text.Json
 import System.Threading
@@ -14,6 +16,55 @@ import System.Threading.Tasks
 internal sealed class RuntimeTurnToolPhaseFactory : ITurnToolPhaseFactory {
     public prop FeatureId string -> "turn-tool-phase"
     public func Create(clock TimeProvider) ITurnToolPhase -> RuntimeTurnToolPhase(clock)
+}
+
+// The interim execute_tool span of 13 §7.2; the full span and its exporter wiring arrive with the telemetry phase.
+internal shared class ToolTelemetry {
+    internal let SpillSourceCallIdAttribute string = "galaxy.tool.spill_source_call_id"
+    private let Sources ConcurrentDictionary[string, ActivitySource] =
+        ConcurrentDictionary[string, ActivitySource](StringComparer.Ordinal)
+
+    // sourceName is the runtime ActivitySource name, GALAXY_OTEL_SOURCE_NAME or "galaxy".
+    internal func Start(sourceName string, callId string, toolName string?) Activity? {
+        let name = toolName ?? ""
+        let source = Sources.GetOrAdd(sourceName, key -> ActivitySource(key))
+        let span = source.StartActivity("execute_tool " + name, ActivityKind.Internal)
+        if let started = span {
+            let _ = started.SetTag("gen_ai.operation.name", "execute_tool")
+            let _ = started.SetTag("gen_ai.tool.name", name)
+            let _ = started.SetTag("gen_ai.tool.call.id", callId)
+        }
+        return span
+    }
+}
+
+internal sealed class TurnOutputProcessor(inner ITurnToolOutputProcessor) : IToolOutputProcessor {
+    shared {
+        internal func Adapt(processor ITurnToolOutputProcessor?) IToolOutputProcessor? ->
+            if let inner = processor { TurnOutputProcessor(inner) } else { nil }
+    }
+
+    public func StartCall(callId string, toolName string?) IToolOutputCall ->
+        CallOccurrence(inner, callId, toolName, ToolTelemetry.Start(inner.TelemetrySourceName, callId, toolName))
+
+    // The handle owns a single occurrence even when the provider repeats a call ID.
+    private sealed class CallOccurrence(inner ITurnToolOutputProcessor, callId string,
+                                        toolName string?, span Activity?) : IToolOutputCall {
+        public async func ProcessAsync(text string, sessionLog string?, token CancellationToken) Task[ToolProcessedOutput] {
+            let shaped = await inner.ProcessAsync(TurnToolOutput(callId, toolName, text, sessionLog), token).ConfigureAwait(false)
+            if let activity = span {
+                for fact in shaped.Facts { let _ = activity.SetTag(fact.Key, fact.Value) }
+            }
+            return ToolProcessedOutput(shaped.Text, shaped.SessionLog)
+        }
+
+        public func RecordRead(path string) {
+            guard let activity = span else { return }
+            if let source = inner.SpillSource(path) { let _ = activity.SetTag(ToolTelemetry.SpillSourceCallIdAttribute, source) }
+        }
+
+        public func Dispose() { span?.Dispose() }
+    }
 }
 
 internal sealed class RuntimeTurnToolPhase(clock TimeProvider) : ITurnToolPhase {
@@ -64,7 +115,7 @@ internal sealed class RuntimeTurnToolPhase(clock TimeProvider) : ITurnToolPhase 
                 }
                 return nil
             })
-        let pending = sequencer.InvokeAsync(phase, SessionToolInvoker(HostOwnsEffects()), HostBackend(batch, clock), token, callbacks)
+        let pending = sequencer.InvokeAsync(phase, SessionToolInvoker(HostOwnsEffects(), TurnOutputProcessor.Adapt(batch.Output)), HostBackend(batch, clock), token, callbacks)
         let outcome = await pending.ConfigureAwait(false)
         let messages = List[TurnToolInjection]()
         for execution in outcome.Executions {

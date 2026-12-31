@@ -166,6 +166,13 @@ public interface IWorkspaceFiles {
     func ProbeChangeAsync(path string, token CancellationToken) ValueTask[string?];
 }
 
+internal data class PrivateFile(NativePath string, Stream Stream)
+
+// Returns the resolved path used for exclusive owner-only creation (mode 0600 or an owner-only DACL).
+internal interface IPrivateFileCreation {
+    func CreatePrivateAsync(path string, token CancellationToken) ValueTask[PrivateFile];
+}
+
 public interface IWorkspaceLocalPaths {
     // Nil means network or device syntax was rejected before traversing it. Missing entries still throw.
     func RealPathWithoutNetworkAsync(path string, token CancellationToken) ValueTask[string?];

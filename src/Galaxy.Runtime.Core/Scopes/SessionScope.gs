@@ -654,6 +654,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                 for connection in Attachments.Snapshot() { connection.DetachSession(this) }
             }
             await Engine.Routes.CompleteDisposalAsync(key).ConfigureAwait(false)
+            await Engine.Process.SpillCleanup.RetryAsync().ConfigureAwait(false)
         }
     }
 
@@ -693,11 +694,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             failure ??= cleanup
         }
         if !IsDisposalCurrent(route) { return failure }
-        if kind != nil && !mustDestroy {
-            let cleanup = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
-                host.CleanupLargeOutputAsync(this))).ConfigureAwait(false)
-            failure ??= cleanup
-        }
+        // Large-output cleanup follows every final teardown of the root session, with or without a close reason.
+        let largeOutput = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
+            host.CleanupLargeOutputAsync(this))).ConfigureAwait(false)
+        failure ??= largeOutput
         if !IsDisposalCurrent(route) { return failure }
         let finalize = await CaptureCloseFailureAsync(Engine.InvokeWorkAsync(() ->
             host.FinalizeSessionCloseAsync(this))).ConfigureAwait(false)

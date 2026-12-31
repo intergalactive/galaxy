@@ -4,6 +4,8 @@ import System
 import Galaxy.Shared
 import System.Collections.Generic
 import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
 
 public data class ToolResult(TextResultForLlm string, ResultType ToolResultType, SessionLog string? = nil,
                              Error string? = nil, BinaryResultsForLlm JsonElement? = nil, Contents JsonElement? = nil,
@@ -24,14 +26,31 @@ public data class ToolExecutionEnvelope(DurationMs long, OriginalCall ToolCall, 
                                         CommittedFileEdits IReadOnlyList[ToolFileEdit]? = nil, ToolUsage JsonElement? = nil,
                                         Dispatched bool = false)
 
-internal shared class ToolResultShaping {
-    internal func Shape(call ToolCall, backend ToolBackendResult) ToolExecutionEnvelope {
-        let result = if call.Caller != nil { backend.Result } else { ProcessOutput(backend.Result) }
-        return ToolExecutionEnvelope(backend.DurationMs, call, result, backend.FileEdits, backend.ToolUsage, backend.Dispatched)
-    }
+// Step 4 output: the processed model text and session log.
+public data class ToolProcessedOutput(Text string, SessionLog string?)
 
-    // Large-output processing and spill attribution attach here, never on the raw program-child path.
-    private func ProcessOutput(result ToolResult) ToolResult -> result
+// Large-output processing (step 4), spill attribution (step 5) and the execute_tool span of the session that owns
+// the call. The host implements it, so this assembly stays free of file, clock and telemetry access.
+public interface IToolOutputProcessor {
+    func StartCall(callId string, toolName string?) IToolOutputCall;
+}
+
+public interface IToolOutputCall : IDisposable, IToolReadObserver {
+    func ProcessAsync(text string, sessionLog string?, token CancellationToken) Task[ToolProcessedOutput];
+}
+
+internal shared class ToolResultShaping {
+    internal func Shape(call ToolCall, backend ToolBackendResult) ToolExecutionEnvelope ->
+        ToolExecutionEnvelope(backend.DurationMs, call, backend.Result, backend.FileEdits, backend.ToolUsage, backend.Dispatched)
+
+    // Large-output processing never runs on the raw program-child path or for a result that opts out.
+    internal func Skips(call ToolCall, result ToolResult) bool -> call.Caller != nil || result.SkipLargeOutputProcessing
+
+    internal func Apply(shaped ToolExecutionEnvelope, processed ToolProcessedOutput) ToolExecutionEnvelope {
+        let result = shaped.ToolResult
+        if processed.Text == result.TextResultForLlm && processed.SessionLog == result.SessionLog { return shaped }
+        return shaped with { ToolResult = result with { TextResultForLlm = processed.Text, SessionLog = processed.SessionLog } }
+    }
 }
 
 public shared class ToolResultNormalization {

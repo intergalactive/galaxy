@@ -185,9 +185,10 @@ public class EnvironmentKnobRegistry {
             EnvironmentKnobDefinition("GALAXY_LARGE_OUTPUT_THRESHOLD_BYTES", "20480", "Default tool output spill threshold in bytes."),
             EnvironmentKnobDefinition("GALAXY_KEEP_TEMP_FILES", "off", "Keep temporary tool output after session close."),
             EnvironmentKnobDefinition("GALAXY_OTEL_SOURCE_NAME", "galaxy", "Instrumentation scope name."),
-            EnvironmentKnobDefinition("PATH", "unset", "Executable search path for prepared prompt context."),
-            EnvironmentKnobDefinition("HOME", "unset", "Unix home directory for prepared prompt context."),
-            EnvironmentKnobDefinition("USERPROFILE", "unset", "Windows home directory for prepared prompt context."),
+            EnvironmentKnobDefinition("PATH", "unset", "Executable search path for prepared prompt context and Git."),
+            EnvironmentKnobDefinition("HOME", "unset", "Unix home directory for prepared prompt context and Git."),
+            EnvironmentKnobDefinition("USERPROFILE", "unset", "Windows home directory for prepared prompt context and Git."),
+            EnvironmentKnobDefinition("SystemRoot", "unset", "Windows system directory root for Git child processes."),
             EnvironmentKnobDefinition("GH_HOST", "unset", "GitHub CLI host for prepared prompt context.")
         }
 

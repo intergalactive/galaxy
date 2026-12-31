@@ -43,7 +43,7 @@ internal data class SessionToolSurface(Tools ImmutableArray[SessionTool], Diagno
 
     internal func PromptBlocks() string ->
         string.Join("\n", Tools.Where(tool -> tool.Source == SessionToolSource.Builtin && !string.IsNullOrEmpty(tool.Instructions))
-            .Select(tool -> "<" + tool.Name + ">\n" + tool.Instructions + "\n</" + tool.Name + ">"))
+            .Select(tool -> ModelVisibleTags.ToolInstructions(tool.Name, tool.Instructions!!)))
 }
 
 internal sealed class SessionToolInputs(requested ImmutableArray[string], external ImmutableArray[SessionTool],
@@ -79,10 +79,12 @@ internal sealed class SessionToolInputs(requested ImmutableArray[string], extern
         SessionToolInputs(requested, definitions, agent, mcp, builtinInstructions,
             ExternalToolDefinitions.WireFor(definitions), discoverMcp)
 
-    internal func ResolveFacts(route LiveSession, model ModelIdentity?, windows bool) BuiltinToolFacts {
+    internal func ResolveFacts(route LiveSession, model ModelIdentity?, windows bool,
+                               shellNotifications bool? = nil) BuiltinToolFacts {
         return SessionToolComposition.ResolveFacts(route.Model.Providers, model,
             route.Scope.Engine.Fetch.Admission.Offline, windows, requested) with {
-            EditBatchingAblation = route.Settings.FeatureFlags.IsEnabled("EDIT_BATCHING_EXAMPLES_ABLATION")
+            EditBatchingAblation = route.Settings.FeatureFlags.IsEnabled("EDIT_BATCHING_EXAMPLES_ABLATION"),
+            ShellNotifications = shellNotifications ?? route.Services.Shells.HasNotifications
         }
     }
 
@@ -151,7 +153,8 @@ internal shared class SessionToolComposition {
                        requested ImmutableArray[string]) BuiltinToolFacts {
         let variant = policies.ToolVariantFor(policy)
         return BuiltinToolFacts(windows, offline, variant.EditingToolsStyle, variant.GrepToolName,
-            policy.Supports.TryGetValue("customTools", out let custom) && custom.ValueKind == JsonValueKind.True, requested)
+            policy.Supports.TryGetValue("customTools", out let custom) && custom.ValueKind == JsonValueKind.True, requested,
+            IsLinux: !windows && OperatingSystem.IsLinux())
     }
 
     internal func Compose(builtins ImmutableArray[SessionTool], mcp ImmutableArray[SessionTool],

@@ -91,13 +91,13 @@ internal data class SessionToolConfiguration(Policy SessionToolPolicy, Inputs Se
                                              Surface SessionToolSurface? = nil, Builtins SessionBuiltinTools? = nil,
                                              Registrations ImmutableArray[ExternalToolRegistration] = default(ImmutableArray[ExternalToolRegistration])) {
     internal func BuildSurface(route LiveSession, model ModelIdentity?, discoverMcp bool = false,
-                               diagnostics bool = false) SessionToolConfiguration {
+                               diagnostics bool = false, shellNotifications bool? = nil) SessionToolConfiguration {
         guard let original = Inputs else { return this }
         let inputs = if discoverMcp { original.RefreshMcp() } else { original }
         let bound = if model != nil && model.Provider == nil {
             route.Model.Providers.ResolveModel(model.SelectionId)?.Identity
         } else { model }
-        let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound, OperatingSystem.IsWindows()), Policy,
+        let (surface, builtins) = inputs.Build(inputs.ResolveFacts(route, bound, OperatingSystem.IsWindows(), shellNotifications), Policy,
             route.AgentTree.Depth == 0, diagnostics: diagnostics)
         return this with { Inputs = inputs, Surface = surface, Builtins = builtins }
     }
@@ -343,6 +343,9 @@ internal sealed class SessionServicesState(hostEvents SessionHostEvents, tasks O
     internal func SetShellNotifications(enabled bool) {
         if inheritedShells == nil { ownedShells.SetSystemNotifications(enabled) }
     }
+
+    internal func ShellNotificationsAfterResume(enabled bool) bool ->
+        inheritedShells?.HasNotifications ?? ownedShells.HasNotificationsAfterResume(enabled)
     internal let HostEvents SessionHostEvents = hostEvents
     internal let Tasks OwnedTaskScope = tasks
     internal let Slots ScopeSlots = ScopeSlots()

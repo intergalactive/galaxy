@@ -10,7 +10,8 @@ import System.Text.Json
 
 internal data class BuiltinToolFacts(IsWindows bool, Offline bool, EditingStyle string, SearchName string,
                                    CustomTools bool, RequestedTools ImmutableArray[string],
-                                   EditBatchingAblation bool = false)
+                                   EditBatchingAblation bool = false, IsLinux bool = false,
+                                   ShellNotifications bool = false)
 
 internal data class BuiltinToolDefinition(Name string, Description string, IsCustom bool = false,
                                           Grammar string? = nil, InputSchema JsonElement? = nil,
@@ -27,12 +28,14 @@ internal enum BuiltinToolRow {
 
 internal shared class BuiltinToolPlan {
     public const DefaultShellWaitSeconds int32 = 30
+    internal const MaxShellWaitSeconds int32 = 600
     // Assembly positions are independent of ToolOrder ranks.
     private let rows []BuiltinToolRow = Enum.GetValues[BuiltinToolRow]()
     private let runSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{" +
         "\"command\":{\"type\":\"string\"},\"description\":{\"type\":\"string\",\"maxLength\":100}," +
         "\"shellId\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"sync\",\"async\"],\"default\":\"sync\"}," +
-        "\"detach\":{\"type\":\"boolean\",\"default\":false},\"initial_wait\":{\"type\":\"number\",\"default\":30}}," +
+        "\"detach\":{\"type\":\"boolean\",\"default\":false},\"initial_wait\":{\"type\":\"number\",\"default\":" +
+        DefaultShellWaitSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}}," +
         "\"required\":[\"command\",\"description\"]}")
     private let readSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{" +
         "\"shellId\":{\"type\":\"string\"},\"delay\":{\"type\":\"number\",\"minimum\":0}," +
@@ -40,10 +43,22 @@ internal shared class BuiltinToolPlan {
     private let stopSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{" +
         "\"shellId\":{\"type\":\"string\"}},\"required\":[\"shellId\"]}")
     private let listSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{},\"required\":[]}")
-    private let runBash BuiltinToolDefinition = BuiltinToolDefinition("bash", "Run a Bash command.", InputSchema: runSchema)
-    private let runPowerShell BuiltinToolDefinition = BuiltinToolDefinition("powershell", "Run a PowerShell command.", InputSchema: runSchema)
-    private let bashLifecycle []BuiltinToolDefinition = ShellLifecycle(runBash.Name)
-    private let powerShellLifecycle []BuiltinToolDefinition = ShellLifecycle(runPowerShell.Name)
+    private let shellVariants []ShellVariant = []ShellVariant{
+        ShellVariant(false, false, false), ShellVariant(false, false, true),
+        ShellVariant(false, true, false), ShellVariant(false, true, true),
+        ShellVariant(true, false, false), ShellVariant(true, false, true)
+    }
+
+    private sealed class ShellVariant {
+        internal let Run BuiltinToolDefinition
+        internal let Lifecycle []BuiltinToolDefinition
+
+        internal init(windows bool, linux bool, notifications bool) {
+            let text = ShellDescriptionText(windows, linux, notifications)
+            Run = text.Run(runSchema)
+            Lifecycle = []BuiltinToolDefinition{text.Read(readSchema), text.Stop(stopSchema), text.List(listSchema)}
+        }
+    }
     private let grep BuiltinToolDefinition = BuiltinToolDefinition("grep", "Search file contents.")
     private let rg BuiltinToolDefinition = grep with { Name = "rg" }
     private let glob BuiltinToolDefinition = BuiltinToolDefinition("glob", "Find files by glob pattern.")
@@ -169,8 +184,8 @@ internal shared class BuiltinToolPlan {
 
     internal func Materialize(row BuiltinToolRow, facts BuiltinToolFacts,
                               applyPatch BuiltinToolDefinition? = nil) IEnumerable[BuiltinToolDefinition] -> switch row {
-        case BuiltinToolRow.Shell: []BuiltinToolDefinition{RunShell(facts.IsWindows)}
-        case BuiltinToolRow.OtherShells: if facts.IsWindows { powerShellLifecycle } else { bashLifecycle }
+        case BuiltinToolRow.Shell: []BuiltinToolDefinition{ShellFor(facts).Run}
+        case BuiltinToolRow.OtherShells: ShellFor(facts).Lifecycle
         case BuiltinToolRow.Search: []BuiltinToolDefinition{if facts.SearchName == "rg" { rg } else { grep }, glob}
         case BuiltinToolRow.Editing: if facts.EditingStyle == "apply-patch" && applyPatch != nil {
             []BuiltinToolDefinition{ResolveFreeform(applyPatch, facts.CustomTools), view}
@@ -181,12 +196,11 @@ internal shared class BuiltinToolPlan {
     // Every built-in this build can materialize, on either platform and with either search name.
     public func Catalog() ImmutableArray[BuiltinToolDefinition] {
         let tools = List[BuiltinToolDefinition]()
-        tools.Add(runBash)
-        tools.Add(runPowerShell)
-        tools.AddRange(bashLifecycle)
-        tools.AddRange(powerShellLifecycle)
-        tools.Add(ShellInput(runBash.Name))
-        tools.Add(ShellInput(runPowerShell.Name))
+        for variant in []ShellVariant{shellVariants[0], shellVariants[4]} {
+            tools.Add(variant.Run)
+            tools.AddRange(variant.Lifecycle)
+            tools.Add(ShellInput(variant.Run.Name))
+        }
         tools.AddRange([]BuiltinToolDefinition{grep, rg, glob, canonicalApplyPatch, view, create, edit, readMemories, taskComplete})
         return ToolOrder.Builtins[BuiltinToolDefinition](tools, (tool BuiltinToolDefinition) -> tool.Name)
     }
@@ -198,9 +212,11 @@ internal shared class BuiltinToolPlan {
             "view" or "create" or "edit" or "apply_patch" or "edit_notebook" or
             "grep" or "rg" or "glob" or "web_fetch" or "web_search"
 
-    internal func ShellName(windows bool) string -> RunShell(windows).Name
+    internal func ShellName(windows bool) string -> if windows { ModelVisibleTags.PowerShell } else { ModelVisibleTags.Bash }
 
-    private func RunShell(windows bool) BuiltinToolDefinition -> if windows { runPowerShell } else { runBash }
+    private func ShellFor(facts BuiltinToolFacts) ShellVariant ->
+        shellVariants[(if facts.IsWindows { 4 } else if facts.IsLinux { 2 } else { 0 }) +
+            (if facts.ShellNotifications { 1 } else { 0 })]
 
     private func Requested(name string, requested HashSet[string]) bool {
         if requested.Contains(name) || requested.Contains("builtin:" + name) { return true }
@@ -230,12 +246,6 @@ internal shared class BuiltinToolPlan {
         writer.Flush()
         using let schema = JsonDocument.Parse(buffer.WrittenMemory)
         return tool with { IsCustom = false, Grammar = nil, InputSchema = schema.RootElement.Clone() }
-    }
-
-    private func ShellLifecycle(shell string) []BuiltinToolDefinition -> []BuiltinToolDefinition{
-        BuiltinToolDefinition("read_" + shell, "Read output from a shell session.", InputSchema: readSchema),
-        BuiltinToolDefinition("stop_" + shell, "Stop a shell session.", InputSchema: stopSchema),
-        BuiltinToolDefinition("list_" + shell, "List shell sessions.", InputSchema: listSchema)
     }
 
     private func ShellInput(shell string) BuiltinToolDefinition ->

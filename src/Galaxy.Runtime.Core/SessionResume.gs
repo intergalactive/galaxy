@@ -86,12 +86,16 @@ internal shared class SessionResume {
             let bound = if identity != nil && identity.Provider == nil {
                 route.Model.Providers.ResolveModel(identity.SelectionId)?.Identity
             } else { identity }
+            let prompt = route.PromptInputs.PrepareResume(plan.Options)
+            let notifications = route.Services.ShellNotificationsAfterResume(
+                prompt.Features.Capabilities.Contains("system-notifications"))
             let basis = SessionToolConfiguration(narrowed.Policy, inputs)
             if !plan.External.Tools.IsEmpty {
-                let offered = basis.BuildSurface(route, bound).Surface!!
+                let offered = basis.BuildSurface(route, bound, shellNotifications: notifications).Surface!!
                 ExternalToolDefinitions.ValidateClashes(plan.External.Tools, offered.Tools)
             }
-            let tools = basis.WithRegistrations(registrations).BuildSurface(route, bound, diagnostics: true)
+            let tools = basis.WithRegistrations(registrations).BuildSurface(route, bound, diagnostics: true,
+                shellNotifications: notifications)
             let applied bool? = if plan.Options.TryGetProperty("permissionMode", out _) {
                 host.AllowsResumePermissionMode(session, plan.Permission)
             } else { nil }
@@ -100,7 +104,6 @@ internal shared class SessionResume {
                 prior?.ReasoningEffortModel, prior?.ReasoningEffortManaged, prior?.ContextTierManaged, nil,
                 plan.Effort ?? prior?.ReasoningEffort, plan.Summary ?? prior?.ReasoningSummary, plan.Verbosity ?? prior?.Verbosity,
                 if plan.Tier.ValueKind == JsonValueKind.Undefined { prior?.ContextTier ?? plan.Tier } else { plan.Tier })
-            let prompt = route.PromptInputs.PrepareResume(plan.Options)
             let (descriptor, result) = ResumeDescriptor(route, plan, tools, selection, prompt.Features, narrowed.DroppedAvailableTools,
                 applied, bound, session.TurnLoop with { SamplingSeed = plan.SamplingSeed ?? session.TurnLoop.SamplingSeed })
             let emission = if plan.Disable { nil } else {

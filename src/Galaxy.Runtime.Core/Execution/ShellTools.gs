@@ -2,7 +2,6 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Strings
 import Galaxy.Base.Tools
-import Galaxy.Runtime.Core.Prompts
 import Galaxy.Shared
 import System
 import System.Collections.Generic
@@ -19,7 +18,6 @@ internal data class ShellToolPermission(Command string, Intention string, ToolCa
 
 internal sealed class ShellTools(manager ShellManager, cwd Func[string?], clock TimeProvider, kind ShellKind,
                                 authorize Func[ShellToolPermission, TurnToolEffect?]? = nil) {
-    private const MaxInitialWaitSeconds int32 = 600
     private let family string = BuiltinToolPlan.ShellName(kind == ShellKind.PowerShell)
 
     internal async func InvokeAsync(call TurnToolCall, agentId string?, token CancellationToken) Task[TurnToolEffect] {
@@ -177,9 +175,9 @@ internal sealed class ShellTools(manager ShellManager, cwd Func[string?], clock 
             if seconds <= 0 {
                 return (0, InterfaceStrings.Format(StringKeys.S08_016,
                     []StringSlot{StringSlot("v", ShellToolMarkers.Seconds(seconds)),
-                        StringSlot("max", ShellToolMarkers.Number(MaxInitialWaitSeconds))}))
+                        StringSlot("max", ShellToolMarkers.Number(BuiltinToolPlan.MaxShellWaitSeconds))}))
             }
-            return (Math.Clamp(seconds, baseline, MaxInitialWaitSeconds), nil)
+            return (Math.Clamp(seconds, baseline, BuiltinToolPlan.MaxShellWaitSeconds), nil)
         }
 
         private func NormalizeDescription(text string) string {

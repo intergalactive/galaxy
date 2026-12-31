@@ -1,11 +1,11 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Strings
+import Galaxy.Base.Tools
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Agent
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.PromptPreparation
-import Galaxy.Runtime.Core.Prompts
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Buffers

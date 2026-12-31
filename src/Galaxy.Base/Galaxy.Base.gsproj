@@ -64,6 +64,7 @@
     <InternalsVisibleTo Include="Galaxy.Runtime.Replay" Condition="'$(TargetFramework)' == 'net11.0'" />
     <InternalsVisibleTo Include="Galaxy.Runtime.Replay.Tests" Condition="'$(TargetFramework)' == 'net11.0'" />
     <InternalsVisibleTo Include="Galaxy.Base.Tests" />
+    <InternalsVisibleTo Include="Galaxy.Architecture.Tests" Condition="'$(TargetFramework)' == 'net11.0'" />
     <InternalsVisibleTo Include="Galaxy.SchemaGen.Tests" />
     <InternalsVisibleTo Include="ConnectionTokenProbe" />
     <InternalsVisibleTo Include="ToolSurfaceProbe" Condition="'$(TargetFramework)' == 'net11.0'" />

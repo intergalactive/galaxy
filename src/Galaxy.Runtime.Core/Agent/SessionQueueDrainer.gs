@@ -907,6 +907,7 @@ internal sealed class SessionQueueDrainer {
                 return false
             }
             if !epochs.TryFinalize(epoch) || !epochs.TryClaim(epoch) || !commit() { return false }
+            if hooks.NotificationStart == nil { queue.SettleParkedNotificationWaits(reservedUntil?.Task) }
             idleOwed = false
             aborted = false
             state = SessionProcessingState.Idle

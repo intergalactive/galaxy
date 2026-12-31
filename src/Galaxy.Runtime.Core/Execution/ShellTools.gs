@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Strings
 import Galaxy.Base.Tools
+import Galaxy.Runtime.Core.Prompts
 import Galaxy.Shared
 import System
 import System.Collections.Generic
@@ -79,8 +80,8 @@ internal sealed class ShellTools(manager ShellManager, cwd Func[string?], clock 
                 TimeSpan.FromSeconds(initialWait), token, id, mode, request.Intention, toolCallId: callId,
                 agentId: agentId, shapeErrors: true).ConfigureAwait(false)
         } catch (ShellBusyException) {
-            return Failure("<command with shellId: $id is already running, wait for output with read_$family, " +
-                "stop it with stop_$family tool>", "busy", id)
+            return Failure(ModelVisibleTags.ShellCommandMarker("with shellId: $id is already running, " +
+                "wait for output with read_$family, stop it with stop_$family tool"), "busy", id)
         }
         guard let execution = run.Execution else {
             return Failure(run.RetryMessage ?? InterfaceStrings.Format(StringKeys.S08_164), "reconfigured", id)
@@ -113,8 +114,8 @@ internal sealed class ShellTools(manager ShellManager, cwd Func[string?], clock 
             return Finished(id, read.State, read.Output, read.Cwd, read.Truncated)
         }
         let text = if read.Matched {
-            ShellToolMarkers.WithOutput(read.Output, "<command with shellId: $id is still running; " +
-                "a line matched the until pattern after ${ShellToolMarkers.Seconds(read.Elapsed.TotalSeconds)} seconds>")
+            ShellToolMarkers.WithOutput(read.Output, ModelVisibleTags.ShellCommandMarker("with shellId: $id is still running; " +
+                "a line matched the until pattern after ${ShellToolMarkers.Seconds(read.Elapsed.TotalSeconds)} seconds"))
         } else {
             ShellToolMarkers.Running(id, Math.Min(delay, read.Elapsed.TotalSeconds), read.Output, manager.HasNotifications, family)
         }
@@ -126,15 +127,16 @@ internal sealed class ShellTools(manager ShellManager, cwd Func[string?], clock 
         if let execution = entry?.ExecutionId {
             try {
                 if await manager.StopAsync(id, execution).ConfigureAwait(false) {
-                    return Result("<command with id: $id stopped>", TurnToolResult.Success, id)
+                    return Result(ModelVisibleTags.ShellCommandMarker("with id: $id stopped"), TurnToolResult.Success, id)
                 }
             } catch (Exception) when entry?.State?.CleanupError != nil || Find(id)?.State?.CleanupError != nil {
-                return Failure("<shellId: $id exited with error: process cleanup could not be confirmed>", "execution", id)
+                return Failure(ModelVisibleTags.ShellExitMarker("$id exited with error: process cleanup could not be confirmed"),
+                    "execution", id)
             }
         }
         if let current = Find(id) {
             if current.ExecutionId == entry?.ExecutionId && current.Reason == ShellShutdownKind.Stopped {
-                return Result("<command with id: $id had already stopped>", TurnToolResult.Success, id)
+                return Result(ModelVisibleTags.ShellCommandMarker("with id: $id had already stopped"), TurnToolResult.Success, id)
             }
             return Ended(id, true, current.State, current.Reason)
         }
@@ -218,7 +220,7 @@ internal sealed class ShellTools(manager ShellManager, cwd Func[string?], clock 
         private func Finished(id string, state ShellExecutionState, output string, cwd string?, truncated bool) TurnToolEffect {
             let error = state.CommandError ?? (if state.CleanupError != nil { "process cleanup could not be confirmed" } else { nil })
             let marker = if let code = state.ExitCode { ShellToolMarkers.Completed(id, code) }
-                else { "<shellId: $id exited with error: ${error ?? "no exit code was reported"}>" }
+                else { ModelVisibleTags.ShellExitMarker("$id exited with error: ${error ?? "no exit code was reported"}") }
             let text = ShellToolMarkers.WithOutput(output, marker)
             let failed = error != nil || state.ExitCode == nil
             if failed { Tag("galaxy.shell.error_category", "execution") }

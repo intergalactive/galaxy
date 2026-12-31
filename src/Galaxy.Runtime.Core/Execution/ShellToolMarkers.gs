@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Prompts
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -26,7 +27,7 @@ internal shared class ShellToolMarkers {
     }
 
     internal func Completed(id string, code int32) string ->
-        "<shellId: $id completed with exit code ${Number(code)}>"
+        ModelVisibleTags.ShellExitMarker("$id completed with exit code ${Number(code)}")
 
     internal func Running(id string, seconds float64, output string, notify bool, family string) string {
         let empty = string.IsNullOrWhiteSpace(output)
@@ -37,19 +38,21 @@ internal shared class ShellToolMarkers {
             InterfaceStrings.Format(if empty { StringKeys.S08_019 } else { StringKeys.S08_020 },
                 []StringSlot{StringSlot("read tool", "read_" + family), stop})
         }
-        return WithOutput(output, "<command with shellId: $id is still running after ${Seconds(seconds)} seconds. $hint>")
+        return WithOutput(output, ModelVisibleTags.ShellCommandMarker(
+            "with shellId: $id is still running after ${Seconds(seconds)} seconds. $hint"))
     }
 
     internal func Started(id string, detached bool = false, notify bool = false) string {
-        if !detached { return "<command started in background with shellId: $id>" }
+        if !detached { return ModelVisibleTags.ShellCommandMarker("started in background with shellId: $id") }
         let suffix = if notify { "." + InterfaceStrings.Format(StringKeys.S08_021) } else { "" }
-        return "<command started in detached background with shellId: $id$suffix>"
+        return ModelVisibleTags.ShellCommandMarker("started in detached background with shellId: $id$suffix")
     }
 
     internal func Promoted(id string, notify bool) string {
         let marker = InterfaceStrings.Format(StringKeys.S08_022, []StringSlot{StringSlot("N", id)})
         if !notify { return marker }
-        let end = marker.IndexOf(". ", "<command with shellId: ".Length + id.Length, StringComparison.Ordinal)
+        let end = marker.IndexOf(". ", ModelVisibleTags.ShellCommandPrefix.Length + " with shellId: ".Length + id.Length,
+            StringComparison.Ordinal)
         return marker.Insert(end + 1, InterfaceStrings.Format(StringKeys.S08_021))
     }
 
@@ -90,12 +93,12 @@ internal shared class ShellToolMarkers {
                 else { "completed (exit code: $code)" }
             let pid = if let process = state?.Pid { Number(process) } else { "unknown" }
             let elapsed = Number(int64(Math.Max(0, Math.Floor((now - entry.CreatedAt).TotalSeconds))))
-            let command = entry.Command?.Replace("\r", "\\r").Replace("\n", "\\n") ?? "<no current command>"
+            let command = entry.Command?.Replace("\r", "\\r").Replace("\n", "\\n") ?? ModelVisibleTags.NoCurrentShellCommand
             let unread = if entry.Unread { "yes" } else { "no" }
             if text.Length == 0 { let _ = text.Append("Active shell sessions:") }
             let _ = text.Append("\n  shellId: ${entry.ShellId}, pid: $pid, mode: ${Mode(entry.Mode)}, status: $status, " +
                 "elapsed: ${elapsed}s, commands: ${Number(entry.CommandCount)}, unread output: $unread\n    current command: $command")
         }
-        return if text.Length == 0 { "<no active shell sessions>" } else { text.ToString() }
+        return if text.Length == 0 { ModelVisibleTags.NoShellSessions } else { text.ToString() }
     }
 }

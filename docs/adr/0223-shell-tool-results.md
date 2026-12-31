@@ -59,6 +59,13 @@ tracks the attached-shell edge cases:
   launch, working-directory, busy, reconfiguration, execution, ended and
   unknown-ID cases. Outside the future cache-aware cap, reject delays not
   representable by the underlying nonnegative timer.
+- The tag index omits the bracketed shell results required by the shell
+  contract. Until [intergalactive/galaxy#829](https://github.com/intergalactive/galaxy/issues/829)
+  is resolved, the local index lists the `<command` and `<shellId:` prefixes
+  and the `<no active shell sessions>` and `<no current command>` literals
+  as shell-tool markers, not XML tags or replay removals. The catalog builds
+  these markers without changing their text; the numbered promotion marker
+  remains in the interface string catalog.
 
 ## Alternatives Considered
 

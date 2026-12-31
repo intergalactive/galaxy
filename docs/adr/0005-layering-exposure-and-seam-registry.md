@@ -82,10 +82,14 @@ provider table would make ordering, ownership, or trimming less predictable.
 Adding a new hook requires an explicit contract, slot, exposure review, and
 registration in the composition root when available. The negative assembly
 graph and [seam probe](../../test/Fixtures/Architecture/SeamHost/Program.gs)
-stay outside the product solution. The architecture suite builds them in
-isolated outputs and compares actual registration output between JIT and
-fully trimmed NativeAOT (`PublishAot=true`, `TrimMode=full`), rejecting
-`IL2xxx` and `IL3xxx` diagnostics. Native build prerequisites are required.
+are test fixtures, not product dependencies. The Release architecture suite
+can reuse the JIT seam probe from the solution build after the
+[checkout and Runtime identity checks](0143-share-compatible-test-build-graphs.md#update-2026-12-31-verify-the-release-jit-fixture-before-reuse).
+Without verified reuse it builds the JIT probe in isolated outputs.
+The suite independently publishes the probe to isolated
+outputs for fully trimmed NativeAOT (`PublishAot=true`, `TrimMode=full`),
+compares actual registration output, and rejects `IL2xxx` and `IL3xxx`
+diagnostics. Native build prerequisites are required.
 
 Separately from registration parity, the same host's `--dispatch` probe
 compares R5's metadata-selected bodies with the bodies that write trace

@@ -4,8 +4,11 @@ import Galaxy.Architecture.Metadata
 import Galaxy.Runtime
 import Galaxy.Testing.Common
 import System
+import System.ComponentModel
 import System.IO
 import System.Linq
+import System.Reflection.Metadata
+import System.Reflection.PortableExecutable
 import System.Text.Json
 import System.Text.RegularExpressions
 import System.Threading.Tasks
@@ -54,8 +57,9 @@ public class NativeCatalogTests {
     public async func FullyTrimmedNativeHostEnumeratesSameRegistrationsAsJit() Task {
         using let directory = TestTempDirectory("seam-host")
         let sdk = RepoPaths.ResolveDotnetPath()
-        let managed = await FixtureTools.Build("SeamHost", directory.ChildPath("jit"))
-        let image = Path.Combine(managed, "SeamHost.dll")
+        let builtHost = Path.Combine(AppContext.BaseDirectory, "seam-host-path.txt")
+        let candidate = await FindStagedSeamHost(builtHost)
+        let image = await SelectJitImage(candidate, () -> FixtureTools.Build("SeamHost", directory.ChildPath("jit")))
         let jit = await FixtureTools.Run(sdk, []string{image})
         let registrations = FeatureRegistrationCatalog.CreateRegistry().Registrations()
         Assert.NotEmpty(registrations)
@@ -95,6 +99,84 @@ public class NativeCatalogTests {
         Assert.Equal(regexJit, regexNative)
 
         await CompareDispatch(image, nativePath, sdk)
+    }
+
+    @Theory
+    @InlineData("Galaxy.Runtime.dll")
+    @InlineData("Galaxy.Runtime.Core.dll")
+    public async func StagedSeamHostWithDifferentDependencyUsesFreshBuild(dependency string) Task {
+        using let directory = TestTempDirectory("seam-host-mismatch")
+        let image = directory.ChildPath("SeamHost.dll")
+        File.Copy(typeof(NativeCatalogTests).Assembly.Location, image)
+        for assembly in []string{"Galaxy.Runtime.dll", "Galaxy.Runtime.Core.dll"} {
+            File.Copy(Path.Combine(AppContext.BaseDirectory, assembly), directory.ChildPath(assembly))
+        }
+        let fresh = directory.ChildPath("fresh")
+        Assert.Equal(image, await SelectJitImage(image, () -> Task.FromResult(fresh)))
+        File.Copy(image, directory.ChildPath(dependency), true)
+        Assert.Equal(Path.Combine(fresh, "SeamHost.dll"), await SelectJitImage(image, () -> Task.FromResult(fresh)))
+    }
+
+    private async func FindStagedSeamHost(manifest string) Task[string?] {
+        try {
+            if !File.Exists(manifest) { return nil }
+            let lines = File.ReadAllLines(manifest)
+            if lines.Length != 2 || !Path.IsPathFullyQualified(lines[0]) { return nil }
+            let git = await FixtureTools.RunAllowFailure("git", []string{"status", "--porcelain=v2", "--branch", "--untracked-files=normal"})
+            if git.ExitCode != 0 { return nil }
+            let status = git.StdoutUtf8.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            return if status.Contains(lines[1]) &&
+                lines[1].StartsWith("# branch.oid ", StringComparison.Ordinal) &&
+                status.All(line -> line.StartsWith("# ", StringComparison.Ordinal)) { lines[0] } else { nil }
+        } catch (IOException) {
+            return nil
+        } catch (UnauthorizedAccessException) {
+            return nil
+        } catch (Win32Exception) {
+            return nil
+        }
+    }
+
+    private async func SelectJitImage(candidate string?, build Func[Task[string]]) Task[string] {
+        if let image = candidate {
+            if HasMatchingDependencies(image) {
+                output.WriteLine("SeamHost JIT: reused the verified Release build.")
+                return image
+            }
+        }
+        output.WriteLine("SeamHost JIT: building a fresh isolated fixture.")
+        return Path.Combine(await build(), "SeamHost.dll")
+    }
+
+    private func HasMatchingDependencies(image string) bool {
+        if !File.Exists(image) { return false }
+        try {
+            let hostDirectory = Path.GetDirectoryName(image)!!
+            let runtime = ReadMvid(Path.Combine(hostDirectory, "Galaxy.Runtime.dll"))
+            if runtime != typeof(FeatureRegistrationCatalog).Assembly.ManifestModule.ModuleVersionId { return false }
+            for staged in Directory.EnumerateFiles(hostDirectory, "Galaxy.*.dll") {
+                let expected = Path.Combine(AppContext.BaseDirectory, Path.GetFileName(staged))
+                if File.Exists(expected) {
+                    let mvid = ReadMvid(staged)
+                    if mvid == Guid.Empty || mvid != ReadMvid(expected) { return false }
+                }
+            }
+            return true
+        } catch (IOException) {
+            return false
+        } catch (UnauthorizedAccessException) {
+            return false
+        } catch (BadImageFormatException) {
+            return false
+        }
+    }
+
+    private func ReadMvid(path string) Guid {
+        using let stream = File.OpenRead(path)
+        using let reader = PEReader(stream, PEStreamOptions.LeaveOpen)
+        if !reader.HasMetadata { return Guid.Empty }
+        let metadata = reader.GetMetadataReader()
+        return metadata.GetGuid(metadata.GetModuleDefinition().Mvid)
     }
 
     private async func CompareDispatch(image string, nativePath string, sdk string) Task {

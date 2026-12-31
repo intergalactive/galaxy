@@ -16,6 +16,9 @@
     <ProjectReference Include="..\Fixtures\Architecture\NetworkDialFixture\NetworkDialFixture.csproj" />
     <ProjectReference Include="..\Fixtures\Architecture\ExecutionBypassFixture\ExecutionBypassFixture.csproj" />
     <ProjectReference Include="..\Fixtures\Architecture\OpaqueJsonFixture\OpaqueJsonFixture.gsproj" />
+    <ProjectReference Include="..\Fixtures\Architecture\SeamHost\SeamHost.gsproj"
+                      ReferenceOutputAssembly="false" Private="false" OutputItemType="SeamHostOutput"
+                      Condition="'$(Configuration)' == 'Release'" />
     <ProjectReference Include="..\..\tools\Galaxy.StringCatalog\Galaxy.StringCatalog.gsproj" />
     <ConformanceProject Include="..\..\conformance\**\*.gsproj" />
     <ProjectReference Include="@(ConformanceProject)" />
@@ -23,6 +26,32 @@
                                      Exclude="..\..\src\**\bin\**;..\..\src\**\obj\**" />
     <ProjectReference Include="@(RegistrationGuardProductProject)" OutputItemType="RegistrationGuardProductOutput" />
   </ItemGroup>
+
+  <Target Name="WriteSeamHostOutput" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(Configuration)' == 'Release'">
+    <PropertyGroup>
+      <_SeamHostManifest>$(TargetDir)seam-host-path.txt</_SeamHostManifest>
+    </PropertyGroup>
+    <Exec Condition="'$(BuildProjectReferences)' == 'true' and '$(RuntimeIdentifier)' == '' and '$(PublishAot)' != 'true'
+                     and '@(SeamHostOutput->Count())' == '1' and Exists('@(SeamHostOutput)')"
+          Command="git status --porcelain=v2 --branch --untracked-files=normal" ConsoleToMSBuild="true"
+          IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardErrorImportance="Low">
+      <Output TaskParameter="ConsoleOutput" ItemName="_SeamHostGitStatus" />
+      <Output TaskParameter="ExitCode" PropertyName="_SeamHostGitExitCode" />
+    </Exec>
+    <ItemGroup>
+      <_SeamHostCheckout Include="@(_SeamHostGitStatus)" Condition="$([System.String]::Copy('%(_SeamHostGitStatus.Identity)').StartsWith('# branch.oid '))" />
+      <_SeamHostChanges Include="@(_SeamHostGitStatus)" Condition="!$([System.String]::Copy('%(_SeamHostGitStatus.Identity)').StartsWith('# '))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_CanRecordSeamHost Condition="'$(_SeamHostGitExitCode)' == '0' and '@(_SeamHostCheckout->Count())' == '1' and '@(_SeamHostChanges)' == ''">true</_CanRecordSeamHost>
+    </PropertyGroup>
+    <WriteLinesToFile Condition="'$(_CanRecordSeamHost)' == 'true'" File="$(_SeamHostManifest)"
+                      Lines="@(SeamHostOutput->'%(FullPath)');@(_SeamHostCheckout)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <Delete Condition="'$(_CanRecordSeamHost)' != 'true'" Files="$(_SeamHostManifest)" />
+    <ItemGroup>
+      <FileWrites Include="$(_SeamHostManifest)" Condition="'$(_CanRecordSeamHost)' == 'true'" />
+    </ItemGroup>
+  </Target>
 
   <Target Name="WriteRegistrationGuardProductOutputs" AfterTargets="CopyFilesToOutputDirectory">
     <ItemGroup>

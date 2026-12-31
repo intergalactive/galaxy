@@ -416,6 +416,24 @@ public class StandaloneStdioTests {
         await child.AssertExitAsync(0, "")
     }
 
+    @Fact
+    public async func LateConsoleCloseCannotReturnBeforeStartupTempCleanup() Task {
+        using let dir = TestTempDirectory("stdio-late-close")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = await StdioChild.StartAsync([]string{"--data-dir", data, "--test-wrapper-fault=late-close"}, observe: true)
+        let _ = await child.RequestAsync(1, "connect")
+        let _ = Assert.Single(Directory.GetDirectories(data, "tmp-*"))
+        child.CloseInput()
+        await child.ExpectStageAsync("before-shutdown-complete")
+        child.SendClose()
+        await child.ExpectStageAsync("close-armed")
+        await child.ExpectStageAsync("shutdown-complete")
+        await child.ExpectStageAsync("close-returned")
+        Assert.Empty(Directory.GetDirectories(data, "tmp-*"))
+        await child.DrainAndCloseObserverAsync()
+        await child.AssertExitAsync(0, "")
+    }
+
     @OsFact(TestOs.Windows, "Runs the Windows console Close dispatch path.")
     public async func ConsoleCloseReturnsAtDeadlineWithHungServerShutdown() Task {
         using let dir = TestTempDirectory("stdio-close-hung")
@@ -499,9 +517,8 @@ public class StandaloneStdioTests {
         await child.ExpectStageAsync("close-armed")
         await child.ExpectStageAsync("close-and-reply-armed")
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(4500))
-        await child.ExpectStageAsync("close-expired:4500")
-        await child.ExpectStageAsync("close-returned")
-        await child.ExpectStageAsync("shutdown-diagnostic")
+        await child.ExpectStagesInAnyOrderAsync("close-expired:4500", "close-returned", "shutdown-diagnostic",
+            "startup-temp-cleaned")
         // The reply deadline still holds the process open, so exit cannot mask late cleanup.
         Assert.Empty(Directory.GetDirectories(data, "tmp-*"))
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(500))
@@ -882,16 +899,23 @@ internal sealed class StdioChild : IDisposable {
         await stream.WriteAsync([]uint8{0}, watchdog.Token)
     }
 
-    internal async func ExpectStageAsync(wanted string?) Task {
+    internal func ExpectStageAsync(wanted string?) Task ->
+        if wanted == nil { ExpectStagesInAnyOrderAsync() } else { ExpectStagesInAnyOrderAsync(wanted) }
+
+    internal async func ExpectStagesInAnyOrderAsync(wanted ...string) Task {
+        let pending = HashSet[string](wanted, StringComparer.Ordinal)
         while let stage = await events!!.ReadLineAsync(watchdog.Token) {
             if stage == "reader-ready" { readerReady = true }
-            if stage == wanted { return }
+            if pending.Remove(stage) {
+                if pending.Count == 0 { return }
+                continue
+            }
             // These routine checkpoints are not relevant to all scenarios.
             if stage is not ("supervising" or "token-removed" or "reader-ready" or "tcp-opened" or "signal") {
-                Assert.Fail("Expected checkpoint '$wanted', got '$stage'.")
+                Assert.Fail("Expected checkpoint '${String.Join(", ", pending)}', got '$stage'.")
             }
         }
-        Assert.Null(wanted)
+        Assert.Empty(pending)
     }
 
     internal async func ReadStageValueAsync(wanted string) Task[string] {

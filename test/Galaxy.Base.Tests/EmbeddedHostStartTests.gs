@@ -39,6 +39,7 @@ public class EmbeddedHostStartTests {
 
     @Theory
     @InlineData(true, false, 0, "stdio", true)
+    @InlineData(true, false, 0, "stdio-no-connect", true)
     @InlineData(true, false, 0, "tcp", true)
     @InlineData(true, false, 0, "unready", false)
     @InlineData(true, true, 0, "stdio", false)
@@ -66,8 +67,9 @@ public class EmbeddedHostStartTests {
             knobs, TimeProvider.System, windows, standalone: true, connectionToken: nil, executionLaunchers: nil)
         Assert.NotEqual(0U, id)
         try {
-            if ready == "stdio" { await FlushConnectBeforePrewarm(process, id, probe) }
-            if ready == "tcp" { StandaloneRuntime(process, TimeProvider.System, stderr).NotifyTcpReady(id) }
+            let runtime = StandaloneRuntime(process, TimeProvider.System, stderr)
+            if ready is "stdio" or "stdio-no-connect" { await OpenPrewarmStdioAsync(runtime, id, ready == "stdio") }
+            if ready == "tcp" { runtime.NotifyTcpReady(id) }
             if expected {
                 await probe.Waiting.Task.WaitAsync(limit)
                 Assert.Equal(ExecutionTargetDescriptor.Local, Assert.Single(target.Descriptors))
@@ -91,24 +93,21 @@ public class EmbeddedHostStartTests {
         }
     }
 
-    private async func FlushConnectBeforePrewarm(process ProcessScope, server uint32, probe ShellTestProcess) Task {
+    private async func OpenPrewarmStdioAsync(runtime StandaloneRuntime, server uint32, connect bool) Task {
         let replying = TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
-        using let flushed = ManualResetEventSlim()
-        let connection = process.ConnectionOpenTracked(server, frame -> {
+        let connection = runtime.ConnectionOpenTracked(server, FramingKind.ContentLength, frame -> {
             let _ = replying.TrySetResult(Encoding.UTF8.GetString(frame.Span))
-            if !flushed.Wait(limit) { throw TimeoutException() }
-        }, ConnectionTransport.Stdio)
+        }, (_ int64) -> {}, () -> {}, () -> {})
         Assert.NotEqual(0U, connection)
         try {
-            let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"connect\",\"params\":{}}"
-            let writing = process.ConnectionWriteAsync(connection, Encoding.ASCII.GetBytes("Content-Length: ${body.Length}\r\n\r\n$body"))
-            Assert.Contains("\"result\"", await replying.Task.WaitAsync(limit), StringComparison.Ordinal)
-            Assert.False(probe.Waiting.Task.IsCompleted)
-            flushed.Set()
-            Assert.True(await writing.WaitAsync(limit))
+            if connect {
+                let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"connect\",\"params\":{}}"
+                let request = Encoding.ASCII.GetBytes("Content-Length: ${body.Length}\r\n\r\n$body")
+                Assert.True(await runtime.ConnectionWriteAsync(connection, request).WaitAsync(limit))
+                Assert.Contains("\"result\"", await replying.Task.WaitAsync(limit), StringComparison.Ordinal)
+            }
         } finally {
-            flushed.Set()
-            Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(limit))
+            Assert.True(await runtime.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(limit))
         }
     }
 

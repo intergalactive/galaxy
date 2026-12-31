@@ -85,6 +85,7 @@ PROMPT_TEST_PREFIXES = ("xunit:Galaxy.Architecture.Tests.SystemPromptPurityTests
 PROMPT_FIXTURE_LINES = {
     "test/Galaxy.Architecture.Tests/SystemPromptPurityTests.gs": {
         b'using let core = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.Core.dll"))',
+        b'using let tagCatalog = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Base.dll"))',
         b'using let strings = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Base.Strings.dll"))',
     },
     "test/Galaxy.Base.Tests/SystemPromptAssemblerTests.gs": {

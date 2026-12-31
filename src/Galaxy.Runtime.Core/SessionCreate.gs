@@ -351,6 +351,7 @@ internal shared class SessionCreate {
     }
 
     internal func ValidateOptions(options JsonElement) {
+        SessionOptionsRpc.ValidateStoredOptions(options)
         let _ = OptionText(options, "clientName")
         let _ = Flag(options, "streaming")
         let _ = Flag(options, "includeSubAgentStreamingEvents", true)

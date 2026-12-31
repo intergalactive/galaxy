@@ -42,7 +42,7 @@ internal shared class WorkingDirectoryGit {
         if root == nil || !Path.IsPathFullyQualified(root) { return SessionDirectoryContext(cwd) }
         let branch = await ReadAsync(git, cwd, "symbolic-ref", []string{"--quiet", "--short", "HEAD"}, token).ConfigureAwait(false)
         let remotes = await git.RunAsync(cwd, "config", token,
-            []string{"--local", "--null", "--get-regexp", "^remote\\..*\\.url$"}).ConfigureAwait(false)
+            []string{"--local", "--no-includes", "--null", "--get-regexp", "^remote\\..*\\.url$"}).ConfigureAwait(false)
         let selected = if remotes.ExitCode == 0 && !remotes.StdoutTruncated { SelectRemote(remotes.Stdout) } else { nil }
         let (repository, kind, host) = Identify(selected, githubHosts)
         return SessionDirectoryContext(cwd, root, repository, kind, host, branch)

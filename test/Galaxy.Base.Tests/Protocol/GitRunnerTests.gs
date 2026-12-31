@@ -69,6 +69,53 @@ public class GitRunnerTests {
             (await runner.RunAsync(temp.Path, "commit", token, []string{"--edit", "-m", "without hooks"},
                 environment: interactive)).EnsureSuccess()
             Assert.False(File.Exists(marker))
+
+            let included = temp.ChildPath("included-config")
+            File.WriteAllText(included, "[remote \"origin\"]\n\turl = https://github.com/example/included.git\n")
+            (await runner.RunAsync(temp.Path, "config", token, []string{"--local", "include.path", included}, environment: env)).EnsureSuccess()
+            (await runner.RunAsync(temp.Path, "config", token, []string{"--local", "core.hooksPath", ".git/hooks"}, environment: env)).EnsureSuccess()
+            (await runner.RunAsync(temp.Path, "config", token, []string{"--local", "core.fsmonitor", hook}, environment: env)).EnsureSuccess()
+            let recorded = RecordingExecutionTarget(backing: local.Files(),
+                spawnAsync: (request ExecutionSpawn, cancel CancellationToken) -> local.SpawnAsync(request, cancel))
+            let (refreshRouter, target) = Recording(recorded, local: true)
+            await using let engine = RefreshEngine()
+            try {
+                let context = await WorkingDirectoryGit.RefreshAsync(engine, target, temp.Path, token)
+                await SamePathAsync(local, temp.Path, context.GitRoot!!, token)
+                Assert.Null(context.Repository)
+                Assert.False(File.Exists(marker))
+                Assert.Equal(3, recorded.Requests.Count)
+                let hooks = recorded.Requests[0].Argv[3]
+                Assert.StartsWith("core.hooksPath=", hooks)
+                Assert.NotEqual("core.hooksPath=.git/hooks", hooks)
+                Assert.False(Directory.Exists(hooks.Substring("core.hooksPath=".Length)))
+                Assert.All(recorded.Requests, (request ExecutionSpawn) -> {
+                    Assert.Equal(GitExecutable(), request.Argv[0])
+                    Assert.Equal(hooks, request.Argv[3])
+                    Assert.Contains("core.fsmonitor=", request.Argv)
+                })
+                Assert.Equal([]string{"config", "--local", "--no-includes", "--null", "--get-regexp", "^remote\\..*\\.url$"},
+                    recorded.Requests[2].Argv.TakeLast(6).ToArray())
+            } finally { await refreshRouter.CloseAsync().WaitAsync(TestWatchdog.Timeout) }
+        } finally { await router.CloseAsync().WaitAsync(TestWatchdog.Timeout) }
+    }
+
+    @Theory
+    @InlineData("-cignored=true")
+    @InlineData("--upload-pack=ignored")
+    public async func WorkingDirectoryRefreshKeepsOptionLikeDirectoryOutOfArguments(name string) Task {
+        using let temp = TestTempDirectory("git-probe-option-like")
+        let cwd = Directory.CreateDirectory(temp.ChildPath(name)).FullName
+        let recording = RecordingTarget(_ -> GitTestProcess("", exit: 128))
+        let (router, selected) = Recording(recording, local: true)
+        await using let engine = RefreshEngine()
+        try {
+            let context = await WorkingDirectoryGit.RefreshAsync(engine, selected, cwd, CancellationToken.None)
+            Assert.Equal(cwd, context.Cwd)
+            let request = Assert.Single(recording.Requests)
+            Assert.Equal(cwd, request.Cwd)
+            Assert.DoesNotContain(request.Argv, arg -> arg.Contains(name, StringComparison.Ordinal))
+            Assert.Equal([]string{"rev-parse", "--show-toplevel"}, request.Argv.TakeLast(2).ToArray())
         } finally { await router.CloseAsync().WaitAsync(TestWatchdog.Timeout) }
     }
 
@@ -199,8 +246,10 @@ public class GitRunnerTests {
         Assert.All(target.Descriptors, descriptor -> Assert.Equal("container", descriptor.Kind))
     }
 
-    @Fact
-    public async func TimeoutReapsFakeGitAndItsChildren() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func TimeoutReapsFakeGitAndItsChildren(refresh bool) Task {
         using let temp = TestTempDirectory("git-timeout")
         using let watchdog = CancellationTokenSource(TestWatchdog.Timeout)
         let token = watchdog.Token
@@ -220,22 +269,28 @@ public class GitRunnerTests {
                 rethrow
             }
         })
-        let (router, selected) = Recording(fake)
+        let (router, selected) = Recording(fake, local: refresh)
         let clock = ManualTimeProvider()
+        await using let engine = RefreshEngine(clock)
         let runner = GitExecution.Bind(selected, "/tools/fake-git", "/private/empty", EnvironmentKnobRegistry.Process, clock)
-        let running = runner.RunAsync(temp.Path, "status", token)
+        let probing = if refresh { WorkingDirectoryGit.RefreshAsync(engine, selected, temp.Path, token) } else { nil }
+        let running = if refresh { nil } else { runner.RunAsync(temp.Path, "status", token) }
         try {
             let pids = await pidsReady.Task.WaitAsync(token)
             using let root = Process.GetProcessById(pids[0])
             using let child = Process.GetProcessById(pids[1])
             using let grandchild = Process.GetProcessById(pids[2])
             Assert.All([]Process{root, child, grandchild}, member -> Assert.False(member.HasExited))
-            clock.Advance(TimeSpan.FromSeconds(119))
-            Assert.False(running.IsCompleted)
-            clock.Advance(TimeSpan.FromSeconds(1))
-            let result = await running.WaitAsync(token)
-            Assert.True(result.TimedOut)
-            Assert.Equal(GitFailureKind.Timeout, Assert.Throws[GitFailure](result.EnsureSuccess).Kind)
+            clock.Advance(GitRunner.MaximumTimeout + TimeSpan.FromSeconds(1))
+            if probing != nil {
+                let context = await probing.WaitAsync(token)
+                Assert.Null(context.GitRoot)
+                Assert.Equal(temp.Path, context.Cwd)
+            } else {
+                let result = await running!!.WaitAsync(token)
+                Assert.True(result.TimedOut)
+                Assert.Equal(GitFailureKind.Timeout, Assert.Throws[GitFailure](result.EnsureSuccess).Kind)
+            }
             for member in []Process{root, child, grandchild} { await member.WaitForExitAsync(token) }
         } finally {
             await watchdog.CancelAsync()
@@ -274,10 +329,19 @@ public class GitRunnerTests {
             RecordingExecutionTarget(stat: (_ string, _ CancellationToken) -> ValueTask.FromResult[WorkspaceStat?](
                 WorkspaceStat(WorkspaceEntryKind.Directory, nil, DateTimeOffset.UnixEpoch)), spawnAsync: handler)
 
-        private func Recording(target RecordingExecutionTarget) (ExecutionRouter, BoundExecutionTarget) {
+        private func Recording(target RecordingExecutionTarget, local bool = false) (ExecutionRouter, BoundExecutionTarget) {
             let router = ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionLaunchers())
-            let descriptor = ExecutionTargetDescriptor("container", "test-engine", "test-container", workdir: "/workspace")
+            let descriptor = if local { ExecutionTargetDescriptor.Local }
+                else { ExecutionTargetDescriptor("container", "test-engine", "test-container", workdir: "/workspace") }
             return (router, BoundExecutionTarget(router, target, descriptor))
+        }
+
+        private func RefreshEngine(clock TimeProvider? = nil) EngineScope {
+            let source = GitTestKnobs()
+            source.PathValue = Path.GetDirectoryName(GitExecutable())!!
+            let knobs = EnvironmentKnobRegistry(source, TimeProvider.System)
+            let process = ProcessScope(HostScopeFixture.CreateRegistry())
+            return process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: knobs)
         }
 
         private func EmptyDirectory(temp TestTempDirectory) string ->

@@ -106,7 +106,7 @@ internal shared class SessionResume {
             let emission = if plan.Disable { nil } else {
                 let builder = SessionResumeEventBuilder(SessionLifecycleNotification.FormatTime(engine.Clock.GetUtcNow()), eventCount)
                 let _ = builder.WithRuntimeInstanceId(engine.RuntimeInstanceId.ToString("D"))
-                if context != nil { let _ = builder.WithContext(WorkingDirectoryContextBuilder(context)) }
+                let _ = builder.WithContext(route.WorkingDirectory.Context.ToWire())
                 EventEmission(builder.EventType, builder.BuildRawData(), false) with {
                     ResumeReplyConnection = if reply == nil || engine.Router.FindOutbound(SessionEventDelivery.Method) == nil {
                         nil

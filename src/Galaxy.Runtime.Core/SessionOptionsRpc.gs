@@ -71,6 +71,7 @@ internal shared class SessionOptionsRpc {
                         else { selection.ModelSelection }
             let old = route.Model.InitialSelection
             let next = PlanSelection(old, model, plan)
+            let selectionChanged = plan.Has(SessionOptionEffects.Model | SessionOptionEffects.Reasoning | SessionOptionEffects.ContextTier)
             let prompt = if plan.Has(SessionOptionEffects.Capabilities) || plan.Changes.ContainsKey("requestedTools") {
                 route.PromptInputs.PrepareResume(changes)
             } else { nil }
@@ -90,23 +91,22 @@ internal shared class SessionOptionsRpc {
                     selection.ModelSelection = model
                     route.Tools.EffectiveModel = nil
                 }
-                if plan.Has(SessionOptionEffects.Model | SessionOptionEffects.Reasoning | SessionOptionEffects.ContextTier) {
+                if selectionChanged {
                     route.Model.InitialSelection = next
                 }
                 route.Settings.SkipCustomInstructions = skip
                 route.Settings.LiveOptions = plan.Values
                 if target != nil { version = directory.Transition(cwd!!) }
             }
-            if target != nil { EmitDirectory(route, directory.Context) }
-            if plan.Has(SessionOptionEffects.Model) && next.Model != nil {
-                route.Events.CommitUnderWriter(EventEmission("session.model_change", empty, false) with {
-                    ResumeSelection = next
-                }, CancellationToken.None)
+            if target != nil { PublishDirectory(route, directory.Context) }
+            if selectionChanged && next.Model != nil {
+                Publish(route, () -> EventEmission("session.model_change", empty, false) with { ResumeSelection = next })
             }
             if plan.Has(SessionOptionEffects.ToolDefinitions) {
-                let updated = SessionToolsUpdatedEventBuilder(next.Model ?? "")
-                route.Events.CommitUnderWriter(
-                    EventEmission(updated.EventType, updated.BuildRawData(), true), CancellationToken.None)
+                Publish(route, () -> {
+                    let updated = SessionToolsUpdatedEventBuilder(next.Model ?? "")
+                    return EventEmission(updated.EventType, updated.BuildRawData(), true)
+                })
             }
             if plan.Effects != SessionOptionEffects.None { route.Settings.OptionEffectsForTest?.Invoke(plan.Effects) }
         }
@@ -148,9 +148,16 @@ internal shared class SessionOptionsRpc {
         for field in []string{"availableTools", "excludedTools", "requestedTools", "sessionCapabilities"} {
             let _ = SessionCreate.Names(args, field)
         }
-        for field in []string{"skipCustomInstructions", "manageScheduleEnabled", "enableCitations"} {
-            let _ = SessionCreate.Flag(args, field)
+        let _ = SessionCreate.Flag(args, "skipCustomInstructions")
+        ValidateStoredOptions(args)
+        if args.TryGetProperty("mcpServers", out let servers) && servers.ValueKind != JsonValueKind.Object {
+            throw SessionCreate.Invalid("mcpServers must be an object.")
         }
+    }
+
+    internal func ValidateStoredOptions(args JsonElement) {
+        let _ = SessionCreate.Flag(args, "manageScheduleEnabled")
+        let _ = SessionCreate.Flag(args, "enableCitations")
         for path in SessionCreate.Names(args, "additionalDirectories") {
             if !Path.IsPathFullyQualified(path) || path.Contains('\0') {
                 throw SessionCreate.Invalid("additionalDirectories must contain absolute paths.")
@@ -169,9 +176,6 @@ internal shared class SessionOptionsRpc {
         if args.TryGetProperty("maxInlineBinaryBytes", out let max) &&
             (max.ValueKind != JsonValueKind.Number || !max.TryGetInt32(out let bytes) || bytes < 0) {
             throw SessionCreate.Invalid("maxInlineBinaryBytes must be a nonnegative integer.")
-        }
-        if args.TryGetProperty("mcpServers", out let servers) && servers.ValueKind != JsonValueKind.Object {
-            throw SessionCreate.Invalid("mcpServers must be an object.")
         }
     }
 
@@ -234,16 +238,17 @@ internal shared class SessionOptionsRpc {
 
     private async func RefreshAsync(route LiveSession, target BoundExecutionTarget, cwd string, version int64) Task {
         let lifetime = route.Scope.Tasks.Token
-        var context SessionDirectoryContext
         try {
-            context = await ReadGitContextAsync(route, target, cwd, lifetime).ConfigureAwait(false)
+            let context = await ReadGitContextAsync(route, target, cwd, lifetime).ConfigureAwait(false)
+            using let owner = LockOwnerScope.Enter()
+            using let writer = await route.StateLock.AcquireWriteAsync("settle working directory", lifetime).ConfigureAwait(false)
+            if route.WorkingDirectory.Settle(version, context) {
+                PublishDirectory(route, context)
+            }
         } catch (OperationCanceledException) when lifetime.IsCancellationRequested {
             return
-        }
-        using let owner = LockOwnerScope.Enter()
-        using let writer = await route.StateLock.AcquireWriteAsync("settle working directory", lifetime).ConfigureAwait(false)
-        if route.WorkingDirectory.Settle(version, context) {
-            EmitDirectory(route, context)
+        } catch (failure Exception) {
+            ReportPostCommitFailure(route, "refresh working-directory context", failure)
         }
     }
 
@@ -266,9 +271,21 @@ internal shared class SessionOptionsRpc {
         }
     }
 
-    private func EmitDirectory(route LiveSession, context SessionDirectoryContext) {
-        route.Events.CommitUnderWriter(
-            EventEmission("session.context_changed", ContextJson(context), false), CancellationToken.None)
+    private func PublishDirectory(route LiveSession, context SessionDirectoryContext) ->
+        Publish(route, () -> EventEmission("session.context_changed", ContextJson(context), false))
+
+    private func Publish(route LiveSession, build Func[EventEmission]) {
+        try {
+            route.Events.CommitUnderWriter(build(), CancellationToken.None)
+        } catch (failure Exception) {
+            ReportPostCommitFailure(route, "publish session option change", failure)
+        }
+    }
+
+    private func ReportPostCommitFailure(route LiveSession, operation string, failure Exception) {
+        let engine = route.Scope.Engine
+        engine.Process.Logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.SessionOptionsRpc",
+            "Could not $operation after commit: ${failure.GetType().Name}", engine: engine)
     }
 
     private func ContextJson(context SessionDirectoryContext) JsonElement ->

@@ -29,8 +29,19 @@ internal shared class BuiltinToolPlan {
     public const DefaultShellWaitSeconds int32 = 30
     // Assembly positions are independent of ToolOrder ranks.
     private let rows []BuiltinToolRow = Enum.GetValues[BuiltinToolRow]()
-    private let runBash BuiltinToolDefinition = BuiltinToolDefinition("bash", "Run a Bash command.")
-    private let runPowerShell BuiltinToolDefinition = BuiltinToolDefinition("powershell", "Run a PowerShell command.")
+    private let runSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{" +
+        "\"command\":{\"type\":\"string\"},\"description\":{\"type\":\"string\",\"maxLength\":100}," +
+        "\"shellId\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"sync\",\"async\"],\"default\":\"sync\"}," +
+        "\"detach\":{\"type\":\"boolean\",\"default\":false},\"initial_wait\":{\"type\":\"number\",\"default\":30}}," +
+        "\"required\":[\"command\",\"description\"]}")
+    private let readSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{" +
+        "\"shellId\":{\"type\":\"string\"},\"delay\":{\"type\":\"number\",\"minimum\":0}," +
+        "\"until\":{\"type\":\"string\",\"maxLength\":200}},\"required\":[\"shellId\",\"delay\"]}")
+    private let stopSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{" +
+        "\"shellId\":{\"type\":\"string\"}},\"required\":[\"shellId\"]}")
+    private let listSchema JsonElement = JsonElement.Parse("{\"type\":\"object\",\"properties\":{},\"required\":[]}")
+    private let runBash BuiltinToolDefinition = BuiltinToolDefinition("bash", "Run a Bash command.", InputSchema: runSchema)
+    private let runPowerShell BuiltinToolDefinition = BuiltinToolDefinition("powershell", "Run a PowerShell command.", InputSchema: runSchema)
     private let bashLifecycle []BuiltinToolDefinition = ShellLifecycle(runBash.Name)
     private let powerShellLifecycle []BuiltinToolDefinition = ShellLifecycle(runPowerShell.Name)
     private let grep BuiltinToolDefinition = BuiltinToolDefinition("grep", "Search file contents.")
@@ -222,9 +233,9 @@ internal shared class BuiltinToolPlan {
     }
 
     private func ShellLifecycle(shell string) []BuiltinToolDefinition -> []BuiltinToolDefinition{
-        BuiltinToolDefinition("read_" + shell, "Read output from a shell session."),
-        BuiltinToolDefinition("stop_" + shell, "Stop a shell session."),
-        BuiltinToolDefinition("list_" + shell, "List shell sessions.")
+        BuiltinToolDefinition("read_" + shell, "Read output from a shell session.", InputSchema: readSchema),
+        BuiltinToolDefinition("stop_" + shell, "Stop a shell session.", InputSchema: stopSchema),
+        BuiltinToolDefinition("list_" + shell, "List shell sessions.", InputSchema: listSchema)
     }
 
     private func ShellInput(shell string) BuiltinToolDefinition ->

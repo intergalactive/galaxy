@@ -70,10 +70,10 @@ public class ShellDescriptionTests {
                 "keep the service attached and explain"),
             Evidence("detached readiness, cleanup and Unix process session", "readiness instead of waiting for it to exit",
                 "Stop detached helpers once every dependent step is done", "later prompts and outside validation", "`setsid`"),
-            Evidence("always disable pagers", "ALWAYS disable pagers", "`git --no-pager`", "`less -F`", "piping output through `cat`"),
+            EmphasizedEvidence("always disable pagers", "ALWAYS disable pagers", "`git --no-pager`", "`less -F`", "piping output through `cat`"),
             Evidence("terminate only by PID", "only by explicit PID", "`kill` with the exact PID", "Name-based termination is forbidden",
                 "`pkill`", "`killall`", "`Stop-Process -Name`", "`taskkill /IM`"),
-            Evidence("reuse the same ID; never re-run", "SAME `shellId` returned by `$shell` to `$read` and `$stop`",
+            EmphasizedEvidence("reuse the same ID; never re-run", "SAME `shellId` returned by `$shell` to `$read` and `$stop`",
                 "NEVER re-run a command just to see its output", "$list"),
             Evidence("sync example", "Start a build", "`initial_wait: 180`", read),
             Evidence("async example", "Start a full test suite or release build", "Keep editing", "its output with `$read`"),
@@ -172,6 +172,9 @@ public class ShellDescriptionTests {
 
     private func Evidence(name string, fragments ...string) PromptDirective ->
         PromptDirective(name, (text string) -> fragments.All(piece -> text.Contains(piece, StringComparison.OrdinalIgnoreCase)))
+
+    private func EmphasizedEvidence(name string, fragments ...string) PromptDirective ->
+        PromptDirective(name, (text string) -> fragments.All(piece -> text.Contains(piece, StringComparison.Ordinal)))
 
     private func Check(text string, target int32, directives ...PromptDirective) ->
         PromptContractCheck.Matches(text, PromptContract(target, directives))
